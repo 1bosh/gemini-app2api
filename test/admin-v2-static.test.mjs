@@ -888,7 +888,9 @@ test('admin-v2 supports /mcp path metadata, mcpEnabled editable setting, and MCP
   assert.equal(f.requestMetadata({ path: '/mcp' }).path, '/mcp');
   assert.equal(f.requestMetadata({ path: '/mcp?token=secret' }).path, '[other endpoint]');
   assert.ok(f.editableSettings.includes('mcpEnabled'));
+  assert.ok(f.editableSettings.includes('maxRequestImages'));
   assert.equal(f.makeDemo().settings.mcpEnabled, true);
+  assert.equal(f.makeDemo().settings.maxRequestImages, 24);
   f.S.lang = 'en';
   assert.match(f.safeError({ code: 'MCP_DISABLED', status: 403 }), /MCP endpoint.*disabled.*MCP_DISABLED.*HTTP 403/i);
   f.S.lang = 'zh-HK';
