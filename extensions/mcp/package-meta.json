@@ -18,6 +18,7 @@
     "model-context-protocol",
     "gemini",
     "gemini-neon",
+    "gemini-carbon",
     "gemini-hydrogen",
     "google-search",
     "claude-code",

@@ -952,7 +952,7 @@ function telemetryErrorChips(stats = {}) {
 }
 function overviewModelTelemetry() {
   const o = S.overview || {};
-  const models = o.models || ['gemini-neon', 'gemini-hydrogen', 'gemini-flash-lite'];
+  const models = o.models || ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite'];
   const byModel = o.modelTelemetry?.byModel || {};
   return panel(
     L('Model Traffic & Reliability', '模型流量與穩定性分佈'),
@@ -985,7 +985,7 @@ function overviewModelTelemetry() {
   );
 }
 function accountModelTelemetryView(a) {
-  const models = S.overview?.models || Object.keys(a.modelTelemetry || {}) || ['gemini-neon', 'gemini-hydrogen', 'gemini-flash-lite'];
+  const models = S.overview?.models || Object.keys(a.modelTelemetry || {}) || ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite'];
   const matrix = a.modelTelemetry || {};
   return el('section', { class: 'drawer-section drawer-model-telemetry', 'data-account-model-telemetry': a.id },
     el('h3', { class: 'drawer-section-title' },
@@ -1061,6 +1061,10 @@ async function testAccountModel(a, model) {
 }
 const modelExcludedByPlan = (a, model) =>
   Array.isArray(a.planExcludedModels) && a.planExcludedModels.includes(model);
+// Carbon is Google AI Ultra only in the Gemini app, so its exclusion is not a Free-plan case; Neon keeps the Free wording.
+const planExcludedLabel = model => model === 'gemini-carbon'
+  ? L('Ultra plan only · not routed', '僅限 Ultra 方案 · 不路由', '仅限 Ultra 方案 · 不路由')
+  : L('Free plan · not routed', '免費方案 · 不路由', '免费方案 · 不路由');
 function modelStateLabel(state) {
   return ({ unverified: L('Not verified', '未驗證'), verified: L('Last verified', '曾成功驗證'), rejected: L('Previous upstream rejection', '曾被上游拒絕'), blocked: L('Previous account rejection (historical)', '過往帳戶拒絕紀錄') })[state] || L('Not verified', '未驗證');
 }
@@ -1074,7 +1078,7 @@ function accountModelStates(a) {
     return el('div', { class: 'compact-model-row', 'data-provider-model': model, 'data-provider-state': currentState, ...(planExcluded ? { 'data-plan-excluded': 'true' } : {}) },
       mono(model),
       el('div', { class: 'model-row-controls' },
-        badge(planExcluded ? L('Free plan · not routed', '免費方案 · 不路由', '免费方案 · 不路由') : modelStateLabel(currentState), currentState === 'verified' ? 'teal' : ['rejected', 'blocked'].includes(currentState) ? 'rose' : ''),
+        badge(planExcluded ? planExcludedLabel(model) : modelStateLabel(currentState), currentState === 'verified' ? 'teal' : ['rejected', 'blocked'].includes(currentState) ? 'rose' : ''),
         el('span', { role: 'status', class: `model-test-result ${result?.status || ''}`, title: result?.error || (result?.at ? date(result.at) : ''), 'data-model-test-result': '' }, result?.status === 'busy' ? '…' : result?.status === 'ok' ? 'OK' : result?.status === 'fail' ? 'Fail' : '—'),
         btn('Test', () => testAccountModel(a, model), { class: 'compact', 'data-action': 'test-model', 'data-id': a.id, 'data-model': model, disabled: blocked || result?.status === 'busy', title: blocked ? L('Account unavailable or excluded by routing policy', '帳戶未登入或被路由政策排除') : L('Test this account and model', '測試此帳戶及模型') })),
       result?.status === 'fail' && el('small', { class: 'model-test-error' }, result.error),
@@ -1136,14 +1140,14 @@ function accountInitials(a) {
   return (parts.length >= 2 ? parts[0][0] + parts[1][0] : (parts[0] || '?').slice(0, 2)).toUpperCase();
 }
 function accountModelChips(a) {
-  const models = S.overview?.models || ['gemini-hydrogen', 'gemini-neon', 'gemini-flash-lite'];
+  const models = S.overview?.models || ['gemini-hydrogen', 'gemini-neon', 'gemini-carbon', 'gemini-flash-lite'];
   const states = a.modelStates || {};
   return el('div', { class: 'model-chips', 'aria-label': L('Model verification summary', '模型驗證摘要') }, models.map(m => {
     const st = states[m]?.state || 'unverified';
     const planExcluded = st !== 'verified' && modelExcludedByPlan(a, m);
-    const short = m === 'gemini-hydrogen' ? 'hydrogen' : m === 'gemini-neon' ? 'neon' : m === 'gemini-flash-lite' ? 'lite' : m;
+    const short = m === 'gemini-hydrogen' ? 'hydrogen' : m === 'gemini-neon' ? 'neon' : m === 'gemini-carbon' ? 'carbon' : m === 'gemini-flash-lite' ? 'lite' : m;
     const cls = st === 'verified' ? 'ok' : ['rejected', 'blocked'].includes(st) ? 'rejected' : planExcluded ? 'unavailable' : '';
-    const title = planExcluded ? `${m}: ${L('Free plan · not routed', '免費方案 · 不路由', '免费方案 · 不路由')}` : `${m}: ${modelStateLabel(st)}`;
+    const title = planExcluded ? `${m}: ${planExcludedLabel(m)}` : `${m}: ${modelStateLabel(st)}`;
     return el('span', { class: `m-chip ${cls}`.trim(), title, 'data-model-chip': m, ...(planExcluded ? { 'data-plan-excluded': 'true' } : {}) }, el('i', { 'aria-hidden': true }), short);
   }));
 }
@@ -1202,7 +1206,7 @@ function poolPulseGrid() {
 function presetSnippetText(preset = S.preset) {
   const base = gatewayBaseUrl();
   if (preset === 'cline') {
-    return `// Plan / Daily Flagship: gemini-neon (512k Pro · ~1.6-2x quota; gemini-argon aliases here)\n// Fast / High-Volume:    gemini-hydrogen (512k · ~2x faster)\n{\n  "apiProvider": "openai",\n  "openAiBaseUrl": ${JSON.stringify(base)},\n  "openAiModelId": "gemini-neon"\n}`;
+    return `// Plan / Daily Flagship: gemini-neon (512k Pro · ~1.6-2x quota; gemini-argon aliases here)\n// Fast / High-Volume:    gemini-hydrogen (512k · ~2x faster)\n// Google AI Ultra only:  gemini-carbon\n{\n  "apiProvider": "openai",\n  "openAiBaseUrl": ${JSON.stringify(base)},\n  "openAiModelId": "gemini-neon"\n}`;
   }
   if (preset === 'mcp') {
     const mcpUrl = gatewayMcpUrl();
@@ -2032,10 +2036,10 @@ function emptyDemoTelemetryEntry() {
     lastUsedAt: null,
   };
 }
-function emptyDemoModelTelemetry(models = ['gemini-neon', 'gemini-hydrogen', 'gemini-flash-lite']) {
+function emptyDemoModelTelemetry(models = ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite']) {
   return { zeroPromptLogging: true, models: [...models], byModel: Object.fromEntries(models.map(m => [m, emptyDemoTelemetryEntry()])) };
 }
-function summarizeDemoModelTelemetry(accounts = [], models = ['gemini-neon', 'gemini-hydrogen', 'gemini-flash-lite']) {
+function summarizeDemoModelTelemetry(accounts = [], models = ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite']) {
   const byModel = Object.fromEntries(models.map(m => [m, emptyDemoTelemetryEntry()]));
   for (const a of accounts) {
     for (const m of models) {
@@ -2064,7 +2068,7 @@ function syncDemoState(target = demo) {
 }
 function makeDemo() {
   const now = Date.now(), ago = seconds => new Date(now - seconds * 1000).toISOString();
-  const models = ['gemini-neon', 'gemini-hydrogen', 'gemini-flash-lite'];
+  const models = ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite'];
   const entry = (requests, successes, failures, inFlight, outputBytes, retries, softErrors, quotaErrors, errorCounts, lastUsedAt) => ({
     requests, successes, failures, inFlight, outputBytes, retries, softErrors, quotaErrors,
     errorCounts: { quota: 0, auth: 0, precondition: 0, transient: 0, soft_error: 0, protocol: 0, other: 0, ...errorCounts },
@@ -2075,6 +2079,7 @@ function makeDemo() {
       id: 'acct_primary', label: 'Primary workspace', enabled: true, status: 'ready', authenticationStatus: 'signed_in', cooldownUntil: null, lastUsedAt: ago(12), inFlight: 2, requests: 1842, failures: 8,
       quota: { source: 'unknown', remainingPercent: null, updatedAt: null },
       subscription: { source: 'official', status: 'ok', tier: 'pro', updatedAt: ago(600) },
+      planExcludedModels: ['gemini-carbon'],
       modelTelemetry: {
         'gemini-hydrogen': entry(1120, 1114, 5, 1, 4820480, 4, 1, 2, { quota: 2, transient: 1, soft_error: 1, protocol: 1 }, ago(12)),
         'gemini-neon': entry(540, 537, 2, 1, 2359296, 2, 1, 1, { quota: 1, soft_error: 1 }, ago(45)),

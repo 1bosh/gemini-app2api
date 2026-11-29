@@ -18,6 +18,7 @@
     "cli",
     "gemini-cli",
     "gemini-neon",
+    "gemini-carbon",
     "gemini-hydrogen",
     "google-search",
     "oauth",
