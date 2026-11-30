@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runNativeSearchDiagnostic } from "../src/gateway/native-search-diagnostic.mjs";
+import { runNativeSearchDiagnostic, INTERNAL_ATTRIBUTION } from "../src/gateway/native-search-diagnostic.mjs";
 import { buildConsumerToolInitial } from "../native-wire/consumer-tool-codec.mjs";
 import {
   parse,
@@ -452,6 +452,8 @@ test("native-search diagnostic supports gemini-hydrogen across thinking levels 0
     assert.equal(report.resolvedModeCategory, 1);
     assert.equal(report.requestedThinkingLevel, reqLevel);
     assert.equal(report.thinkingLevel, obsLevel);
+    assert.equal(report[INTERNAL_ATTRIBUTION], "Used 4 Hydrogen model");
+    assert.doesNotMatch(JSON.stringify(report), /Used 4 Hydrogen model|"attribution"/);
   }
 
   // Non-search baseline diagnostic (allowNativeTools: false) keeps strict thinking equality.
@@ -526,4 +528,36 @@ test("native-search diagnostic supports gemini-hydrogen across thinking levels 0
     assert.equal(invalid.errorCode, "INVALID_DIAGNOSTIC_INPUT");
     assert.equal(opened, false);
   }
+
+  // Diagnostic preserves provider errorStatus and stopRound for quota/refusal, and omits errorStatus on wrapper failures.
+  const quotaBytes = m(1003, m(1, Buffer.concat([
+    m(1, Buffer.concat([m(1, Buffer.from("r1")), m(2, m(1, Buffer.from("q")))])),
+    m(30, Buffer.from("Used 4 Hydrogen model")),
+    v(9, 1), v(11, 0), v(31, 8), v(41, 1), v(42, 2),
+  ])));
+  const quotaReport = await runNativeSearchDiagnostic({
+    getAccessToken: async () => "token",
+    openTurn: () => synthetic([{ type: "frame", bytes: quotaBytes }, { type: "end", httpStatus: 200, grpcStatus: 0 }]),
+    query: "Synthetic quota check",
+    model: "gemini-hydrogen",
+    thinkingLevel: 2,
+    allowNativeTools: true,
+  });
+  assert.equal(quotaReport.ok, false);
+  assert.equal(quotaReport.errorCode, "NATIVE_QUOTA_INSUFFICIENT");
+  assert.equal(quotaReport.errorStatus, 429);
+  assert.equal(quotaReport.stopRound, true);
+
+  const badWrapperBytes = m(1003, Buffer.concat([m(1, Buffer.alloc(0)), m(1, Buffer.alloc(0))]));
+  const wrapperReport = await runNativeSearchDiagnostic({
+    getAccessToken: async () => "token",
+    openTurn: () => synthetic([{ type: "frame", bytes: badWrapperBytes }, { type: "end", httpStatus: 200, grpcStatus: 0 }]),
+    query: "Synthetic wrapper failure check",
+    model: "gemini-hydrogen",
+    thinkingLevel: 2,
+    allowNativeTools: true,
+  });
+  assert.equal(wrapperReport.ok, false);
+  assert.equal(wrapperReport.errorCode, "INVALID_NATIVE_RESPONSE");
+  assert.equal(wrapperReport.errorStatus, undefined);
 });

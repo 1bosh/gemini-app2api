@@ -9,6 +9,7 @@ const MAX_WIRE_BYTES = 8 * 1024 * 1024;
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_METADATA_FRAMES = 128;
 const MAX_METADATA_ITEMS = 256;
+export const INTERNAL_ATTRIBUTION = Symbol("nativeSearchInternalAttribution");
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 function validUtf8Query(value) {
   try {
@@ -248,7 +249,7 @@ export async function runNativeSearchDiagnostic({
       requestedModel: model,
       revisionCount: result.revisionCount,
       resolvedModeCategory: result.resolvedModeCategory,
-      ...(result.attribution !== undefined ? { attribution: result.attribution } : {}),
+      ...(result.attribution !== undefined ? { [INTERNAL_ATTRIBUTION]: result.attribution } : {}),
       requestedThinkingLevel: thinkingLevel,
       thinkingLevel: result.thinkingLevel,
       nativeToolsRequested: allowNativeTools,
