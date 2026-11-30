@@ -302,12 +302,16 @@ export class NativeDirectProvider {
       ...(context.timing ? { timing: context.timing } : {}),
     });
     if (!report.ok) {
-      const status = ['NATIVE_RATE_LIMITED','NATIVE_QUOTA_EXHAUSTED'].includes(report.errorCode) ? 429
-        : ['NATIVE_CREDENTIAL_REQUIRED', 'NATIVE_UPSTREAM_UNAVAILABLE'].includes(report.errorCode) ? 503
-        : report.errorCode === 'NATIVE_TURN_TIMEOUT' ? 504
-        : report.errorCode === 'NATIVE_TURN_ABORTED' ? 499
-        : report.errorCode === 'ACCOUNT_LOGIN_REQUIRED' ? 401
-        : report.errorCode === 'NATIVE_PERMISSION_OR_AUTH' ? 403 : 502;
+      const status =
+        Number.isInteger(report.errorStatus) && report.errorStatus >= 400 && report.errorStatus <= 599
+          ? report.errorStatus
+          : ['NATIVE_RATE_LIMITED', 'NATIVE_QUOTA_EXHAUSTED', 'NATIVE_QUOTA_INSUFFICIENT'].includes(report.errorCode) ? 429
+          : ['NATIVE_CREDENTIAL_REQUIRED', 'NATIVE_UPSTREAM_UNAVAILABLE'].includes(report.errorCode) ? 503
+          : report.errorCode === 'NATIVE_TURN_TIMEOUT' ? 504
+          : report.errorCode === 'NATIVE_TURN_ABORTED' ? 499
+          : report.errorCode === 'ACCOUNT_LOGIN_REQUIRED' ? 401
+          : report.errorCode === 'NATIVE_PERMISSION_OR_AUTH' ? 403
+          : report.errorCode === 'NATIVE_RESPONSE_REFUSED' ? 422 : 502;
       const error = protocolError(report.errorCode, status);
       if (report.nativeEvidence) error.nativeEvidence = report.nativeEvidence;
       throw error;
@@ -319,6 +323,7 @@ export class NativeDirectProvider {
     const result = {
       id: 'chatcmpl-' + crypto.randomBytes(16).toString('hex'), created: Math.floor(Date.now()/1000),
       model: body.model, resolvedModeCategory: report.resolvedModeCategory,
+      ...(report.attribution !== undefined ? { attribution: report.attribution } : {}),
       content: report.answer, calls: [],
       ...(annotations.length ? { annotations } : {}),
       thinkingLevel: report.thinkingLevel,

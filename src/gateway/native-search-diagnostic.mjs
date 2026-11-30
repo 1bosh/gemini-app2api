@@ -26,6 +26,7 @@ const fail = (code, extra = {}) => ({
     "NATIVE_PERMISSION_REJECTED",
     "NATIVE_PERMISSION_OR_AUTH",
     "NATIVE_QUOTA_EXHAUSTED",
+    "NATIVE_QUOTA_INSUFFICIENT",
     "NATIVE_AUTH_FAILED",
     "NATIVE_PRECONDITION_REQUIRED",
     "ACCOUNT_LOGIN_REQUIRED",
@@ -247,6 +248,7 @@ export async function runNativeSearchDiagnostic({
       requestedModel: model,
       revisionCount: result.revisionCount,
       resolvedModeCategory: result.resolvedModeCategory,
+      ...(result.attribution !== undefined ? { attribution: result.attribution } : {}),
       requestedThinkingLevel: thinkingLevel,
       thinkingLevel: result.thinkingLevel,
       nativeToolsRequested: allowNativeTools,
@@ -287,7 +289,17 @@ export async function runNativeSearchDiagnostic({
       (typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code)
         ? error.code
         : "NATIVE_TURN_FAILED");
+    const errorStatus =
+      !wrapperFailure &&
+      Number.isInteger(error?.status) &&
+      error.status >= 400 &&
+      error.status <= 599
+        ? error.status
+        : null;
     const evidence = error?.nativeEvidence;
-    return fail(code, evidence ? { nativeEvidence: evidence } : {});
+    return fail(code, {
+      ...(errorStatus !== null ? { errorStatus } : {}),
+      ...(evidence ? { nativeEvidence: evidence } : {}),
+    });
   }
 }

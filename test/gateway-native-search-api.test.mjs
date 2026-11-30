@@ -54,6 +54,7 @@ const frame = ({
   attribution = undefined,
   id = "synthetic-response",
   modelExtra = [],
+  clientExtra = [],
 } = {}) => {
   const attrText =
     attribution !== undefined
@@ -83,6 +84,7 @@ const frame = ({
           v(41, mode),
           ...(thinking === null ? [] : [v(42, thinking)]),
           ...(tool ? [m(8, m(2, Buffer.concat([str(1, tool), v(3, 4)])))] : []),
+          ...clientExtra,
         ]),
       ),
     ),
@@ -145,6 +147,7 @@ async function setup(t, events = [frame({ text: "draft" }), frame(), end]) {
   });
   return {
     seen,
+    store,
     request: (api, body) =>
       fetch(
         base + (api === "chat" ? "/v1/chat/completions" : "/v1/responses"),
@@ -839,4 +842,54 @@ test("gemini-hydrogen native_search fails closed on wrong mode, wrong attributio
       }
     }
   }
+});
+
+test("native_search propagates internal attribution for account verification without exposing it publicly, and preserves 429/422 provider statuses", async (t) => {
+  for (const [model, mode, attr] of [
+    ["gemini-neon", 3, "Used 4 Neon High model"],
+    ["gemini-hydrogen", 1, "Used 4 Hydrogen model"],
+  ]) {
+    const f = await setup(t, [
+      frame({ text: `Verified ${model} answer`, mode, thinking: 2, attribution: attr }),
+      end,
+    ]);
+    const res = await f.request("chat", {
+      model,
+      native_search: true,
+      messages: [{ role: "user", content: "Verify state" }],
+    });
+    assert.equal(res.status, 200);
+    const raw = await res.text();
+    assert.doesNotMatch(raw, /Used 4 (Neon High|Hydrogen) model|"attribution"/);
+    const saved = f.store.data.accounts[0];
+    assert.equal(saved.providerStates?.[model]?.state, "verified");
+    assert.equal(saved.providerStates?.[model]?.mode, mode);
+    assert.equal(saved.providerStates?.[model]?.attributionVerified, true);
+  }
+
+  // Quota downgrade reason 8 -> 429 NATIVE_QUOTA_INSUFFICIENT (not collapsed to 502)
+  const fQuota = await setup(t, [
+    frame({ mode: 1, thinking: 2, clientExtra: [v(31, 8)] }),
+    end,
+  ]);
+  const rQuota = await fQuota.request("chat", {
+    model: "gemini-hydrogen",
+    native_search: true,
+    messages: [{ role: "user", content: "Quota test" }],
+  });
+  assert.equal(rQuota.status, 429);
+  assert.equal((await rQuota.json()).error.code, "NATIVE_QUOTA_INSUFFICIENT");
+
+  // Native refusal field 13 -> 422 NATIVE_RESPONSE_REFUSED (not collapsed to 502)
+  const fRefusal = await setup(t, [
+    frame({ mode: 1, thinking: 2, clientExtra: [m(13, Buffer.from("refused"))] }),
+    end,
+  ]);
+  const rRefusal = await fRefusal.request("chat", {
+    model: "gemini-hydrogen",
+    native_search: true,
+    messages: [{ role: "user", content: "Refusal test" }],
+  });
+  assert.equal(rRefusal.status, 422);
+  assert.equal((await rRefusal.json()).error.code, "NATIVE_RESPONSE_REFUSED");
 });
