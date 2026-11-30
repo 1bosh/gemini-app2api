@@ -297,6 +297,7 @@ export class NativeDirectProvider {
     const report = await runNativeSearchDiagnostic({
       getAccessToken: () => this.authManager.getValidAccessToken(accountId),
       openTurn: this.openTurn, query: messages[0].content,
+      model: body.model, thinkingLevel: body.thinking_level,
       allowNativeTools: true, timeoutMs: Math.min(timeoutMs, 180000), signal: context.signal,
       ...(context.timing ? { timing: context.timing } : {}),
     });

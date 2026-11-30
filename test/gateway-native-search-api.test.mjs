@@ -50,32 +50,44 @@ const frame = ({
   tool = "google",
   complete = true,
   mode = 3,
+  thinking = 2,
+  attribution = undefined,
   id = "synthetic-response",
   modelExtra = [],
-} = {}) => ({
-  type: "frame",
-  bytes: m(
-    1003,
-    m(
-      1,
-      Buffer.concat([
-        m(
-          1,
-          Buffer.concat([
-            ...(id === null ? [] : [str(1, id)]),
-            ...(text === null ? [] : [m(2, str(1, text))]),
-            ...modelExtra,
-          ]),
-        ),
-        ...(mode === 3 ? [str(30, "Used 4 Neon High model")] : []),
-        v(9, Number(complete)),
-        v(41, mode),
-        v(42, 2),
-        ...(tool ? [m(8, m(2, Buffer.concat([str(1, tool), v(3, 4)])))] : []),
-      ]),
+} = {}) => {
+  const attrText =
+    attribution !== undefined
+      ? attribution
+      : mode === 3
+        ? "Used 4 Neon High model"
+        : mode === 1
+          ? "Used 4 Hydrogen model"
+          : null;
+  return {
+    type: "frame",
+    bytes: m(
+      1003,
+      m(
+        1,
+        Buffer.concat([
+          m(
+            1,
+            Buffer.concat([
+              ...(id === null ? [] : [str(1, id)]),
+              ...(text === null ? [] : [m(2, str(1, text))]),
+              ...modelExtra,
+            ]),
+          ),
+          ...(attrText ? [str(30, attrText)] : []),
+          v(9, Number(complete)),
+          v(41, mode),
+          ...(thinking === null ? [] : [v(42, thinking)]),
+          ...(tool ? [m(8, m(2, Buffer.concat([str(1, tool), v(3, 4)])))] : []),
+        ]),
+      ),
     ),
-  ),
-});
+  };
+};
 const end = { type: "end", httpStatus: 200, grpcStatus: 0 };
 async function setup(t, events = [frame({ text: "draft" }), frame(), end]) {
   const directory = fs.mkdtempSync(
@@ -218,7 +230,8 @@ test("native opt-in rejects mixed tools/history, invalid modes/types and oversiz
   for (const extra of [
     { native_search: "true" },
     { model: "gemini-flash-lite" },
-    { model: "gemini-hydrogen" },
+    { model: "gemini-carbon" },
+    { model: "gemini-hydrogen", thinking_level: 4 },
     { thinking_level: 1 },
     { tool_choice: "none" },
     { parallel_tool_calls: false },
@@ -729,6 +742,100 @@ test("decoder-through-HTTP deny-wins blocks citation when forceAccount webSource
         const eventsOut = raw.split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)));
         const completed = eventsOut.at(-1);
         assert.deepEqual(completed.response.native_search.sources, [{ url: "https://docs.example.org/public", title: "Public Doc" }]);
+      }
+    }
+  }
+});
+
+test("gemini-hydrogen native_search works across Chat and Responses (JSON + SSE) for thinking levels 0/1/2, 0->1 promotion, and citations", async (t) => {
+  const answer = "Hydrogen docs answer";
+  const citeMeta = [
+    citationMsg({ url: "https://docs.example.org/hydrogen", start: 0, end: 13, title: "Hydrogen Docs" }),
+    webSourceMsg({ url: "https://docs.example.org/hydrogen", sourceTitle: "Hydrogen Docs", forceAccount: false }),
+  ];
+  for (const [effort, reqLevel, resolvedLevel] of [
+    ["medium", 2, 2],
+    ["low", 1, 1],
+    ["none", 0, 1],
+    ["none", 0, 0],
+  ]) {
+    for (const kind of ["chat", "responses"]) {
+      for (const stream of [false, true]) {
+        const f = await setup(t, [
+          frame({ text: answer, mode: 1, thinking: resolvedLevel, modelExtra: citeMeta }),
+          end,
+        ]);
+        const payload = kind === "chat"
+          ? { model: "gemini-hydrogen", native_search: true, stream, reasoning_effort: effort, messages: [{ role: "user", content: "Latest release?" }] }
+          : { model: "gemini-hydrogen", native_search: true, stream, reasoning: { effort }, input: "Latest release?" };
+        const res = await f.request(kind, payload);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("x-native-mode"), "1");
+        assert.equal(res.headers.get("x-requested-thinking-level"), String(reqLevel));
+        assert.equal(res.headers.get("x-thinking-level"), String(resolvedLevel));
+        assert.equal(res.headers.get("x-reasoning-effort"), effort);
+        if (!stream) {
+          const data = await res.json();
+          assert.equal(data.model, "gemini-hydrogen");
+          assert.equal(data.native_search.googleToolReported, true);
+          assert.equal(data.native_search.mappedAnnotationCount, 1);
+          const annotations = kind === "chat"
+            ? data.choices[0].message.annotations
+            : data.output[0].content[0].annotations;
+          assert.equal(annotations.length, 1);
+          assert.equal(annotations[0].url_citation?.url ?? annotations[0].url, "https://docs.example.org/hydrogen");
+        } else {
+          const raw = await res.text();
+          assert.match(raw, /https:\/\/docs\.example\.org\/hydrogen/);
+          if (kind === "chat") {
+            const chunks = raw.split("\n").filter((x) => x.startsWith("data: ") && x !== "data: [DONE]").map((x) => JSON.parse(x.slice(6)));
+            const finishChunk = chunks.find((x) => x.choices[0]?.finish_reason === "stop");
+            assert.equal(finishChunk.model, "gemini-hydrogen");
+            assert.equal(finishChunk.native_search.googleToolReported, true);
+          } else {
+            const eventsOut = raw.split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)));
+            assert.ok(eventsOut.some((ev) => ev.type === "response.output_text.annotation.added"));
+            const completed = eventsOut.at(-1);
+            assert.equal(completed.response.model, "gemini-hydrogen");
+            assert.equal(completed.response.native_search.googleToolReported, true);
+          }
+        }
+        assert.equal(f.seen.at(-1).modeCategory, 1);
+        assert.equal(f.seen.at(-1).thinkingLevel, reqLevel);
+        assert.equal(f.seen.at(-1).allowNativeTools, true);
+      }
+    }
+  }
+});
+
+test("gemini-hydrogen native_search fails closed on wrong mode, wrong attribution, or missing attribution across JSON and SSE", async (t) => {
+  const cases = [
+    { label: "wrong mode 3", frameOpts: { mode: 3, thinking: 2, attribution: "Used 4 Neon High model" } },
+    { label: "mode 1 with Neon attribution", frameOpts: { mode: 1, thinking: 2, attribution: "Used 4 Neon High model" } },
+    { label: "mode 1 with legacy Flash attribution", frameOpts: { mode: 1, thinking: 2, attribution: "Used 3.5 Flash model" } },
+    { label: "mode 1 with missing attribution", frameOpts: { mode: 1, thinking: 2, attribution: null } },
+  ];
+  for (const { label, frameOpts } of cases) {
+    for (const kind of ["chat", "responses"]) {
+      for (const stream of [false, true]) {
+        const f = await setup(t, [
+          frame({
+            text: "Leaked hydrogen text should never be released",
+            ...frameOpts,
+            modelExtra: [
+              citationMsg({ url: "https://docs.example.org/leaked", start: 0, end: 6, title: "Leaked" }),
+            ],
+          }),
+          end,
+        ]);
+        const payload = kind === "chat"
+          ? { model: "gemini-hydrogen", native_search: true, stream, messages: [{ role: "user", content: "Check attribution" }] }
+          : { model: "gemini-hydrogen", native_search: true, stream, input: "Check attribution" };
+        const res = await f.request(kind, payload);
+        assert.equal(res.status, 502, `${label} (${kind}, stream=${stream})`);
+        const raw = await res.text();
+        assert.equal(JSON.parse(raw).error.code, "MODEL_DOWNGRADE_REJECTED", label);
+        assert.doesNotMatch(raw, /Leaked hydrogen text|docs\.example\.org\/leaked/);
       }
     }
   }
