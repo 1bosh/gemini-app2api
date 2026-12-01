@@ -895,6 +895,8 @@ test('admin-v2 supports /mcp path metadata, mcpEnabled editable setting, and MCP
   assert.equal(f.makeDemo().settings.maxRequestImages, 24);
   assert.match(source, /Object\.keys\(S\.draft\)\.filter\(key => editableSettings\.includes\(key\)/);
   assert.match(source, /const updated = await api\('\/settings'/);
+  assert.match(source, /id: 'native-youtube-risk'/);
+  assert.match(source, /aria-describedby': 'native-youtube-help native-youtube-risk'/);
   f.S.lang = 'en';
   assert.match(f.safeError({ code: 'MCP_DISABLED', status: 403 }), /MCP endpoint.*disabled.*MCP_DISABLED.*HTTP 403/i);
   assert.match(f.safeError({ code: 'NATIVE_YOUTUBE_DISABLED', status: 403 }), /Native YouTube.*disabled.*NATIVE_YOUTUBE_DISABLED.*HTTP 403/i);
