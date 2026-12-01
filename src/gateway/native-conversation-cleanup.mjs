@@ -1,7 +1,7 @@
 // Bounded best-effort deletion of a single Robin conversation created by this turn.
 // Never lists, reads, or touches any conversation ID other than the one supplied.
 import { lengthDelimited as m } from "../../native-wire/protobuf.mjs";
-import { frameGrpcMessage, GATEWAY_USER_AGENT } from "../../native-wire/robin-current.mjs";
+import { frameGrpcMessage, GrpcMessageReader, GATEWAY_USER_AGENT } from "../../native-wire/robin-current.mjs";
 import { connectHttp2 } from "./outbound-proxy.mjs";
 
 export const DELETE_CONVERSATION_RPC =
@@ -45,6 +45,7 @@ export async function deleteNativeConversation(
     let invalidStatus = false;
     let receivedBytes = 0;
     const MAX_CLEANUP_RESPONSE_BYTES = 64 * 1024;
+    const reader = new GrpcMessageReader();
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -89,6 +90,12 @@ export async function deleteNativeConversation(
         receivedBytes += chunk.length;
         if (receivedBytes > MAX_CLEANUP_RESPONSE_BYTES) {
           finish({ ok: false, code: "CLEANUP_RESPONSE_TOO_LARGE" });
+          return;
+        }
+        try {
+          reader.push(chunk);
+        } catch {
+          finish({ ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
         }
       });
       request.on("error", () => finish({ ok: false, code: "CLEANUP_STREAM_FAILED" }));
@@ -96,9 +103,18 @@ export async function deleteNativeConversation(
         if (!settled) finish({ ok: false, code: "CLEANUP_CLOSED_EARLY" });
       });
       request.on("end", () => {
+        if (settled) return;
         if (Number.isInteger(request?.rstCode) && request.rstCode > 0) {
           finish({ ok: false, code: "CLEANUP_STREAM_RESET" });
-        } else if (!invalidStatus && httpStatus === 200 && grpcStatus === 0) {
+          return;
+        }
+        try {
+          reader.finish();
+        } catch {
+          finish({ ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
+          return;
+        }
+        if (!invalidStatus && httpStatus === 200 && grpcStatus === 0) {
           finish({ ok: true });
         } else {
           finish({ ok: false, code: "CLEANUP_REJECTED" });

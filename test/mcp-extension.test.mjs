@@ -88,7 +88,7 @@ test('MCP stdio server handles initialize, ping, tools/list, invalid JSON, unkno
   assert.equal(aborted, true);
   assert.equal(lines.find((l) => l.id === 1).result.protocolVersion, '2025-03-26');
   assert.deepEqual(lines.find((l) => l.id === 2).result, {});
-  assert.deepEqual(lines.find((l) => l.id === 3).result.tools.map((t) => t.name), ['ask_gemini', 'gemini_search', 'gemini_quota']);
+  assert.deepEqual(lines.find((l) => l.id === 3).result.tools.map((t) => t.name), ['ask_gemini', 'gemini_search', 'gemini_youtube', 'gemini_quota']);
   assert.equal(lines.find((l) => l.id === 4).error.code, -32601);
   assert.equal(lines.find((l) => l.id === null).error.code, -32700);
   // Cancelled request id=5 must not emit a response.

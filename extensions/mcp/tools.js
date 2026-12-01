@@ -43,6 +43,7 @@ function splitCompleteCodePoints(str) {
 
 export const MCP_TOOL_DEFINITIONS = buildMcpToolDefinitions({
   allowLocalImagePaths: true,
+  includeYoutube: true,
   models: ALLOWED_DIRECT_MODELS,
 });
 

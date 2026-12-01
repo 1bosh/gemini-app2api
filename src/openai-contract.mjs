@@ -62,10 +62,12 @@ export function normalizePublicYouTubeUrl(rawUrl) {
 }
 export function hasPublicYouTubeUrl(text) {
   if (typeof text !== 'string' || !text) return false;
-  const matches = text.match(/https?:\/\/[^\s<>"'`]+/gi);
+  const matches = text.match(/https?:\/\/[^\s<>"'`()[\]{}\u0080-\uffff]+/gi);
   if (!matches) return false;
   for (const token of matches) {
-    const cleaned = token.replace(/[.,;:!?)}\]`。，！？）】」』、；：]+$/, '');
+    let end = token.length;
+    while (end > 0 && '.,;:!?'.includes(token[end - 1])) end--;
+    const cleaned = end === token.length ? token : token.slice(0, end);
     if (extractPublicYouTubeVideoId(cleaned)) return true;
   }
   return false;
@@ -338,7 +340,11 @@ export function buildCanonicalPrompt(body, resolvedImages, decodedImageCache, co
   if (body.native_search && images.length) fail('NATIVE_SEARCH_IMAGES_UNSUPPORTED');
   if (body.native_youtube && images.length) fail('NATIVE_YOUTUBE_IMAGES_UNSUPPORTED');
   const { systemText, userText } = flattenMessages(transcript, { maxChars: MAX_CHARS });
-  if (body.native_youtube && !hasPublicYouTubeUrl(userText)) fail('NATIVE_YOUTUBE_URL_REQUIRED');
+  if (body.native_search && Buffer.byteLength(userText) > 16 * 1024) fail('NATIVE_SEARCH_PROMPT_TOO_LARGE', 413);
+  if (body.native_youtube) {
+    if (Buffer.byteLength(userText) > 16 * 1024) fail('NATIVE_YOUTUBE_PROMPT_TOO_LARGE', 413);
+    if (!hasPublicYouTubeUrl(userText)) fail('NATIVE_YOUTUBE_URL_REQUIRED');
+  }
   const policy = isNativeTool
     ? null
     : (isCompiledToolPolicy(compiledPolicy) ? compiledPolicy : compileToolPolicy(body.tools, body.tool_choice));

@@ -132,31 +132,32 @@ export async function runNativeSearchDiagnostic({
               if (client) {
                 const fields = parse(client.payload);
                 if (isYoutubeMode) {
-                  const idsField = one(fields, 2);
-                  if (idsField) {
-                    if (idsField.wire !== 2 || idsField.payload.length > 1024) {
-                      conversationIdAmbiguous = true;
-                      throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
-                    }
-                    const convField = one(parse(idsField.payload), 1);
-                    if (convField && convField.payload.length > 0) {
-                      if (convField.wire !== 2 || convField.payload.length > 256) {
-                        conversationIdAmbiguous = true;
+                  try {
+                    const idsField = one(fields, 2);
+                    if (idsField) {
+                      if (idsField.payload.length > 1024) {
                         throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
                       }
-                      const decodedId = strictUtf8.decode(convField.payload);
-                      const exactRoundTrip = Buffer.from(decodedId, "utf8").equals(convField.payload);
-                      if (!exactRoundTrip || !isValidConversationId(decodedId)) {
-                        conversationIdAmbiguous = true;
-                        throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
-                      }
-                      if (observedConversationId === null) {
-                        observedConversationId = decodedId;
-                      } else if (observedConversationId !== decodedId) {
-                        conversationIdAmbiguous = true;
-                        throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
+                      const convField = one(parse(idsField.payload), 1);
+                      if (convField && convField.payload.length > 0) {
+                        if (convField.payload.length > 256) {
+                          throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
+                        }
+                        const decodedId = strictUtf8.decode(convField.payload);
+                        const exactRoundTrip = Buffer.from(decodedId, "utf8").equals(convField.payload);
+                        if (!exactRoundTrip || !isValidConversationId(decodedId)) {
+                          throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
+                        }
+                        if (observedConversationId === null) {
+                          observedConversationId = decodedId;
+                        } else if (observedConversationId !== decodedId) {
+                          throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
+                        }
                       }
                     }
+                  } catch {
+                    conversationIdAmbiguous = true;
+                    throw Object.assign(new Error(), { code: "INVALID_NATIVE_RESPONSE" });
                   }
                 }
                 one(fields, 6);
@@ -221,28 +222,30 @@ export async function runNativeSearchDiagnostic({
                       lastTextFrameIndex = frameCount;
                     }
                   }
-                  const metadata = decodeNativeSearchMetadata(model.payload);
-                  const excludedUrls = Array.isArray(metadata.excludedUrls) ? metadata.excludedUrls : [];
-                  if (metadata.citations.length || metadata.webSources.length || excludedUrls.length) {
-                    if (metadataFrames.length >= MAX_METADATA_FRAMES)
-                      throw Object.assign(new Error(), {
-                        code: "NATIVE_METADATA_LIMIT",
+                  if (!isYoutubeMode) {
+                    const metadata = decodeNativeSearchMetadata(model.payload);
+                    const excludedUrls = Array.isArray(metadata.excludedUrls) ? metadata.excludedUrls : [];
+                    if (metadata.citations.length || metadata.webSources.length || excludedUrls.length) {
+                      if (metadataFrames.length >= MAX_METADATA_FRAMES)
+                        throw Object.assign(new Error(), {
+                          code: "NATIVE_METADATA_LIMIT",
+                        });
+                      citationCount += metadata.citations.length;
+                      sourceCount += metadata.webSources.length + excludedUrls.length;
+                      if (
+                        citationCount > MAX_METADATA_ITEMS ||
+                        sourceCount > MAX_METADATA_ITEMS
+                      )
+                        throw Object.assign(new Error(), {
+                          code: "NATIVE_METADATA_LIMIT",
+                        });
+                      metadataFrames.push({
+                        frameIndex: frameCount,
+                        citations: metadata.citations,
+                        webSources: metadata.webSources,
+                        excludedUrls,
                       });
-                    citationCount += metadata.citations.length;
-                    sourceCount += metadata.webSources.length + excludedUrls.length;
-                    if (
-                      citationCount > MAX_METADATA_ITEMS ||
-                      sourceCount > MAX_METADATA_ITEMS
-                    )
-                      throw Object.assign(new Error(), {
-                        code: "NATIVE_METADATA_LIMIT",
-                      });
-                    metadataFrames.push({
-                      frameIndex: frameCount,
-                      citations: metadata.citations,
-                      webSources: metadata.webSources,
-                      excludedUrls,
-                    });
+                    }
                   }
                 }
               }
@@ -366,11 +369,13 @@ export async function runNativeSearchDiagnostic({
         let cleanupTimer = null;
         try {
           const cleanup = await Promise.race([
-            Promise.resolve(
-              deleteConversation(capturedToken, observedConversationId, {
-                timeoutMs: 5000,
-              }),
-            ),
+            Promise.resolve()
+              .then(() =>
+                deleteConversation(capturedToken, observedConversationId, {
+                  timeoutMs: 5000,
+                }),
+              )
+              .catch(() => ({ ok: false, code: "CLEANUP_FAILED" })),
             new Promise((resolve) => {
               cleanupTimer = setTimeout(
                 () => resolve({ ok: false, code: "CLEANUP_TIMEOUT" }),

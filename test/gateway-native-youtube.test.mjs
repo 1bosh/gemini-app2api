@@ -148,6 +148,23 @@ test("YouTube URL validation and native_youtube contract guards reject invalid U
   assert.equal(hasPublicYouTubeUrl(`Please watch (${YT_URL}).`), true);
   assert.equal(hasPublicYouTubeUrl("總結 `https://youtu.be/f2bpv9mFUeE`。 "), true);
   assert.equal(hasPublicYouTubeUrl(`請看「${YT_URL}」`), true);
+  assert.equal(hasPublicYouTubeUrl(`請看「${YT_URL}」的重點`), true);
+  assert.equal(hasPublicYouTubeUrl("幫我總結https://youtu.be/f2bpv9mFUeE這支影片"), true);
+  assert.equal(hasPublicYouTubeUrl("Summarize https://youtu.be/f2bpv9mFUeE(timestamps)"), true);
+
+  // Over-16 KiB user prompt rejects with NATIVE_YOUTUBE_PROMPT_TOO_LARGE before URL scanning
+  assert.throws(
+    () =>
+      buildCanonicalPrompt(
+        normalizeChatRequest({
+          model: "gemini-hydrogen",
+          thinking_level: 1,
+          native_youtube: true,
+          messages: [{ role: "user", content: `${YT_URL} ${".".repeat(17 * 1024)}x` }],
+        }),
+      ),
+    { code: "NATIVE_YOUTUBE_PROMPT_TOO_LARGE", status: 413 },
+  );
 
   for (const bad of [
     "https://user:pass@youtube.com/watch?v=f2bpv9mFUeE",
@@ -369,6 +386,88 @@ test("native_youtube fails closed on non-youtube native tools (e.g. gmail) or mi
   assert.equal((await rBom.json()).error.code, "INVALID_NATIVE_RESPONSE");
   assert.deepEqual(fBom.deleted, []);
 
+  // 4b. Frame 1 valid convId followed by Frame 2 duplicate field-2 or invalid UTF-8 convId -> disqualifies deletion.
+  const duplicateIdsFrame = {
+    type: "frame",
+    bytes: m(
+      1003,
+      m(
+        1,
+        Buffer.concat([
+          m(1, Buffer.concat([str(1, "resp_dup"), m(2, str(1, "Duplicate ids"))])),
+          m(2, str(1, "conv_yt_A")),
+          m(2, str(1, "conv_yt_A")),
+          v(9, 1),
+          v(41, 1),
+          v(42, 1),
+          m(8, m(2, Buffer.concat([str(1, "youtube_tool"), v(3, 4)]))),
+        ]),
+      ),
+    ),
+  };
+  const invalidUtf8IdFrame = {
+    type: "frame",
+    bytes: m(
+      1003,
+      m(
+        1,
+        Buffer.concat([
+          m(1, Buffer.concat([str(1, "resp_utf8"), m(2, str(1, "Bad utf8 id"))])),
+          m(2, m(1, Buffer.from([0xff, 0xfe]))),
+          v(9, 1),
+          v(41, 1),
+          v(42, 1),
+          m(8, m(2, Buffer.concat([str(1, "youtube_tool"), v(3, 4)]))),
+        ]),
+      ),
+    ),
+  };
+  for (const badSecondFrame of [duplicateIdsFrame, invalidUtf8IdFrame]) {
+    const fCorrupt = await setupGateway(t, {
+      enableYoutube: true,
+      events: [
+        ytFrame({ text: "Frame 1", complete: false, conversationId: "conv_yt_A" }),
+        badSecondFrame,
+        end,
+      ],
+    });
+    const rCorrupt = await fCorrupt.api("chat", {
+      model: "gemini-hydrogen", thinking_level: 1, native_youtube: true,
+      messages: [{ role: "user", content: `Watch ${YT_URL}` }],
+    });
+    assert.equal(rCorrupt.status, 502);
+    assert.equal((await rCorrupt.json()).error.code, "INVALID_NATIVE_RESPONSE");
+    assert.deepEqual(fCorrupt.deleted, []);
+  }
+
+  // 4c. YouTube mode skips search metadata decoding (non-search field 14 on model payload does not cause false 502).
+  const ytWithModelField14 = {
+    type: "frame",
+    bytes: m(
+      1003,
+      m(
+        1,
+        Buffer.concat([
+          m(1, Buffer.concat([str(1, "resp_yt_f14"), m(2, str(1, "Video summary with card")), m(14, Buffer.from([0xff, 0xff]))])),
+          m(2, Buffer.concat([str(1, "conv_yt_f14"), str(2, "req_1")])),
+          str(30, "Used 4 Hydrogen model"),
+          v(9, 1),
+          v(41, 1),
+          v(42, 1),
+          m(8, m(2, Buffer.concat([str(1, "youtube_tool"), v(3, 4)]))),
+        ]),
+      ),
+    ),
+  };
+  const fCard = await setupGateway(t, { enableYoutube: true, events: [ytWithModelField14, end] });
+  const rCard = await fCard.api("chat", {
+    model: "gemini-hydrogen", thinking_level: 1, native_youtube: true,
+    messages: [{ role: "user", content: `Watch ${YT_URL}` }],
+  });
+  assert.equal(rCard.status, 200);
+  assert.match(await rCard.text(), /Video summary with card/);
+  assert.deepEqual(fCard.deleted, [{ token: "synthetic-yt-token", conversationId: "conv_yt_f14" }]);
+
   // 5. Unclassified field-8 finalToolInvocations (missing processing or missing toolId) fails closed as UNSUPPORTED_NATIVE_TOOL_REPORT and still deletes.
   const unclassifiedRaw = (rawField8) => ({
     type: "frame",
@@ -416,7 +515,7 @@ test("deleteNativeConversation encodes DeleteConversation protobuf payload and f
 
   let seenPath = null;
   let seenBody = null;
-  const mockConnect = (grpcStatus, { rstCode = 0 } = {}) => () => {
+  const mockConnect = (grpcStatus, { rstCode = 0, dataChunk = null } = {}) => () => {
     const client = new EventEmitter();
     client.destroy = () => {};
     client.request = (headers) => {
@@ -428,6 +527,7 @@ test("deleteNativeConversation encodes DeleteConversation protobuf payload and f
         seenBody = buf;
         queueMicrotask(() => {
           req.emit("response", { ":status": 200, "grpc-status": String(grpcStatus) });
+          if (dataChunk) req.emit("data", dataChunk);
           req.emit("end");
         });
       };
@@ -438,12 +538,21 @@ test("deleteNativeConversation encodes DeleteConversation protobuf payload and f
 
   const ok = await deleteNativeConversation("tok-clean", "conv_abc_99", { connect: mockConnect(0) });
   assert.deepEqual(ok, { ok: true });
+  const okEmptyFrame = await deleteNativeConversation("tok-clean", "conv_abc_99", {
+    connect: mockConnect(0, { dataChunk: Buffer.from([0, 0, 0, 0, 0]) }),
+  });
+  assert.deepEqual(okEmptyFrame, { ok: true });
   assert.equal(seenPath, DELETE_CONVERSATION_RPC);
   // Strip 5-byte gRPC frame header and verify protobuf field 1 = conv_abc_99
   const protoFields = parse(seenBody.subarray(5));
   assert.equal(protoFields.length, 1);
   assert.equal(protoFields[0].number, 1);
   assert.equal(protoFields[0].payload.toString("utf8"), "conv_abc_99");
+
+  const truncatedFrame = await deleteNativeConversation("tok-clean", "conv_abc_99", {
+    connect: mockConnect(0, { dataChunk: Buffer.from([0, 0, 0, 0, 10, 1, 2]) }),
+  });
+  assert.deepEqual(truncatedFrame, { ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
 
   const rejected = await deleteNativeConversation("tok-clean", "conv_abc_99", { connect: mockConnect(7) });
   assert.deepEqual(rejected, { ok: false, code: "CLEANUP_REJECTED" });
@@ -594,8 +703,32 @@ test("GATEWAY_NATIVE_YOUTUBE env default, StateStore precedence, gateway-server 
   assert.equal(storeEnvOn.settings().nativeYoutubeEnabled, true);
   assert.equal(storeEnvOn.nativeYoutubeSource(), "env");
 
-  // 2. bin/gemini-gateway native-youtube CLI (status / on / off / default / invalid arg)
+  // Save failure rolls back in-memory settings cleanly (never mutates live toggle on disk error).
+  const origSave = storeDefault.save.bind(storeDefault);
+  storeDefault.save = () => { throw new Error("ENOSPC"); };
+  assert.throws(() => storeDefault.updateSettings({ nativeYoutubeEnabled: true }), /ENOSPC/);
+  assert.equal(storeDefault.settings().nativeYoutubeEnabled, false);
+  assert.equal(storeDefault.nativeYoutubeSource(), "default");
+  storeDefault.save = origSave;
+
+  // 2. bin/gemini-gateway native-youtube CLI (read-only status on fresh dir, plus on/off/default/invalid arg)
   const cliPath = path.resolve(import.meta.dirname, "..", "bin/gemini-gateway");
+  const freshDir = path.join(fs.realpathSync(os.tmpdir()), `native-yt-readonly-${process.pid}-${Date.now()}`);
+  t.after(() => fs.rmSync(freshDir, { recursive: true, force: true }));
+  const roStatus = spawnSync(process.execPath, [cliPath, "native-youtube", "status"], {
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      GATEWAY_DATA_DIR: freshDir,
+      GATEWAY_ENV_FILE: envFile,
+      GATEWAY_NATIVE_YOUTUBE: "1",
+    },
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(roStatus.status, 0, roStatus.stderr);
+  assert.deepEqual(JSON.parse(roStatus.stdout), { nativeYoutubeEnabled: true, source: "env", envDefault: true });
+  assert.equal(fs.existsSync(freshDir), false);
   const baseEnv = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,

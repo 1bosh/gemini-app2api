@@ -54,7 +54,7 @@ try {
       throw fault("UNSUPPORTED_ARGUMENT");
     }
     const nativeYoutubeDefault = parseNativeYoutubeEnv(process.env.GATEWAY_NATIVE_YOUTUBE);
-    const store = new StateStore({ nativeYoutubeDefault });
+    const store = new StateStore({ nativeYoutubeDefault, createIfMissing: false });
     const envDefault = nativeYoutubeDefault ?? null;
     if (action === "status") {
       console.log(
@@ -67,6 +67,7 @@ try {
     } else {
       store.lock();
       try {
+        store.reload();
         const next =
           action === "default"
             ? store.clearNativeYoutubeOverride()

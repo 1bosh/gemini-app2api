@@ -445,6 +445,7 @@ export class StateStore {
     adminPassword = process.env.GATEWAY_ADMIN_PASSWORD,
     defaultProfile = DEFAULT_OAUTH_PROFILE,
     nativeYoutubeDefault = undefined,
+    createIfMissing = true,
     flockHelper = null,
   } = {}) {
     if (nativeYoutubeDefault !== undefined && typeof nativeYoutubeDefault !== "boolean") {
@@ -452,6 +453,7 @@ export class StateStore {
     }
     this.nativeYoutubeDefault = nativeYoutubeDefault;
     const fallbackProfile = resolveDefaultOAuthProfile(defaultProfile);
+    this._fallbackProfile = fallbackProfile;
     this.directory = path.resolve(directory);
     const configuredPassword = adminPassword === "" ? undefined : adminPassword;
     if (typeof configuredPassword === "string" && !configuredPassword.trim()) throw fault("ADMIN_PASSWORD_MIN_12_CHARS");
@@ -460,6 +462,25 @@ export class StateStore {
       : passwordRecord(configuredPassword);
     this.runtimeAdminRequired = !!this.runtimeAdmin;
     this.file = path.join(this.directory, "state.json");
+    this._checkAncestors();
+    if (createIfMissing) {
+      this._ensureDirectory();
+    } else if (fs.existsSync(this.directory)) {
+      checkFile(this.directory, true);
+    }
+    this.flockHelper = flockHelper;
+    this.lockFd = undefined;
+    this.pidLockIdentity = null;
+    this.locked = false;
+    this.closed = false;
+    if (fs.existsSync(this.file)) {
+      this._loadFromDisk();
+    } else {
+      this.data = this._initialData();
+      if (createIfMissing) this.save();
+    }
+  }
+  _checkAncestors() {
     // Reject symlink ancestors rather than following an untrusted state path.
     let ancestor = this.directory;
     while (!fs.existsSync(ancestor)) {
@@ -474,56 +495,65 @@ export class StateStore {
         if (path.dirname(p) === p) break;
       }
     }
+  }
+  _ensureDirectory() {
+    this._checkAncestors();
     const existedBefore = fs.existsSync(this.directory);
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     if (!existedBefore && IS_WIN32) restrictWin32DirectoryAcl(this.directory);
     checkFile(this.directory, true);
-    this.flockHelper = flockHelper;
-    this.lockFd = undefined;
-    this.pidLockIdentity = null;
-    this.locked = false;
-    this.closed = false;
-    if (fs.existsSync(this.file)) {
-      checkFile(this.file);
-      const size = fs.statSync(this.file).size;
-      if (size > 4 * 1024 * 1024) throw fault("INVALID_STATE", 503);
-      try {
-        this.data = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      } catch {
-        throw fault("INVALID_STATE", 503);
-      }
-      if (
-        this.data.version !== 1 ||
-        !Array.isArray(this.data.accounts) ||
-        !Array.isArray(this.data.keys) ||
-        (this.data.admin !== null && (!this.data.admin?.hash || !this.data.admin?.salt))
-      )
-        throw fault("INVALID_STATE", 503);
-      validateSettings(currentStoredSettings(this.data.settings));
-      if (
-        (this.data.profile === null || this.data.profile === undefined) &&
-        this.data.accounts.length === 0 &&
-        fallbackProfile
-      ) {
-        this.data.profile = structuredClone(fallbackProfile);
-      }
-    } else {
-      // Leave nativeYoutubeEnabled unset in fresh state so GATEWAY_NATIVE_YOUTUBE
-      // acts as the live default until explicitly toggled via Admin UI or CLI.
-      const { nativeYoutubeEnabled: _defaultNativeYoutube, ...initialSettings } = defaults;
-      this.data = {
-        version: 1,
-        admin: this.runtimeAdmin,
-        settings: initialSettings,
-        accounts: [],
-        keys: [],
-        profile: fallbackProfile ? structuredClone(fallbackProfile) : null,
-      };
-      this.save();
+  }
+  _initialData() {
+    // Leave nativeYoutubeEnabled unset in fresh state so GATEWAY_NATIVE_YOUTUBE
+    // acts as the live default until explicitly toggled via Admin UI or CLI.
+    const { nativeYoutubeEnabled: _defaultNativeYoutube, ...initialSettings } = defaults;
+    return {
+      version: 1,
+      admin: this.runtimeAdmin,
+      settings: initialSettings,
+      accounts: [],
+      keys: [],
+      profile: this._fallbackProfile ? structuredClone(this._fallbackProfile) : null,
+    };
+  }
+  _loadFromDisk() {
+    checkFile(this.file);
+    const size = fs.statSync(this.file).size;
+    if (size > 4 * 1024 * 1024) throw fault("INVALID_STATE", 503);
+    let loaded;
+    try {
+      loaded = JSON.parse(fs.readFileSync(this.file, "utf8"));
+    } catch {
+      throw fault("INVALID_STATE", 503);
     }
+    if (
+      loaded.version !== 1 ||
+      !Array.isArray(loaded.accounts) ||
+      !Array.isArray(loaded.keys) ||
+      (loaded.admin !== null && (!loaded.admin?.hash || !loaded.admin?.salt))
+    )
+      throw fault("INVALID_STATE", 503);
+    validateSettings(currentStoredSettings(loaded.settings));
+    if (
+      (loaded.profile === null || loaded.profile === undefined) &&
+      loaded.accounts.length === 0 &&
+      this._fallbackProfile
+    ) {
+      loaded.profile = structuredClone(this._fallbackProfile);
+    }
+    this.data = loaded;
+  }
+  reload() {
+    if (fs.existsSync(this.file)) {
+      this._loadFromDisk();
+    } else {
+      this.data = this._initialData();
+    }
+    return this.data;
   }
   lock() {
     if (this.locked) throw fault("STATE_IN_USE", 503);
+    if (!fs.existsSync(this.directory)) this._ensureDirectory();
     if (IS_WIN32) {
       checkFile(this.directory, true);
       const acquired = tryAcquireWin32KernelLock(this.directory);
@@ -770,15 +800,27 @@ export class StateStore {
   }
   clearNativeYoutubeOverride() {
     if (this.data.settings && Object.hasOwn(this.data.settings, "nativeYoutubeEnabled")) {
+      const prev = { ...this.data.settings };
       delete this.data.settings.nativeYoutubeEnabled;
-      this.save();
+      try {
+        this.save();
+      } catch (err) {
+        this.data.settings = prev;
+        throw err;
+      }
     }
     return this.settings();
   }
   updateSettings(value) {
     validateSettings(value, { partial: true });
+    const prev = { ...this.data.settings };
     this.data.settings = { ...this.data.settings, ...value };
-    this.save();
+    try {
+      this.save();
+    } catch (err) {
+      this.data.settings = prev;
+      throw err;
+    }
     return this.settings();
   }
   createKey(label) {
