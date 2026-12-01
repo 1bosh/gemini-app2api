@@ -142,6 +142,13 @@ function requestBudget(root, { maxImages = MAX_IMAGES } = {}) {
   };
   for (const message of Array.isArray(root.messages) ? root.messages.slice(0, MAX_MESSAGES) : []) {
     if (message?.role === 'user' && Array.isArray(message.content) && message.content.length <= 1024) for (const part of message.content) mark(part);
+    if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length <= 32) {
+      for (const call of message.tool_calls) {
+        if (plainObject(call) && plainObject(call.extra_content) && plainObject(call.extra_content.google)) {
+          strippedSlots.set(call.extra_content.google, 'thought_signature');
+        }
+      }
+    }
   }
   for (const item of Array.isArray(root.input) ? root.input.slice(0, MAX_MESSAGES) : []) {
     if (item?.type === 'input_image') mark(item, true);
@@ -428,6 +435,20 @@ function validateInertOpenAIFields(payload, { responses = false } = {}) {
   }
 }
 
+function validateToolCallExtraContent(extraContent) {
+  if (extraContent === undefined || extraContent === null) return;
+  if (!plainObject(extraContent)) fail('UNSUPPORTED_PARAMETER', 400, 'messages.tool_calls.extra_content');
+  keys(extraContent, ['google'], 'messages.tool_calls.extra_content');
+  const { google } = extraContent;
+  if (google === undefined || google === null) return;
+  if (!plainObject(google)) fail('UNSUPPORTED_PARAMETER', 400, 'messages.tool_calls.extra_content.google');
+  keys(google, ['thought_signature'], 'messages.tool_calls.extra_content.google');
+  const sig = google.thought_signature;
+  if (sig === undefined || sig === null) return;
+  if (typeof sig !== 'string') fail('UNSUPPORTED_PARAMETER', 400, 'messages.tool_calls.extra_content.google.thought_signature');
+  strippedText(sig, 'messages.tool_calls.extra_content.google.thought_signature');
+}
+
 export function normalizeChatRequest(payload, { allowAutoModel = false, maxImages = MAX_IMAGES, _imageCache } = {}) {
   const imageLimit = resolveMaxImages(maxImages);
   const imageCache = _imageCache ?? createValidatedImageCache();
@@ -486,7 +507,8 @@ export function normalizeChatRequest(payload, { allowAutoModel = false, maxImage
     if (role === 'assistant' && message.tool_calls !== undefined) {
       if (!Array.isArray(message.tool_calls) || !message.tool_calls.length || message.tool_calls.length > 32) fail('INVALID_TOOL_CALL');
       normalized.tool_calls = message.tool_calls.map(call => {
-        keys(call, ['id', 'type', 'function'], 'messages.tool_calls'); keys(call.function, ['name', 'arguments'], 'messages.tool_calls.function');
+        keys(call, ['id', 'type', 'function', 'extra_content'], 'messages.tool_calls'); keys(call.function, ['name', 'arguments'], 'messages.tool_calls.function');
+        validateToolCallExtraContent(call.extra_content);
         const callId = id(call.id);
         if (call.type !== 'function' || seen.has(callId)) fail('INVALID_TOOL_CALL');
         const args = parseBoundedJson(call.function.arguments);
