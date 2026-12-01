@@ -54,7 +54,7 @@ function readCliVersion() {
       // Try fallback manifest path.
     }
   }
-  return '0.1.1';
+  return '0.1.2';
 }
 
 export const CLI_VERSION = readCliVersion();
