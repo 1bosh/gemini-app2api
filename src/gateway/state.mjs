@@ -551,6 +551,11 @@ export class StateStore {
     }
     return this.data;
   }
+  ensureInitialized() {
+    if (!fs.existsSync(this.file)) {
+      this.save();
+    }
+  }
   lock() {
     if (this.locked) throw fault("STATE_IN_USE", 503);
     if (!fs.existsSync(this.directory)) this._ensureDirectory();
@@ -741,6 +746,7 @@ export class StateStore {
       `.state-${crypto.randomBytes(12).toString("hex")}.tmp`,
     );
     let fd;
+    let committed = false;
     try {
       fd = fs.openSync(temp, "wx", 0o600);
       fs.writeFileSync(fd, JSON.stringify(this.data));
@@ -749,8 +755,10 @@ export class StateStore {
       fd = undefined;
       if (IS_WIN32) {
         renameWithWin32Retry(temp, this.file);
+        committed = true;
       } else {
         fs.renameSync(temp, this.file);
+        committed = true;
         const dir = fs.openSync(this.directory, "r");
         try {
           fs.fsyncSync(dir);
@@ -758,6 +766,11 @@ export class StateStore {
           fs.closeSync(dir);
         }
       }
+    } catch (err) {
+      if (committed && err && typeof err === "object") {
+        err.stateCommitted = true;
+      }
+      throw err;
     } finally {
       if (fd !== undefined) {
         try { fs.closeSync(fd); } catch {}
@@ -805,7 +818,7 @@ export class StateStore {
       try {
         this.save();
       } catch (err) {
-        this.data.settings = prev;
+        if (!err?.stateCommitted) this.data.settings = prev;
         throw err;
       }
     }
@@ -818,7 +831,7 @@ export class StateStore {
     try {
       this.save();
     } catch (err) {
-      this.data.settings = prev;
+      if (!err?.stateCommitted) this.data.settings = prev;
       throw err;
     }
     return this.settings();

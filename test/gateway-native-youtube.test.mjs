@@ -19,7 +19,8 @@ import { deleteNativeConversation, DELETE_CONVERSATION_RPC } from "../src/gatewa
 import { StateStore, parseNativeYoutubeEnv } from "../src/gateway/state.mjs";
 import { Accounts } from "../src/gateway/accounts.mjs";
 import { createGateway } from "../src/gateway/app.mjs";
-import { createMcpToolHandlers } from "../extensions/mcp/tools.js";
+import { createMcpToolHandlers, parseMcpNativeYoutubeEnv } from "../extensions/mcp/tools.js";
+import { runMcpCli } from "../extensions/mcp/cli.js";
 import { runGeminiCli } from "../extensions/cli/cli.js";
 
 const str = (n, s) => m(n, Buffer.from(s, "utf8"));
@@ -491,6 +492,7 @@ test("native_youtube fails closed on non-youtube native tools (e.g. gmail) or mi
   for (const rawField8 of [
     m(8, str(1, "no_processing_wrapper")),
     m(8, m(2, v(3, 4))),
+    m(6, m(2, v(3, 1))),
   ]) {
     const fUnclass = await setupGateway(t, {
       enableYoutube: true,
@@ -506,6 +508,31 @@ test("native_youtube fails closed on non-youtube native tools (e.g. gmail) or mi
     assert.doesNotMatch(bodyText, /Unclassified secret/);
     assert.deepEqual(fUnclass.deleted, [{ token: "synthetic-yt-token", conversationId: "conv_yt_unclass" }]);
   }
+
+  // 6. Foreign tool observed before an upstream error strips nativeEvidence.upstreamMessage so private text cannot leak via standalone MCP errors.
+  const leakedHandlers = createMcpToolHandlers({
+    authManager: {
+      getValidCredential: async () => ({ access: "tok-leak", subscriptionTier: "pro", accountEpoch: 1 }),
+    },
+    enableYoutube: true,
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield ytFrame({
+          text: "",
+          complete: false,
+          tools: [{ channel: 6, id: "gmail", state: 1 }],
+          conversationId: "conv_yt_leak_err",
+        });
+        yield { type: "end", httpStatus: 200, grpcStatus: 9, grpcMessage: "Private Doc Title XYZ123 denied" };
+      })(),
+    }),
+    deleteConversation: async () => ({ ok: true }),
+  });
+  const leakedRes = await leakedHandlers.callTool("gemini_youtube", { url: YT_URL });
+  assert.equal(leakedRes.isError, true);
+  assert.match(leakedRes.content[0].text, /UNSUPPORTED_NATIVE_TOOL_REPORT/);
+  assert.doesNotMatch(leakedRes.content[0].text, /Private Doc Title XYZ123/);
 });
 
 test("deleteNativeConversation encodes DeleteConversation protobuf payload and fails safely on errors or invalid inputs", async () => {
@@ -554,6 +581,11 @@ test("deleteNativeConversation encodes DeleteConversation protobuf payload and f
   });
   assert.deepEqual(truncatedFrame, { ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
 
+  const multiFrame = await deleteNativeConversation("tok-clean", "conv_abc_99", {
+    connect: mockConnect(0, { dataChunk: Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }),
+  });
+  assert.deepEqual(multiFrame, { ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
+
   const rejected = await deleteNativeConversation("tok-clean", "conv_abc_99", { connect: mockConnect(7) });
   assert.deepEqual(rejected, { ok: false, code: "CLEANUP_REJECTED" });
 
@@ -587,13 +619,43 @@ test("standalone MCP gemini_youtube and CLI youtube run native_youtube with clea
     return { ok: true };
   };
 
-  const handlers = createMcpToolHandlers({
+  // Default standalone MCP keeps gemini_youtube disabled until explicitly opted in.
+  assert.equal(parseMcpNativeYoutubeEnv(undefined), false);
+  assert.equal(parseMcpNativeYoutubeEnv("0"), false);
+  assert.equal(parseMcpNativeYoutubeEnv("1"), true);
+  assert.throws(() => parseMcpNativeYoutubeEnv("yes"), { code: "INVALID_NATIVE_YOUTUBE" });
+
+  let mcpCliErr = "";
+  const badMcpEnvCode = await runMcpCli(["serve"], {
+    env: { GEMINI_MCP_NATIVE_YOUTUBE: "true" },
+    stdout: { write: () => {} },
+    stderr: { write: (s) => { mcpCliErr += s; } },
+    authManager: {},
+  });
+  assert.equal(badMcpEnvCode, 2);
+  assert.match(mcpCliErr, /GEMINI_MCP_NATIVE_YOUTUBE/);
+
+  const defaultHandlers = createMcpToolHandlers({
     authManager: {
       getValidCredential: async () => ({ access: "tok-free-yt", subscriptionTier: "free", accountEpoch: 1 }),
     },
     openTurn,
     deleteConversation,
   });
+  assert.deepEqual(defaultHandlers.tools.map((x) => x.name), ["ask_gemini", "gemini_search", "gemini_quota"]);
+  const disabledMcpRes = await defaultHandlers.callTool("gemini_youtube", { url: "https://youtu.be/f2bpv9mFUeE" });
+  assert.equal(disabledMcpRes.isError, true);
+  assert.match(disabledMcpRes.content[0].text, /NATIVE_YOUTUBE_DISABLED/);
+
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      getValidCredential: async () => ({ access: "tok-free-yt", subscriptionTier: "free", accountEpoch: 1 }),
+    },
+    openTurn,
+    deleteConversation,
+    enableYoutube: true,
+  });
+  assert.deepEqual(handlers.tools.map((x) => x.name), ["ask_gemini", "gemini_search", "gemini_youtube", "gemini_quota"]);
 
   const mcpRes = await handlers.callTool("gemini_youtube", { url: "https://youtu.be/f2bpv9mFUeE" });
   assert.equal(mcpRes.isError, undefined);
@@ -703,13 +765,18 @@ test("GATEWAY_NATIVE_YOUTUBE env default, StateStore precedence, gateway-server 
   assert.equal(storeEnvOn.settings().nativeYoutubeEnabled, true);
   assert.equal(storeEnvOn.nativeYoutubeSource(), "env");
 
-  // Save failure rolls back in-memory settings cleanly (never mutates live toggle on disk error).
+  // Save failure rolls back in-memory settings before commit, but preserves committed value if post-rename fsync fails.
   const origSave = storeDefault.save.bind(storeDefault);
   storeDefault.save = () => { throw new Error("ENOSPC"); };
   assert.throws(() => storeDefault.updateSettings({ nativeYoutubeEnabled: true }), /ENOSPC/);
   assert.equal(storeDefault.settings().nativeYoutubeEnabled, false);
   assert.equal(storeDefault.nativeYoutubeSource(), "default");
+  storeDefault.save = () => { throw Object.assign(new Error("EIO_FSYNC"), { stateCommitted: true }); };
+  assert.throws(() => storeDefault.updateSettings({ nativeYoutubeEnabled: true }), /EIO_FSYNC/);
+  assert.equal(storeDefault.settings().nativeYoutubeEnabled, true);
+  assert.equal(storeDefault.nativeYoutubeSource(), "state");
   storeDefault.save = origSave;
+  storeDefault.clearNativeYoutubeOverride();
 
   // 2. bin/gemini-gateway native-youtube CLI (read-only status on fresh dir, plus on/off/default/invalid arg)
   const cliPath = path.resolve(import.meta.dirname, "..", "bin/gemini-gateway");

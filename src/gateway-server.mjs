@@ -34,7 +34,9 @@ let store, app;
 try {
   loadLocalEnvironment();
   const nativeYoutubeDefault = parseNativeYoutubeEnv(process.env.GATEWAY_NATIVE_YOUTUBE);
-  store = new StateStore({ nativeYoutubeDefault });
+  store = new StateStore({ nativeYoutubeDefault, createIfMissing: false });
+  store.lock();
+  store.reload();
   const settings = store.settings();
   if (process.env.GATEWAY_HOST !== undefined)
     settings.host = process.env.GATEWAY_HOST;
@@ -96,7 +98,7 @@ try {
   if (emptyFailover !== undefined && !["0", "1"].includes(emptyFailover)) throw fault("INVALID_EMPTY_RESPONSE_FAILOVER");
   const automaticRecovery = process.env.GATEWAY_AUTOMATIC_RECOVERY;
   if (automaticRecovery !== undefined && !['0', '1'].includes(automaticRecovery)) throw fault('INVALID_AUTOMATIC_RECOVERY');
-  store.lock();
+  store.ensureInitialized();
   app = createGateway({
     store,
     publicOrigin,

@@ -31,18 +31,20 @@ try {
       JSON.stringify({ initialized: true, directory: store.directory }),
     );
   } else if (command === "import-profile") {
-    const store = new StateStore();
+    const store = new StateStore({ createIfMissing: false });
     store.lock();
     try {
+      store.reload();
       store.importProfile(await input());
       console.log(JSON.stringify({ profileImported: true }));
     } finally {
       store.unlock();
     }
   } else if (command === "create-key") {
-    const store = new StateStore();
+    const store = new StateStore({ createIfMissing: false });
     store.lock();
     try {
+      store.reload();
       console.log(JSON.stringify(store.createKey(args.join(" ") || "CLI key")));
     } finally {
       store.unlock();

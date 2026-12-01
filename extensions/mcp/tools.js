@@ -43,9 +43,18 @@ function splitCompleteCodePoints(str) {
 
 export const MCP_TOOL_DEFINITIONS = buildMcpToolDefinitions({
   allowLocalImagePaths: true,
-  includeYoutube: true,
+  includeYoutube: false,
   models: ALLOWED_DIRECT_MODELS,
 });
+
+export function parseMcpNativeYoutubeEnv(raw) {
+  if (raw === undefined || raw === '' || raw === '0') return false;
+  if (raw === '1') return true;
+  throw Object.assign(
+    new Error('Invalid GEMINI_MCP_NATIVE_YOUTUBE value; expected "0" or "1".'),
+    { code: 'INVALID_NATIVE_YOUTUBE' },
+  );
+}
 
 function detectImageMime(bytes, filePath) {
   if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
@@ -285,14 +294,16 @@ export function createMcpToolHandlers({
   decodeUsageInfo = defaultDecodeUsageInfo,
   decodeSubscription = defaultDecodeSubscription,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  enableYoutube = false,
 } = {}) {
+  const youtubeEnabled = enableYoutube === true;
   const usageFetch = fetchGoogleUsageInfo || defaultFetchGoogleUsageInfo;
   const subFetch = fetchGoogleSubscription || (fetchGoogleUsageInfo ? null : defaultFetchGoogleSubscription);
   const imageBlobCache = createImageBlobCache();
   const tools = buildMcpToolDefinitions({
     allowLocalImagePaths: true,
     models: ALLOWED_DIRECT_MODELS,
-    includeYoutube: true,
+    includeYoutube: youtubeEnabled,
   });
 
   async function callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache } = {}) {
@@ -632,7 +643,20 @@ export function createMcpToolHandlers({
     try {
       if (name === 'ask_gemini') return await handleAskGemini(args, { signal });
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
-      if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });
+      if (name === 'gemini_youtube') {
+        if (!youtubeEnabled) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: '[NATIVE_YOUTUBE_DISABLED] Native YouTube analysis is disabled by default in mcp-gemini-app. Set GEMINI_MCP_NATIVE_YOUTUBE=1 (or pass --enable-youtube) to opt in.',
+              },
+            ],
+          };
+        }
+        return await handleGeminiYoutube(args, { signal });
+      }
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
       return {
         isError: true,

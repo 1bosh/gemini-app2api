@@ -715,6 +715,7 @@ export async function runGeminiCli(
         authManager: auth,
         clientLabel: CLI_AUTH_OWNER,
         loginCommand: 'npx gemini-app-cli login',
+        enableYoutube: true,
       });
 
     if (command === 'models') {

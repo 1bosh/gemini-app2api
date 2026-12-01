@@ -44,6 +44,7 @@ export async function deleteNativeConversation(
     let grpcStatus = null;
     let invalidStatus = false;
     let receivedBytes = 0;
+    let frameCount = 0;
     const MAX_CLEANUP_RESPONSE_BYTES = 64 * 1024;
     const reader = new GrpcMessageReader();
     const finish = (result) => {
@@ -93,7 +94,12 @@ export async function deleteNativeConversation(
           return;
         }
         try {
-          reader.push(chunk);
+          const frames = reader.push(chunk);
+          frameCount += frames.length;
+          if (frameCount > 1) {
+            finish({ ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
+            return;
+          }
         } catch {
           finish({ ok: false, code: "CLEANUP_MALFORMED_RESPONSE" });
         }

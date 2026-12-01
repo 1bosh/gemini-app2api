@@ -206,7 +206,7 @@ export async function runNativeSearchDiagnostic({
                           : "statusUpdate",
                       stateEnum,
                     });
-                  else if (toolId !== null || status.number === 8) otherToolStatusCount++;
+                  else otherToolStatusCount++;
                 }
                 const model = one(fields, 1);
                 if (model) {
@@ -357,7 +357,7 @@ export async function runNativeSearchDiagnostic({
       error.status <= 599
         ? error.status
         : null;
-    const evidence = error?.nativeEvidence;
+    const evidence = foreignToolSticky ? null : error?.nativeEvidence;
     report = fail(code, {
       ...(errorStatus !== null ? { errorStatus } : {}),
       ...(evidence ? { nativeEvidence: evidence } : {}),
