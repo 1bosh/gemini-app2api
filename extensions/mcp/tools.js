@@ -15,6 +15,7 @@ import {
   buildMcpToolDefinitions,
   normalizeAskGeminiArgs,
   normalizeGeminiSearchArgs,
+  normalizeGeminiYoutubeArgs,
   formatMcpCitationsMarkdown,
   MAX_MCP_TOOL_IMAGES,
 } from '../../src/gateway/mcp-core.mjs';
@@ -277,6 +278,7 @@ export function createMcpToolHandlers({
   loginCommand = 'npx mcp-gemini-app login',
   openTurn = defaultOpenDirectTurn,
   uploadImages,
+  deleteConversation,
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
   decodeUsageInfo = defaultDecodeUsageInfo,
@@ -289,13 +291,14 @@ export function createMcpToolHandlers({
   const tools = buildMcpToolDefinitions({
     allowLocalImagePaths: true,
     models: ALLOWED_DIRECT_MODELS,
+    includeYoutube: true,
   });
 
   async function callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache } = {}) {
     const cred = await authManager.getValidCredential({ signal });
     const tier = cred.subscriptionTier;
     const requestedModel = payload.model;
-    const effectiveModel = !payload.native_search && tier === 'free' ? 'gemini-auto' : requestedModel;
+    const effectiveModel = !payload.native_search && !payload.native_youtube && tier === 'free' ? 'gemini-auto' : requestedModel;
     const effectivePayload = {
       ...payload,
       model: effectiveModel,
@@ -315,6 +318,7 @@ export function createMcpToolHandlers({
     const wantStream =
       typeof onTextDelta === 'function' &&
       !effectivePayload.native_search &&
+      !effectivePayload.native_youtube &&
       !effectivePayload.response_format &&
       !hasTools;
     let publishedToCallback = false;
@@ -373,6 +377,7 @@ export function createMcpToolHandlers({
         {
           openTurn,
           ...(uploadImages ? { uploadImages } : {}),
+          ...(deleteConversation ? { deleteConversation } : {}),
           blobCache: imageBlobCache,
           modelAlias: effectiveModel,
           allowAutoModel: effectiveModel === 'gemini-auto',
@@ -419,6 +424,7 @@ export function createMcpToolHandlers({
         toolCalls,
         model: turnResult?.model || effectiveModel,
         annotations: Array.isArray(turnResult?.annotations) ? turnResult.annotations : [],
+        ...(turnResult?.nativeYoutube ? { nativeYoutube: turnResult.nativeYoutube } : {}),
         usage: turnResult?.usage ?? null,
         incomplete,
         incompleteReason: turnResult?.outputError?.code || turnResult?.incompleteDetails?.reason || null,
@@ -497,6 +503,11 @@ export function createMcpToolHandlers({
     return callDirectNative(payload, { signal, timeoutMs: reqTimeoutMs });
   }
 
+  async function runGeminiYoutube(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+    const payload = normalizeGeminiYoutubeArgs(args);
+    return callDirectNative(payload, { signal, timeoutMs: reqTimeoutMs });
+  }
+
   async function handleAskGemini(args, { signal } = {}) {
     const result = await runAskGemini(args, { signal });
     const text = result.content || '(empty response)';
@@ -532,6 +543,26 @@ export function createMcpToolHandlers({
       _meta: {
         model: result.model,
         citations: result.annotations.length,
+        ...(result.usage ? { usage: result.usage } : {}),
+      },
+    };
+  }
+
+  async function handleGeminiYoutube(args, { signal } = {}) {
+    const result = await runGeminiYoutube(args, { signal });
+    const text = result.content || '(empty response)';
+    if (result.incomplete) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `[INCOMPLETE${result.incompleteReason ? `: ${result.incompleteReason}` : ''}] ${text}` }],
+        _meta: { model: result.model, incomplete: true },
+      };
+    }
+    return {
+      content: [{ type: 'text', text }],
+      _meta: {
+        model: result.model,
+        ...(result.nativeYoutube ? { conversationCleanedUp: result.nativeYoutube.conversationCleanedUp } : {}),
         ...(result.usage ? { usage: result.usage } : {}),
       },
     };
@@ -600,6 +631,7 @@ export function createMcpToolHandlers({
     try {
       if (name === 'ask_gemini') return await handleAskGemini(args, { signal });
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
+      if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
       return {
         isError: true,
@@ -619,8 +651,10 @@ export function createMcpToolHandlers({
     runAskGemini,
     runChatTurn,
     runGeminiSearch,
+    runGeminiYoutube,
     handleAskGemini,
     handleGeminiSearch,
+    handleGeminiYoutube,
     handleGeminiQuota,
     loadLocalOrInlineImageParts,
     loadLocalOrInlineImagePartsAsync,

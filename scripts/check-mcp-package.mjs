@@ -82,7 +82,7 @@ export async function verifyMcpPackageStaging({ baseRoot } = {}) {
     assert.equal(responses[2].id, 3);
     assert.deepEqual(
       responses[2].result.tools.map((t) => t.name),
-      ['ask_gemini', 'gemini_search', 'gemini_quota'],
+      ['ask_gemini', 'gemini_search', 'gemini_youtube', 'gemini_quota'],
     );
 
     return {

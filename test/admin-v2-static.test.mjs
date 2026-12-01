@@ -888,11 +888,14 @@ test('admin-v2 supports /mcp path metadata, mcpEnabled editable setting, and MCP
   assert.equal(f.requestMetadata({ path: '/mcp' }).path, '/mcp');
   assert.equal(f.requestMetadata({ path: '/mcp?token=secret' }).path, '[other endpoint]');
   assert.ok(f.editableSettings.includes('mcpEnabled'));
+  assert.ok(f.editableSettings.includes('nativeYoutubeEnabled'));
   assert.ok(f.editableSettings.includes('maxRequestImages'));
   assert.equal(f.makeDemo().settings.mcpEnabled, true);
+  assert.equal(f.makeDemo().settings.nativeYoutubeEnabled, false);
   assert.equal(f.makeDemo().settings.maxRequestImages, 24);
   f.S.lang = 'en';
   assert.match(f.safeError({ code: 'MCP_DISABLED', status: 403 }), /MCP endpoint.*disabled.*MCP_DISABLED.*HTTP 403/i);
+  assert.match(f.safeError({ code: 'NATIVE_YOUTUBE_DISABLED', status: 403 }), /Native YouTube.*disabled.*NATIVE_YOUTUBE_DISABLED.*HTTP 403/i);
   f.S.lang = 'zh-HK';
   assert.match(f.safeError({ code: 'MCP_DISABLED', status: 403 }), /MCP 端點.*停用.*MCP_DISABLED.*HTTP 403/);
   f.S.lang = 'zh-CN';

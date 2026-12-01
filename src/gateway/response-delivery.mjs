@@ -219,10 +219,13 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     incomplete_details: incompleteDetails, model: meta.model,
     output: output.map(item => ({ ...item, status: status === 'completed' ? 'completed' : 'incomplete' })),
     usage: status === 'in_progress' ? null : toResponsesUsage(estimateUsage()),
-    parallel_tool_calls: parallelToolCalls, ...(meta.nativeSearch ? { native_search: meta.nativeSearch } : {}),
+    parallel_tool_calls: parallelToolCalls,
+    ...(meta.nativeSearch ? { native_search: meta.nativeSearch } : {}),
+    ...(meta.nativeYoutube ? { native_youtube: meta.nativeYoutube } : {}),
     ...(meta.requestedReasoningEffort === undefined ? {} : { reasoning: { effort: meta.requestedReasoningEffort } }) });
   const sendChat = (delta, finish_reason = null, onWrite = null) => sendWire('data: ' + JSON.stringify({ ...chatBase(),
     ...(finish_reason && meta.nativeSearch ? { native_search: meta.nativeSearch } : {}),
+    ...(finish_reason && meta.nativeYoutube ? { native_youtube: meta.nativeYoutube } : {}),
     choices: [{ index: 0, delta, finish_reason }], ...(includeUsage ? { usage: null } : {}) }) + '\n\n', onWrite);
   const sendResponse = (type, data, onWrite = null) => sendWire('event: ' + type + '\ndata: ' + JSON.stringify({ type, sequence_number: sequence++, ...data }) + '\n\n', onWrite);
   async function finishResponseItems() {
@@ -350,7 +353,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
       return;
     }
     if (wirePhase !== 'events_started') meta = { ...meta, ...result };
-    else for (const key of ['nativeSearch', 'thinkingLevel', 'annotations']) if (result[key] !== undefined) meta[key] = result[key];
+    else for (const key of ['nativeSearch', 'nativeYoutube', 'thinkingLevel', 'annotations']) if (result[key] !== undefined) meta[key] = result[key];
     if (!result.content.startsWith(content)) {
       const sameResponse = result.id === meta.id && result.nativeEvidence?.nativeResponseIdentityVerified === true;
       if (publishedBytes > 0 || calls.length > 0 || !sameResponse) throw Object.assign(fault('NON_MONOTONIC_NATIVE_RESPONSE', 502), {
@@ -428,6 +431,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
         // finished turn while still being marked incomplete.
         await sendWire('data: ' + JSON.stringify({ ...chatBase(),
           ...(meta.nativeSearch ? { native_search: meta.nativeSearch } : {}),
+          ...(meta.nativeYoutube ? { native_youtube: meta.nativeYoutube } : {}),
           choices: [{ index: 0, delta: {}, finish_reason: calls.length ? 'tool_calls' : 'stop' }],
           incomplete: true, incomplete_details: { reason: 'upstream_interrupted', code: detail.code },
           ...(includeUsage ? { usage: null } : {}) }) + '\n\n');

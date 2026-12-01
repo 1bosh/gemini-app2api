@@ -72,6 +72,7 @@ export const defaults = Object.freeze({
   continuation: false,
   allowRemoteImages: false,
   mcpEnabled: true,
+  nativeYoutubeEnabled: false,
   sessionTtlMs: 3600000,
   maxSessions: 256,
 });
@@ -85,6 +86,7 @@ export function validateSettings(input, { partial = false } = {}) {
         "continuation",
         "allowRemoteImages",
         "mcpEnabled",
+        "nativeYoutubeEnabled",
         "sessionTtlMs",
         "maxSessions",
         "maxPromptBytes",
@@ -113,7 +115,7 @@ export function validateSettings(input, { partial = false } = {}) {
     } else if (k === "continuation") {
       if (typeof v !== "boolean") throw fault("INVALID_SETTINGS");
       if (v) throw fault("UNSUPPORTED_CONTINUATION");
-    } else if (k === "allowRemoteImages" || k === "mcpEnabled") {
+    } else if (k === "allowRemoteImages" || k === "mcpEnabled" || k === "nativeYoutubeEnabled") {
       if (typeof v !== "boolean") throw fault("INVALID_SETTINGS");
     } else if (!Number.isSafeInteger(v) || v < ranges[k][0] || v > ranges[k][1])
       throw fault("INVALID_SETTINGS");

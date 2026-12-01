@@ -26,6 +26,7 @@ import {
   createCaptureResponse,
   normalizeAskGeminiArgs,
   normalizeGeminiSearchArgs,
+  normalizeGeminiYoutubeArgs,
   formatMcpCitationsMarkdown,
   formatGatewayPoolQuotaSummary,
   jsonRpcError,
@@ -233,6 +234,8 @@ export function errorPayload(error) {
         : code === 'PROMPT_TOO_LARGE' ? 'PROMPT_TOO_LARGE: Request exceeds the context window limit (context_length_exceeded). Compact conversation history or reduce prompt size.'
         : code === 'PROMPT_SIZE_LIMIT' ? 'PROMPT_SIZE_LIMIT: Request exceeds the context window prompt size limit (context_length_exceeded). Compact conversation history or raise maxPromptBytes in gateway settings.'
         : code === 'REQUEST_TOO_LARGE' ? 'REQUEST_TOO_LARGE: Request exceeds the context window payload limit (context_length_exceeded). Compact conversation history or reduce request size.'
+        : code === 'NATIVE_YOUTUBE_DISABLED' ? 'NATIVE_YOUTUBE_DISABLED: Native YouTube analysis is disabled in gateway settings. Enable nativeYoutubeEnabled in Admin Settings to allow native_youtube requests.'
+        : code === 'NATIVE_YOUTUBE_URL_REQUIRED' ? 'NATIVE_YOUTUBE_URL_REQUIRED: native_youtube requests must include a public YouTube video URL (youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., or youtube.com/live/...).'
         : code,
       type:
         terminal ? "server_error" : error?.status === 401
@@ -325,6 +328,7 @@ export function createGateway({
   callbackHost = "127.0.0.1",
   keepaliveHeadersDelayMs = 45000,
   maxInFlightBodyBytes = null,
+  deleteConversation = undefined,
 } = {}) {
   if (!store) throw new TypeError("store required");
   const normalizedProbeHosts = parseProbeHosts(probeHosts);
@@ -355,6 +359,7 @@ export function createGateway({
     openTurn,
     uploadImages,
     downloadImages,
+    ...(deleteConversation ? { deleteConversation } : {}),
     timeoutMs: store.settings().timeoutMs,
     continuation: store.settings().continuation,
     maxSessions: store.settings().maxSessions,
@@ -471,6 +476,8 @@ export function createGateway({
       Array.isArray(message.content) && message.content.some(part =>
         part.type === "image_url" && /^https?:/i.test(part.image_url.url))))
       throw fault("REMOTE_IMAGES_DISABLED", 403);
+    if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true)
+      throw fault("NATIVE_YOUTUBE_DISABLED", 403);
     const outputStreaming = !playground && body.stream === true;
     let hardDestroyTimer = null;
     const controller = new AbortController(),
@@ -499,7 +506,7 @@ export function createGateway({
       includeUsage: body.stream_options?.include_usage === true, parallelToolCalls: canonical.parallel_tool_calls ?? true,
       responseToolIdentities: canonical[RESPONSE_TOOL_IDENTITIES],
       promptChars: canonical[CANONICAL_PROMPT_CHARS] ?? 0, imageCount: canonical[CANONICAL_IMAGE_COUNT] ?? 0,
-      deferEmptyStart: !playground && !accountTestId && !canonical.native_search,
+      deferEmptyStart: !playground && !accountTestId && !canonical.native_search && !canonical.native_youtube,
       signal: controller.signal, writeTimeoutMs: Math.min(settings.timeoutMs, 30000),
       keepaliveHeadersDelayMs: route === 'chat' ? keepaliveHeadersDelayMs : 0,
       onFirstPublishedText: () => observeNative(requestTimings, 'markFirstPublishedText') });
@@ -538,7 +545,7 @@ export function createGateway({
       identity = publicRequest ? (preIdentity ?? resolveSessionIdentity(req.headers, canonical)) : { sessionId: undefined, source: "admin" };
       const sid = identity.sessionId;
       description = describeRequest(canonical);
-      if (publicRequest && canonical.model === 'gemini-neon' && !canonical.native_search)
+      if (publicRequest && canonical.model === 'gemini-neon' && !canonical.native_search && !canonical.native_youtube)
         diagnostic = nativeDiagnostic.claim(id);
       const turn = async (acc, context) => {
         // A fresh attempt inherits nothing from a discarded short fragment.
@@ -628,7 +635,7 @@ export function createGateway({
       totalErrors++;
       // Internal attempts have finished. Do not turn an empty failed operation into
       // a retryable 5xx, empty success, fabricated token limit, or model-written reply.
-      if (!playground && !accountTestId && !canonical.native_search && providerAttempts > 0 &&
+      if (!playground && !accountTestId && !canonical.native_search && !canonical.native_youtube && providerAttempts > 0 &&
           NO_OUTPUT_FAILURES.has(error.code) && !delivery.hasContent &&
           !error.partialResult?.content?.length && !error.partialResult?.calls?.length &&
           !res.destroyed && !res.writableEnded &&
@@ -1145,6 +1152,9 @@ export function createGateway({
               finally { releaseLeaderBody(); }
             })();
           };
+          if (body?.native_youtube === true && settings.nativeYoutubeEnabled !== true) {
+            throw fault("NATIVE_YOUTUBE_DISABLED", 403);
+          }
           if (
             allowAutomaticRecovery &&
             resumption.size > 0 &&
@@ -1168,6 +1178,9 @@ export function createGateway({
           const canonical = route === 'responses'
             ? protocol.normalizeResponsesRequest(body, { maxImages }).body
             : protocol.normalizeChatRequest(body, { maxImages });
+          if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true) {
+            throw fault("NATIVE_YOUTUBE_DISABLED", 403);
+          }
           const identity = explicitIdentity.sessionId !== undefined
             ? explicitIdentity
             : resolveSessionIdentity(req.headers, canonical);
@@ -1257,6 +1270,7 @@ export function createGateway({
             content: typeof msg?.content === "string" ? msg.content : "",
             model: parsed?.model || chatPayload.model,
             annotations: Array.isArray(msg?.annotations) ? msg.annotations : [],
+            nativeYoutube: parsed?.native_youtube ?? null,
             usage: parsed?.usage ?? null,
             incomplete,
             incompleteReason: parsed?.error?.code || parsed?.incomplete_details?.reason || null,
@@ -1266,6 +1280,7 @@ export function createGateway({
           tools: buildMcpToolDefinitions({
             allowLocalImagePaths: false,
             models: protocol.NATIVE_MODELS,
+            includeYoutube: store.settings().nativeYoutubeEnabled === true,
           }),
           async callTool(name, args, { signal }) {
             try {
@@ -1311,6 +1326,31 @@ export function createGateway({
                   _meta: {
                     model: result.model,
                     citations: result.annotations.length,
+                    ...(result.usage ? { usage: result.usage } : {}),
+                  },
+                };
+              }
+              if (name === "gemini_youtube") {
+                if (store.settings().nativeYoutubeEnabled !== true) {
+                  throw fault("NATIVE_YOUTUBE_DISABLED", 403);
+                }
+                assertMcpPromptLimit();
+                if (active >= store.settings().maxConcurrent) throw fault("GATEWAY_BUSY", 429);
+                const chatPayload = normalizeGeminiYoutubeArgs(args);
+                const result = await runGatewayChatTool(chatPayload, signal);
+                const text = result.content || "(empty response)";
+                if (result.incomplete) {
+                  return {
+                    isError: true,
+                    content: [{ type: "text", text: `[INCOMPLETE${result.incompleteReason ? `: ${result.incompleteReason}` : ""}] ${text}` }],
+                    _meta: { model: result.model, incomplete: true },
+                  };
+                }
+                return {
+                  content: [{ type: "text", text }],
+                  _meta: {
+                    model: result.model,
+                    ...(result.nativeYoutube ? { conversationCleanedUp: result.nativeYoutube.conversationCleanedUp } : {}),
                     ...(result.usage ? { usage: result.usage } : {}),
                   },
                 };

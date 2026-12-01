@@ -30,6 +30,7 @@ export const productTests = Object.freeze([
   'test/gateway-native-search-diagnostic.test.mjs',
   'test/gateway-native-search-metadata.test.mjs',
   'test/gateway-native-search-snapshots.test.mjs',
+  'test/gateway-native-youtube.test.mjs',
   'test/gateway-onboarding.test.mjs',
   'test/gateway-optional-admin.test.mjs',
   'test/gateway-output-recovery.test.mjs',
