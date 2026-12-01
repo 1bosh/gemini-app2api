@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { lengthDelimited as m, varintField as v, parse } from "../native-wire/protobuf.mjs";
 import {
   extractPublicYouTubeVideoId,
@@ -14,7 +16,7 @@ import {
   buildCanonicalPrompt,
 } from "../src/openai-contract.mjs";
 import { deleteNativeConversation, DELETE_CONVERSATION_RPC } from "../src/gateway/native-conversation-cleanup.mjs";
-import { StateStore } from "../src/gateway/state.mjs";
+import { StateStore, parseNativeYoutubeEnv } from "../src/gateway/state.mjs";
 import { Accounts } from "../src/gateway/accounts.mjs";
 import { createGateway } from "../src/gateway/app.mjs";
 import { createMcpToolHandlers } from "../extensions/mcp/tools.js";
@@ -549,4 +551,117 @@ test("standalone MCP gemini_youtube and CLI youtube run native_youtube with clea
   assert.equal(noUrlCode, 2);
   assert.equal(stdinRead, false);
   assert.match(noUrlErr, /YouTube URL is required/);
+});
+
+test("GATEWAY_NATIVE_YOUTUBE env default, StateStore precedence, gateway-server startup, and bin/gemini-gateway native-youtube CLI", async (t) => {
+  assert.equal(parseNativeYoutubeEnv(undefined), undefined);
+  assert.equal(parseNativeYoutubeEnv(""), undefined);
+  assert.equal(parseNativeYoutubeEnv("1"), true);
+  assert.equal(parseNativeYoutubeEnv("0"), false);
+  for (const bad of ["true", "false", "yes", "2", " 1 "]) {
+    assert.throws(() => parseNativeYoutubeEnv(bad), { code: "INVALID_NATIVE_YOUTUBE" });
+  }
+
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "native-yt-env-"));
+  const envDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "native-yt-envfile-"));
+  const envFile = path.join(envDir, ".env");
+  fs.writeFileSync(envFile, "# synthetic empty env\n", { mode: 0o600 });
+  t.after(() => {
+    fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(envDir, { recursive: true, force: true });
+  });
+
+  // 1. Fresh state omits nativeYoutubeEnabled so env default controls it until explicitly overridden.
+  const storeDefault = new StateStore({ directory, adminPassword: "synthetic-yt-env-pass" });
+  assert.equal(storeDefault.settings().nativeYoutubeEnabled, false);
+  assert.equal(storeDefault.nativeYoutubeSource(), "default");
+  assert.equal(Object.hasOwn(storeDefault.data.settings, "nativeYoutubeEnabled"), false);
+
+  // Updating an unrelated setting preserves env fallback.
+  storeDefault.updateSettings({ maxConcurrent: 4 });
+  const beforeStartup = fs.readFileSync(path.join(directory, "state.json"));
+
+  const storeEnvOn = new StateStore({ directory, adminPassword: "synthetic-yt-env-pass", nativeYoutubeDefault: true });
+  assert.equal(storeEnvOn.settings().nativeYoutubeEnabled, true);
+  assert.equal(storeEnvOn.nativeYoutubeSource(), "env");
+  assert.deepEqual(fs.readFileSync(path.join(directory, "state.json")), beforeStartup);
+
+  // Explicit state override beats env default, and clearNativeYoutubeOverride restores env fallback.
+  storeEnvOn.updateSettings({ nativeYoutubeEnabled: false });
+  assert.equal(storeEnvOn.settings().nativeYoutubeEnabled, false);
+  assert.equal(storeEnvOn.nativeYoutubeSource(), "state");
+  storeEnvOn.clearNativeYoutubeOverride();
+  assert.equal(storeEnvOn.settings().nativeYoutubeEnabled, true);
+  assert.equal(storeEnvOn.nativeYoutubeSource(), "env");
+
+  // 2. bin/gemini-gateway native-youtube CLI (status / on / off / default / invalid arg)
+  const cliPath = path.resolve(import.meta.dirname, "..", "bin/gemini-gateway");
+  const baseEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    GATEWAY_DATA_DIR: directory,
+    GATEWAY_ENV_FILE: envFile,
+    GATEWAY_ADMIN_PASSWORD: "synthetic-yt-env-pass",
+  };
+  const runGatewayCli = (args, extraEnv = {}) =>
+    spawnSync(process.execPath, [cliPath, ...args], {
+      env: { ...baseEnv, ...extraEnv },
+      encoding: "utf8",
+      timeout: 10000,
+    });
+
+  const stEnv = runGatewayCli(["native-youtube", "status"], { GATEWAY_NATIVE_YOUTUBE: "1" });
+  assert.equal(stEnv.status, 0, stEnv.stderr);
+  assert.deepEqual(JSON.parse(stEnv.stdout), { nativeYoutubeEnabled: true, source: "env", envDefault: true });
+
+  const setOff = runGatewayCli(["native-youtube", "off"], { GATEWAY_NATIVE_YOUTUBE: "1" });
+  assert.equal(setOff.status, 0, setOff.stderr);
+  assert.deepEqual(JSON.parse(setOff.stdout), { nativeYoutubeEnabled: false, source: "state", envDefault: true });
+
+  const setOn = runGatewayCli(["native-youtube", "on"]);
+  assert.equal(setOn.status, 0, setOn.stderr);
+  assert.deepEqual(JSON.parse(setOn.stdout), { nativeYoutubeEnabled: true, source: "state", envDefault: null });
+
+  const setDef = runGatewayCli(["native-youtube", "default"], { GATEWAY_NATIVE_YOUTUBE: "1" });
+  assert.equal(setDef.status, 0, setDef.stderr);
+  assert.deepEqual(JSON.parse(setDef.stdout), { nativeYoutubeEnabled: true, source: "env", envDefault: true });
+
+  const badArg = runGatewayCli(["native-youtube", "maybe"]);
+  assert.equal(badArg.status, 1);
+  assert.equal(JSON.parse(badArg.stderr).error.code, "UNSUPPORTED_ARGUMENT");
+
+  // 3. Real src/gateway-server.mjs startup honors GATEWAY_NATIVE_YOUTUBE=1 and fails closed on invalid value.
+  const stateBeforeChild = fs.readFileSync(path.join(directory, "state.json"));
+  const serverPath = path.resolve(import.meta.dirname, "..", "src/gateway-server.mjs");
+  const child = spawn(process.execPath, [serverPath], {
+    env: { ...baseEnv, PORT: "0", GATEWAY_NATIVE_YOUTUBE: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      await exited;
+    }
+  });
+  const deadline = Date.now() + 10000;
+  while (!out.includes("\n") && child.exitCode === null && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const started = JSON.parse(out.split("\n")[0]);
+  assert.equal(started.event, "gateway.started");
+  assert.equal(started.nativeYoutubeEnabled, true);
+  assert.deepEqual(fs.readFileSync(path.join(directory, "state.json")), stateBeforeChild);
+  child.kill("SIGTERM");
+  assert.deepEqual(await exited, [0, null]);
+
+  const badStart = spawnSync(process.execPath, [serverPath], {
+    env: { ...baseEnv, PORT: "0", GATEWAY_NATIVE_YOUTUBE: "true" },
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(badStart.status, 1);
+  assert.equal(JSON.parse(badStart.stderr.trim()).code, "INVALID_NATIVE_YOUTUBE");
 });

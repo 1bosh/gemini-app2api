@@ -1791,7 +1791,7 @@ function settingsDirty() { return S.draft && editableSettings.some(key => S.draf
 async function saveSettings() {
   if (S.settingsBusy || !settingsDirty() || !$('settings-form').reportValidity()) return;
   S.settingsBusy = true; S.settingsError = ''; S.settingsSaved = false; const epoch = S.epoch;
-  const payload = Object.fromEntries(editableSettings.map(key => [key, S.draft[key]])); updateContent();
+  const payload = Object.fromEntries(editableSettings.filter(key => S.draft[key] !== S.settings?.[key]).map(key => [key, S.draft[key]])); updateContent();
   try { await api('/settings', { method: 'PATCH', data: payload }); if (epoch !== S.epoch) return; S.settings = { ...S.settings, ...payload }; S.overview.settings = S.settings; S.draft = null; S.settingsSaved = true; toast(t('saved')); }
   catch (error) { if (epoch === S.epoch) S.settingsError = safeError(error); }
   finally { S.settingsBusy = false; if (epoch === S.epoch && S.authenticated) updateContent(); }

@@ -76,6 +76,12 @@ export const defaults = Object.freeze({
   sessionTtlMs: 3600000,
   maxSessions: 256,
 });
+export function parseNativeYoutubeEnv(raw) {
+  if (raw === undefined || raw === "") return undefined;
+  if (raw === "1") return true;
+  if (raw === "0") return false;
+  throw fault("INVALID_NATIVE_YOUTUBE");
+}
 export function validateSettings(input, { partial = false } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw fault("INVALID_SETTINGS");
@@ -438,8 +444,13 @@ export class StateStore {
       path.join(os.homedir(), ".gemini-app2api"),
     adminPassword = process.env.GATEWAY_ADMIN_PASSWORD,
     defaultProfile = DEFAULT_OAUTH_PROFILE,
+    nativeYoutubeDefault = undefined,
     flockHelper = null,
   } = {}) {
+    if (nativeYoutubeDefault !== undefined && typeof nativeYoutubeDefault !== "boolean") {
+      throw fault("INVALID_NATIVE_YOUTUBE");
+    }
+    this.nativeYoutubeDefault = nativeYoutubeDefault;
     const fallbackProfile = resolveDefaultOAuthProfile(defaultProfile);
     this.directory = path.resolve(directory);
     const configuredPassword = adminPassword === "" ? undefined : adminPassword;
@@ -497,10 +508,13 @@ export class StateStore {
         this.data.profile = structuredClone(fallbackProfile);
       }
     } else {
+      // Leave nativeYoutubeEnabled unset in fresh state so GATEWAY_NATIVE_YOUTUBE
+      // acts as the live default until explicitly toggled via Admin UI or CLI.
+      const { nativeYoutubeEnabled: _defaultNativeYoutube, ...initialSettings } = defaults;
       this.data = {
         version: 1,
         admin: this.runtimeAdmin,
-        settings: { ...defaults },
+        settings: initialSettings,
         accounts: [],
         keys: [],
         profile: fallbackProfile ? structuredClone(fallbackProfile) : null,
@@ -744,7 +758,22 @@ export class StateStore {
     this.save();
   }
   settings() {
-    return { ...defaults, ...currentStoredSettings(this.data.settings) };
+    const mergedDefaults = this.nativeYoutubeDefault !== undefined
+      ? { ...defaults, nativeYoutubeEnabled: this.nativeYoutubeDefault }
+      : defaults;
+    return { ...mergedDefaults, ...currentStoredSettings(this.data.settings) };
+  }
+  nativeYoutubeSource() {
+    if (Object.hasOwn(this.data.settings || {}, "nativeYoutubeEnabled")) return "state";
+    if (this.nativeYoutubeDefault !== undefined) return "env";
+    return "default";
+  }
+  clearNativeYoutubeOverride() {
+    if (this.data.settings && Object.hasOwn(this.data.settings, "nativeYoutubeEnabled")) {
+      delete this.data.settings.nativeYoutubeEnabled;
+      this.save();
+    }
+    return this.settings();
   }
   updateSettings(value) {
     validateSettings(value, { partial: true });
