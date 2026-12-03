@@ -1915,7 +1915,7 @@ test("account reconnect sends target accountId with acceptTerms=false, preserves
   await page.locator('[data-account-card="acc-broken"] [data-action="open-drawer"]').click();
   const drawerReconnect = page.locator("#drawer-reconnect");
   await expect(drawerReconnect).toBeVisible();
-  await expect(drawerReconnect).toHaveClass(/primary/);
+  await expect(drawerReconnect).toHaveClass(/reconnect-btn/);
   await drawerReconnect.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#action-dialog")).toContainText("Custom Broken Account");
