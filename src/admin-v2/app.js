@@ -1454,7 +1454,9 @@ function renderAccountDrawer() {
       btn(`✕ ${t('close')}`, () => closeAccountDrawer(true), { id: 'drawer-close', class: 'compact' })),
     drawerBody,
     el('div', { class: 'drawer-foot' },
-      btn(t('rename'), () => renameAccount(a), { id: 'drawer-rename', class: 'compact', 'data-action': 'rename-account', 'data-id': a.id }),
+      el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+        btn(L('Sign in again', '重新登入', '重新登录'), addAccount, { id: 'drawer-reconnect', class: `compact${a.authenticationStatus !== 'signed_in' || ['login_required', 'auth_error'].includes(a.status) ? ' primary' : ''}`, 'data-action': 'reconnect-account', 'data-id': a.id, disabled: Boolean(OAuth.attempt) }),
+        btn(t('rename'), () => renameAccount(a), { id: 'drawer-rename', class: 'compact', 'data-action': 'rename-account', 'data-id': a.id })),
       btn(L('Remove local secrets', '移除本機秘密'), () => removeAccount(a), { id: 'drawer-remove', class: 'compact danger', 'data-action': 'remove-account', 'data-id': a.id })));
   if (prevScrollTop > 0) drawerBody.scrollTop = prevScrollTop;
 }
@@ -1504,7 +1506,7 @@ function accountResults() {
               el('span', { class: 'avatar', 'aria-hidden': true }, accountInitials(a)),
               el('div', { class: 'identity-copy' },
                 el('button', { type: 'button', class: 'identity-title-btn', 'data-action': 'open-drawer-title', 'data-id': a.id, onClick: () => openAccountDrawer(a.id) }, el('h2', {}, accountDisplayName(a))),
-                el('div', { class: 'daily-identity-meta' }, plan && el('span', { class: 'plan-pill' }, plan), accountNeedsSignIn(a) && el('small', { class: 'identity-flag amber' }, L('Sign-in needed', '需要重新登入')), a.routingAllowed === false && el('small', { class: 'identity-flag muted', 'data-routing-excluded': '' }, L('Not used for requests', '不會用於請求')), accountModelChips(a))))),
+                el('div', { class: 'daily-identity-meta' }, plan && el('span', { class: 'plan-pill' }, plan), accountNeedsSignIn(a) && el('small', { class: 'identity-flag amber' }, L('Sign-in needed', '需要重新登入')), accountNeedsSignIn(a) && btn(L('Sign in again', '重新登入', '重新登录'), addAccount, { class: 'compact primary', 'data-action': 'reconnect-account', 'data-id': a.id, disabled: Boolean(OAuth.attempt), 'aria-label': `${L('Sign in again', '重新登入', '重新登录')} ${accountDisplayName(a)}` }), a.routingAllowed === false && el('small', { class: 'identity-flag muted', 'data-routing-excluded': '' }, L('Not used for requests', '不會用於請求')), accountModelChips(a))))),
           btn(t(a.enabled ? 'disable' : 'enable'), () => toggleAccount(a), { class: 'enabled-switch', role: 'switch', 'aria-checked': String(a.enabled), 'data-action': 'toggle-account', 'data-id': a.id, 'aria-label': `${t(a.enabled ? 'disable' : 'enable')} ${accountDisplayName(a)}` }),
           dailyQuota(a),
           el('div', { class: 'daily-test' },
@@ -1898,6 +1900,7 @@ function stopOAuth(attempt, cancelRemote = true, closeTab = true) {
     if (OAuth.attempt === attempt) OAuth.attempt = null;
     S.loginAcceptTerms = false; const consent = $('login-accept-terms'); if (consent) { consent.checked = false; consent.disabled = false; }
     const button = $('add-account'); if (button) button.disabled = false;
+    document.querySelectorAll('[data-action="reconnect-account"]').forEach(node => { node.disabled = false; });
   }
   if (cancelRemote) void deleteOAuthFlow(attempt);
 }
@@ -1960,6 +1963,7 @@ async function addAccount(event) {
   try { popup = window.open('about:blank', '_blank'); } catch { /* No popup/size features: use the browser's normal new-tab behavior. */ }
   const attempt = { popup, acceptTerms: S.loginAcceptTerms === true, epoch: S.epoch, flowId: '', stopped: false, deleted: false, polls: 0, deadline: Date.now() + OAUTH_MAX_WAIT_MS };
   OAuth.attempt = attempt; const button = $('add-account'); if (button) button.disabled = true; const consent = $('login-accept-terms'); if (consent) consent.disabled = true;
+  document.querySelectorAll('[data-action="reconnect-account"]').forEach(node => { node.disabled = true; });
   oauthWaiting(attempt);
   attempt.deadlineTimer = setTimeout(() => oauthFailure(attempt, 'OAUTH_EXPIRED'), OAUTH_MAX_WAIT_MS);
   const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 15000);

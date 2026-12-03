@@ -186,6 +186,9 @@ test('Google sign-in requests a normal new tab with one synchronous trusted-clic
   assert.doesNotMatch(source.slice(source.indexOf('async function boot()')), /addAccount\(|window\.open\(/);
   assert.equal((source.match(/\baddAccount\(/g) || []).length, 1, 'only the declaration, invoked by button listeners');
   assert.ok(source.includes("L('Google sign-in', 'Google 登入')], addAccount"), 'the sign-in action remains directly bound to the trusted click handler');
+  assert.ok(source.includes("L('Sign in again', '重新登入', '重新登录'), addAccount"), 'account reconnect buttons bind directly to addAccount without adding extra window.open calls');
+  assert.match(source, /id: 'drawer-reconnect'/);
+  assert.match(source, /'data-action': 'reconnect-account'/);
 });
 
 test('OAuth completion alone closes waiting state and refreshes; polling and cancellation are bounded', () => {
