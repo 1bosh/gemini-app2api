@@ -921,8 +921,11 @@ export function createGateway({
         if (req.method === "POST" && p === "/admin/api/accounts/login") {
           const b = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
-          only(b, ["label", "acceptTerms"]);
-          const result = await accounts.beginLogin(b.label, { acceptTerms: b.acceptTerms === undefined ? false : b.acceptTerms });
+          only(b, ["label", "acceptTerms", "accountId"]);
+          const result = await accounts.beginLogin(b.label, {
+            acceptTerms: b.acceptTerms === undefined ? false : b.acceptTerms,
+            ...(b.accountId !== undefined ? { accountId: b.accountId } : {}),
+          });
           auditEvent("account.login.started");
           return json(res, result, 201);
         }

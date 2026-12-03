@@ -231,7 +231,7 @@ export class Accounts {
     catch (error) { account.providerStates = previous.providerStates; account.quota = previous.quota; throw error; }
     return true;
   }
-  async beginLogin(label, { acceptTerms = false } = {}) {
+  async beginLogin(label, { acceptTerms = false, accountId = undefined } = {}) {
     if (typeof acceptTerms !== 'boolean') throw fault('INVALID_TOS_CONSENT');
     if (this.closed) throw fault("OAUTH_LISTENER_UNAVAILABLE", 503);
     if (
@@ -239,8 +239,14 @@ export class Accounts {
       (typeof label !== "string" || !label.trim() || label.length > 80)
     )
       throw fault("INVALID_ACCOUNT_LABEL");
-    if (this.store.data.accounts.length >= 64)
-      throw fault("ACCOUNT_LIMIT", 409);
+    let targetAccountId = null;
+    if (accountId !== undefined) {
+      if (typeof accountId !== "string" || !accountId.trim() || accountId.length > 128) {
+        throw fault("INVALID_ACCOUNT_ID");
+      }
+      this.record(accountId);
+      targetAccountId = accountId;
+    }
     if (
       this.loginStarting ||
       [...this.flows.values()].some((v) => v.status === "pending")
@@ -258,7 +264,7 @@ export class Accounts {
     }
     const id = crypto.randomUUID(),
       expiresAt = Date.now() + 10 * 60000,
-      controller = { status: "pending", phase: "oauth", acceptTerms, termsStatus: "unknown", expiresAt, close: login.close, termsController: new AbortController() };
+      controller = { status: "pending", phase: "oauth", acceptTerms, targetAccountId, termsStatus: "unknown", expiresAt, close: login.close, termsController: new AbortController() };
     for (const [key, v] of this.flows)
       if (v.status !== "pending") this.flows.delete(key);
     this.flows.set(id, controller);
@@ -274,21 +280,47 @@ export class Accounts {
           await this.#raceShutdown(this.identify(tokens), () => fault("OAUTH_LOGIN_FAILED", 502)),
         );
         if (this.closed || controller.status !== "pending") return;
-        const existing = this.store.data.accounts.find(
+        const bySubject = this.store.data.accounts.find(
           (a) => a.googleSubject === identity.subject,
         );
+        let existing = null;
+        if (targetAccountId !== null) {
+          const target = this.store.data.accounts.find((a) => a.id === targetAccountId);
+          if (!target) throw fault("ACCOUNT_NOT_FOUND", 404);
+          if (
+            (target.googleSubject && target.googleSubject !== identity.subject) ||
+            (bySubject && bySubject.id !== target.id)
+          ) {
+            throw fault("OAUTH_ACCOUNT_MISMATCH", 409);
+          }
+          existing = target;
+        } else {
+          existing = bySubject ?? null;
+          if (!existing && this.store.data.accounts.length >= 64) {
+            throw fault("ACCOUNT_LIMIT", 409);
+          }
+        }
         const account = existing ?? {
           id: "acc_" + crypto.randomBytes(10).toString("hex"),
           createdAt: Date.now(),
         };
         const previous = { ...account };
-        Object.assign(account, {
-          label: identity.email,
-          googleSubject: identity.subject,
-          enabled: true,
-          status: "ready",
-          refreshToken: tokens.refreshToken,
-        });
+        if (existing) {
+          Object.assign(account, {
+            label: typeof existing.label === "string" && existing.label.trim() ? existing.label : identity.email,
+            googleSubject: identity.subject,
+            status: "ready",
+            refreshToken: tokens.refreshToken,
+          });
+        } else {
+          Object.assign(account, {
+            label: identity.email,
+            googleSubject: identity.subject,
+            enabled: true,
+            status: "ready",
+            refreshToken: tokens.refreshToken,
+          });
+        }
         if (!existing) this.store.data.accounts.push(account);
         try {
           this.store.save();
@@ -339,6 +371,9 @@ export class Accounts {
           "REFRESH_TOKEN_REQUIRED",
           "GOOGLE_VERIFIED_EMAIL_REQUIRED",
           "GOOGLE_IDENTITY_UNAVAILABLE",
+          "OAUTH_ACCOUNT_MISMATCH",
+          "ACCOUNT_LIMIT",
+          "ACCOUNT_NOT_FOUND",
           "ACCOUNT_BUSY",
           "STATE_SAVE_FAILED",
         ].includes(error?.code)

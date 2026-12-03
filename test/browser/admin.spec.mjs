@@ -1848,3 +1848,97 @@ test("GitHub star topbar link and dismissible prompt banner render trilingually 
   await expect(banner).toHaveCount(0);
   await expect(topbarStar).toBeVisible();
 });
+
+test("account reconnect sends target accountId with acceptTerms=false, preserves retry target, and restores focus on drawer cancel and card completion", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const state = {
+    broken: true,
+    loginPosts: [],
+    pollMode: "pending",
+  };
+  const makeAccounts = () => [
+    {
+      id: "acc-broken",
+      label: "Custom Broken Account",
+      enabled: true,
+      authenticationStatus: state.broken ? "auth_error" : "signed_in",
+      status: state.broken ? "auth_error" : "ready",
+      routingAllowed: true,
+      requests: 5,
+      failures: 1,
+      inFlight: 0,
+      modelStates: { "gemini-neon": { state: "unverified" } },
+    },
+  ];
+  await page.route("**/admin/api/overview", async r => {
+    const res = await r.fetch();
+    const data = await res.json();
+    await r.fulfill({ json: { ...data, accounts: makeAccounts() } });
+  });
+  await page.route("**/admin/api/accounts", async r => {
+    if (r.request().method() !== "GET") return r.continue();
+    await r.fulfill({ json: { accounts: makeAccounts() } });
+  });
+  await page.route("**/admin/api/accounts/login", async r => {
+    if (r.request().method() !== "POST") return r.continue();
+    state.loginPosts.push(r.request().postDataJSON());
+    await r.fulfill({
+      status: 201,
+      json: {
+        flowId: `flow-${state.loginPosts.length}`,
+        authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?synthetic=1",
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+        acceptTerms: false,
+      },
+    });
+  });
+  await page.route("**/admin/api/accounts/login/*", async r => {
+    if (r.request().method() === "DELETE") return r.fulfill({ status: 200, json: { cancelled: true } });
+    if (state.pollMode === "mismatch") {
+      return r.fulfill({ status: 200, json: { status: "failed", errorCode: "OAUTH_ACCOUNT_MISMATCH" } });
+    }
+    if (state.pollMode === "completed") {
+      state.broken = false;
+      return r.fulfill({ status: 200, json: { status: "completed", termsStatus: "unknown" } });
+    }
+    return r.fulfill({ status: 200, json: { status: "pending", phase: "oauth" } });
+  });
+  await page.addInitScript(() => {
+    window.open = () => ({ closed: false, close() {}, location: { replace() {} } });
+  });
+
+  await login(page);
+  // Check topbar Accept Gemini ToS — reconnect must NOT inherit it.
+  await page.locator("#login-accept-terms").check();
+
+  // 1. Drawer reconnect -> Escape cancel returns focus to #drawer-reconnect (NOT document.body)
+  await page.locator('[data-account-card="acc-broken"] [data-action="open-drawer"]').click();
+  const drawerReconnect = page.locator("#drawer-reconnect");
+  await expect(drawerReconnect).toBeVisible();
+  await expect(drawerReconnect).toHaveClass(/primary/);
+  await drawerReconnect.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#action-dialog")).toContainText("Custom Broken Account");
+  expect(state.loginPosts[0]).toEqual({ acceptTerms: false, accountId: "acc-broken" });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#action-dialog")).toBeHidden();
+  await expect(drawerReconnect).toBeFocused();
+  await page.locator("#drawer-close").click();
+  await expect(page.locator("#account-drawer")).toBeHidden();
+
+  // 2. Card reconnect -> mismatch shows clear error & retry keeps target accountId -> completion moves focus to same card's open-drawer
+  state.pollMode = "mismatch";
+  const cardReconnect = page.locator('[data-account-card="acc-broken"] [data-action="reconnect-account"]');
+  await expect(cardReconnect).toBeVisible();
+  await cardReconnect.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#oauth-error")).toContainText("OAUTH_ACCOUNT_MISMATCH");
+  await expect(page.locator("#oauth-retry")).toHaveAttribute("data-target-account-id", "acc-broken");
+
+  state.pollMode = "completed";
+  await page.locator("#oauth-retry").click();
+  await expect(page.locator("#action-dialog")).toBeHidden();
+  expect(state.loginPosts[2]).toEqual({ acceptTerms: false, accountId: "acc-broken" });
+  await expect(cardReconnect).toHaveCount(0);
+  await expect(page.locator('[data-account-card="acc-broken"] [data-action="open-drawer"]')).toBeFocused();
+});

@@ -153,3 +153,77 @@ test("identity failure is safe; backfill retains accounts and rejects duplicate 
   );
   assert.equal(f.store.data.accounts.length, 2);
 });
+
+test("targeted reconnect rejects mismatched Google subject, preserves disabled/custom label, and works at 64-account limit", async (t) => {
+  const f = await fixture({ accountCount: 0 });
+  t.after(f.close);
+  // Seed 64 accounts, with acc_target disabled, custom-renamed, and auth_error
+  for (let i = 0; i < 64; i++) {
+    f.store.data.accounts.push({
+      id: i === 0 ? "acc_target" : `acc_seed_${i}`,
+      label: i === 0 ? "Custom Work Label" : `seed-${i}@example.invalid`,
+      googleSubject: i === 0 ? "sub-target" : `sub-seed-${i}`,
+      enabled: i !== 0,
+      status: i === 0 ? "auth_error" : "ready",
+      refreshToken: `old-refresh-${i}`,
+      createdAt: Date.now(),
+    });
+  }
+  f.store.save();
+
+  let nextIdentity = { email: "wrong@example.invalid", subject: "sub-wrong" };
+  let termsCalled = 0;
+  f.app.accounts.acceptTerms = async () => { termsCalled++; };
+  f.app.accounts.login = async () => ({
+    authorizationUrl: "https://accounts.google.com/o/oauth2/auth?synthetic",
+    done: Promise.resolve({ accessToken: "NEW_ACCESS", refreshToken: "NEW_REFRESH" }),
+    close() {},
+  });
+  f.app.accounts.identify = async () => nextIdentity;
+
+  // 1. Targeted reconnect with wrong Google subject fails closed (OAUTH_ACCOUNT_MISMATCH), writes nothing, and runs no terms acceptance.
+  const mismatchRes = await f.admin("accounts/login", {
+    method: "POST",
+    body: { accountId: "acc_target", acceptTerms: true },
+  });
+  assert.equal(mismatchRes.status, 201);
+  const mismatchFlow = await mismatchRes.json();
+  await tick();
+  const mismatchStatus = f.app.accounts.flow(mismatchFlow.flowId);
+  assert.equal(mismatchStatus.status, "failed");
+  assert.equal(mismatchStatus.errorCode, "OAUTH_ACCOUNT_MISMATCH");
+  assert.equal(termsCalled, 0);
+  assert.equal(f.store.data.accounts.length, 64);
+  assert.equal(f.store.data.accounts[0].status, "auth_error");
+  assert.equal(f.store.data.accounts[0].refreshToken, "old-refresh-0");
+
+  // 2. Targeted reconnect with matching subject succeeds even at 64 accounts, preserving enabled=false and custom label.
+  nextIdentity = { email: "target-original@example.invalid", subject: "sub-target" };
+  const okRes = await f.admin("accounts/login", {
+    method: "POST",
+    body: { accountId: "acc_target", acceptTerms: false },
+  });
+  assert.equal(okRes.status, 201);
+  const okFlow = await okRes.json();
+  await tick();
+  assert.equal(f.app.accounts.flow(okFlow.flowId).status, "completed");
+  assert.equal(f.store.data.accounts.length, 64);
+  assert.equal(f.store.data.accounts[0].status, "ready");
+  assert.equal(f.store.data.accounts[0].enabled, false);
+  assert.equal(f.store.data.accounts[0].label, "Custom Work Label");
+  assert.equal(f.store.data.accounts[0].refreshToken, "NEW_REFRESH");
+
+  // 3. Adding a 65th brand-new account (no accountId, new subject) still fails with ACCOUNT_LIMIT.
+  nextIdentity = { email: "brand-new-65@example.invalid", subject: "sub-new-65" };
+  const limitRes = await f.admin("accounts/login", {
+    method: "POST",
+    body: { acceptTerms: false },
+  });
+  assert.equal(limitRes.status, 201);
+  const limitFlow = await limitRes.json();
+  await tick();
+  const limitStatus = f.app.accounts.flow(limitFlow.flowId);
+  assert.equal(limitStatus.status, "failed");
+  assert.equal(limitStatus.errorCode, "ACCOUNT_LIMIT");
+  assert.equal(f.store.data.accounts.length, 64);
+});

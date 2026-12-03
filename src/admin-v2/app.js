@@ -172,7 +172,8 @@ function accountCoolingDown(a) {
   const until = typeof a.cooldownUntil === 'number' ? a.cooldownUntil : a.cooldownUntil ? Date.parse(a.cooldownUntil) : NaN;
   return Number.isFinite(until) && until > Date.now();
 }
-const accountNeedsSignIn = a => Boolean(a?.enabled) && (['login_required', 'auth_error'].includes(a.authenticationStatus) || ['login_required', 'auth_error'].includes(a.status));
+const accountAuthBroken = a => ['login_required', 'auth_error'].includes(a?.authenticationStatus) || ['login_required', 'auth_error'].includes(a?.status);
+const accountNeedsSignIn = a => Boolean(a?.enabled) && accountAuthBroken(a);
 const accountAtCapacity = a => Boolean(a?.enabled) && a.routingAllowed !== false && a.status === 'ready' && !accountCoolingDown(a) && !accountNeedsSignIn(a) && finite(a.inFlight) && a.inFlight >= 2;
 const accountRoutingEligible = a => a?.routingEligible === true ? !accountCoolingDown(a) : (a?.routingEligible === undefined && a.routingAllowed !== false && Boolean(a?.enabled) && a.status === 'ready' && !accountCoolingDown(a) && !accountNeedsSignIn(a) && (!finite(a.inFlight) || a.inFlight < 2));
 function accountRoutingLabel(a) {
@@ -264,6 +265,8 @@ function safeError(error) {
     KEY_NOT_FOUND: L('This API key is no longer active.', '此 API 金鑰已失效或已被撤銷。'),
     MCP_DISABLED: L('The MCP endpoint (POST /mcp) is disabled in Settings.', 'MCP 端點（POST /mcp）已在設定中停用。'),
     NATIVE_YOUTUBE_DISABLED: L('Native YouTube analysis (native_youtube) is disabled in Settings.', '原生 YouTube 影片分析（native_youtube）已在設定中停用。'),
+    OAUTH_ACCOUNT_MISMATCH: L('Signed into a different Google account than the one selected. No account was modified; try again with the matching Google account.', '登入咗同所選目標唔同嘅 Google 帳戶，系統未作任何改動；請用對應嘅 Google 帳戶再試。', '登录了与所选目标不同的 Google 账号，系统未作任何改动；请使用对应的 Google 账号重试。'),
+    ACCOUNT_LIMIT: L('Maximum of 64 accounts reached. Remove an unused account before adding a new one.', '已達 64 個帳戶上限，請先移除未使用的帳戶再新增。', '已达 64 个账号上限，请先移除未使用的账号再添加。'),
     SUBSCRIPTION_REFRESH_THROTTLED: L('Checked within the last 30s — please wait briefly before checking again.', '剛於 30 秒內查詢過，請稍候再試。', '刚于 30 秒内查询过，请稍后再试。'),
     QUOTA_REFRESH_THROTTLED: L('Refreshed within the last 30s — please wait briefly before refreshing again.', '剛於 30 秒內更新過，請稍候再試。', '刚于 30 秒内更新过，请稍后再试。'),
     SUBSCRIPTION_RATE_LIMITED: L('Google temporarily rate-limited subscription lookups. Wait briefly and retry.', 'Google 暫時限制訂閱查詢頻率，請稍後重試。', 'Google 暂时限制订阅查询频率，请稍后重试。'),
@@ -397,8 +400,13 @@ function restoreFocus(saved) {
 function restoreDisplacedAccountFocus(saved) {
   if (!saved?.inAccountsResults || saved.inDrawer || S.route !== 'accounts' || S.selectedAccountId || $('action-dialog')?.open) return;
   if (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected) return;
-  if (saved.accountId && document.querySelector(`[data-account-card="${CSS.escape(saved.accountId)}"]`)) return;
   const visible = node => Boolean(node && !node.disabled && node.getClientRects().length);
+  const card = saved.accountId ? document.querySelector(`[data-account-card="${CSS.escape(saved.accountId)}"]`) : null;
+  if (card) {
+    const cardTarget = card.querySelector('[data-action="open-drawer"]:not([disabled])') || card.querySelector('[data-action="open-drawer-title"]:not([disabled])');
+    if (visible(cardTarget)) cardTarget.focus({ preventScroll: true });
+    return;
+  }
   const candidates = [
     saved.action && document.querySelector(`#accounts-results [data-action="${CSS.escape(saved.action)}"]:not([disabled])`),
     document.querySelector('#accounts-results [data-action="open-drawer"]:not([disabled])'),
@@ -1454,8 +1462,8 @@ function renderAccountDrawer() {
       btn(`✕ ${t('close')}`, () => closeAccountDrawer(true), { id: 'drawer-close', class: 'compact' })),
     drawerBody,
     el('div', { class: 'drawer-foot' },
-      el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-        btn(L('Sign in again', '重新登入', '重新登录'), addAccount, { id: 'drawer-reconnect', class: `compact${a.authenticationStatus !== 'signed_in' || ['login_required', 'auth_error'].includes(a.status) ? ' primary' : ''}`, 'data-action': 'reconnect-account', 'data-id': a.id, disabled: Boolean(OAuth.attempt) }),
+      el('div', { class: 'row' },
+        btn(L('Sign in again', '重新登入', '重新登录'), addAccount, { id: 'drawer-reconnect', class: `compact${accountAuthBroken(a) ? ' primary' : ''}`, 'data-action': 'reconnect-account', 'data-id': a.id, disabled: Boolean(OAuth.attempt) }),
         btn(t('rename'), () => renameAccount(a), { id: 'drawer-rename', class: 'compact', 'data-action': 'rename-account', 'data-id': a.id })),
       btn(L('Remove local secrets', '移除本機秘密'), () => removeAccount(a), { id: 'drawer-remove', class: 'compact danger', 'data-action': 'remove-account', 'data-id': a.id })));
   if (prevScrollTop > 0) drawerBody.scrollTop = prevScrollTop;
@@ -1817,7 +1825,7 @@ function closeDialog() {
   const dialog = $('action-dialog'); const focus = D.returnFocus;
   D.generation++; D.busy = false; D.cleanup?.(); D.cleanup = null;
   if (dialog.open) dialog.close(); dialog.replaceChildren();
-  if (focus?.isConnected) focus.focus({ preventScroll: true }); else if (D.returnSelector && [...document.querySelectorAll(D.returnSelector.selector)].some(node => node.getClientRects().length)) restoreFocus(D.returnSelector); else (S.selectedAccountId && !$('account-drawer')?.hidden ? $('account-drawer') : $('main'))?.focus({ preventScroll: true });
+  if (focus && focus !== document.body && focus.isConnected && !focus.disabled && focus.getClientRects?.().length) focus.focus({ preventScroll: true }); else if (D.returnSelector && [...document.querySelectorAll(D.returnSelector.selector)].some(node => node.getClientRects().length)) restoreFocus(D.returnSelector); else (S.selectedAccountId && !$('account-drawer')?.hidden ? $('account-drawer') : $('main'))?.focus({ preventScroll: true });
 }
 $('action-dialog').addEventListener('cancel', event => { event.preventDefault(); if (!D.busy) closeDialog(); });
 function openDialog(title, description, content, onSubmit, submitText = t('confirm'), danger = false) {
@@ -1893,14 +1901,18 @@ async function deleteOAuthFlow(attempt) {
   catch (error) { if (S.authenticated && attempt.epoch === S.epoch) toast(L('Could not confirm sign-in cancellation on the server. The flow will expire. ', '未能確認伺服器已取消登入，流程將會到期。 ') + safeError(error)); }
   finally { clearTimeout(timeout); }
 }
+function setOAuthControlsDisabled(disabled) {
+  const button = $('add-account'); if (button) button.disabled = disabled;
+  const consent = $('login-accept-terms'); if (consent) consent.disabled = disabled;
+  document.querySelectorAll('[data-action="reconnect-account"]').forEach(node => { node.disabled = disabled; });
+}
 function stopOAuth(attempt, cancelRemote = true, closeTab = true) {
   if (!attempt.stopped) {
     attempt.stopped = true; clearTimeout(attempt.pollTimer); clearTimeout(attempt.deadlineTimer);
     attempt.pollController?.abort(); if (closeTab) closeOAuthPopup(attempt); attempt.fallback?.removeAttribute('href');
     if (OAuth.attempt === attempt) OAuth.attempt = null;
-    S.loginAcceptTerms = false; const consent = $('login-accept-terms'); if (consent) { consent.checked = false; consent.disabled = false; }
-    const button = $('add-account'); if (button) button.disabled = false;
-    document.querySelectorAll('[data-action="reconnect-account"]').forEach(node => { node.disabled = false; });
+    S.loginAcceptTerms = false; const consent = $('login-accept-terms'); if (consent) consent.checked = false;
+    setOAuthControlsDisabled(false);
   }
   if (cancelRemote) void deleteOAuthFlow(attempt);
 }
@@ -1913,13 +1925,19 @@ function oauthFailure(attempt, code, detail = '', evidence = null) {
   if (attempt.stopped || attempt.epoch !== S.epoch || !S.authenticated) return;
   const isTerms = typeof code === 'string' && code.startsWith('TOS_');
   stopOAuth(attempt, true, !isTerms);
-  const description = typeof code === 'string' && code.startsWith('TOS_') ? L('Google sign-in succeeded, but Gemini terms did not complete. The signed-in account is retained; the error below is not treated as acceptance.', 'Google 已登入，但 Gemini 條款處理未完成。已保留登入帳戶；以下錯誤不會當作已接受條款。') : code === 'OAUTH_EXPIRED' ? L('Google sign-in expired before completion. Start again when you are ready.', 'Google 登入尚未完成便已到期。準備好後請重新開始。') : code === 'OAUTH_CANCELLED' ? L('Google sign-in was cancelled.', 'Google 登入已取消。') : L('Google sign-in did not complete.', 'Google 登入未完成。');
-  openDialog(isTerms ? L('Google signed in · Gemini terms incomplete', 'Google 已登入 · Gemini 條款未完成') : L('Google sign-in unsuccessful', 'Google 登入未成功'), description, el('div', { class: 'form-stack' }, notice(isTerms ? L('Gemini terms step failed; Google sign-in is retained. ', 'Gemini 條款步驟失敗，已保留 Google 登入。 ') + `(${code})` : detail || safeError({ code }), 'rose', { id: 'oauth-error', role: 'alert' }), termsEvidenceView(evidence), isTerms ? btn(L('Return to accounts to accept terms or use the official App', '返回帳戶接受條款，或使用官方 App'), () => { closeDialog(); goto('accounts'); }, { id: 'oauth-terms-accounts' }) : btn(L('Try Google sign-in again', '重新嘗試 Google 登入'), addAccount, { id: 'oauth-retry', class: 'primary' })), null);
+  const description = typeof code === 'string' && code.startsWith('TOS_') ? L('Google sign-in succeeded, but Gemini terms did not complete. The signed-in account is retained; the error below is not treated as acceptance.', 'Google 已登入，但 Gemini 條款處理未完成。已保留登入帳戶；以下錯誤不會當作已接受條款。') : code === 'OAUTH_ACCOUNT_MISMATCH' ? L('The Google account you signed into did not match the selected account. No changes were saved.', '你登入嘅 Google 帳戶同所選目標唔相符，沒有儲存任何變更。', '你登录的 Google 账号与所选目标不符，未保存任何更改。') : code === 'OAUTH_EXPIRED' ? L('Google sign-in expired before completion. Start again when you are ready.', 'Google 登入尚未完成便已到期。準備好後請重新開始。') : code === 'OAUTH_CANCELLED' ? L('Google sign-in was cancelled.', 'Google 登入已取消。') : L('Google sign-in did not complete.', 'Google 登入未完成。');
+  openDialog(isTerms ? L('Google signed in · Gemini terms incomplete', 'Google 已登入 · Gemini 條款未完成') : L('Google sign-in unsuccessful', 'Google 登入未成功'), description, el('div', { class: 'form-stack' }, notice(isTerms ? L('Gemini terms step failed; Google sign-in is retained. ', 'Gemini 條款步驟失敗，已保留 Google 登入。 ') + `(${code})` : detail || safeError({ code }), 'rose', { id: 'oauth-error', role: 'alert' }), termsEvidenceView(evidence), isTerms ? btn(L('Return to accounts to accept terms or use the official App', '返回帳戶接受條款，或使用官方 App'), () => { closeDialog(); goto('accounts'); }, { id: 'oauth-terms-accounts' }) : btn(L('Try Google sign-in again', '重新嘗試 Google 登入'), addAccount, { id: 'oauth-retry', class: 'primary', ...(attempt.targetAccountId ? { 'data-target-account-id': attempt.targetAccountId } : {}) })), null);
 }
 function oauthWaiting(attempt) {
   const state = el('p', { id: 'oauth-state', role: 'status', 'aria-live': 'polite', class: 'help' }, L('Preparing Google sign-in…', '正在準備 Google 登入…'));
   const details = el('div', { id: 'oauth-waiting', class: 'form-stack' }, state);
-  openDialog(L('Waiting for Google sign-in', '正在等候 Google 登入'), attempt.acceptTerms ? L('Complete Google sign-in and MFA in the new tab. You chose to accept Gemini main-service terms afterwards. No model request is sent.', '請在新分頁完成 Google 登入及多重驗證。你已選擇登入後接受 Gemini 主服務條款，不會發送模型請求。') : L('Complete Google sign-in and MFA in the new tab. Sign-in only: Gemini terms will not be accepted for you. Accept them from the account card or official Gemini App before use.', '請在新分頁完成 Google 登入及多重驗證。今次只登入，不會代你接受 Gemini 條款；使用前請於帳戶卡或官方 Gemini App 接受。'), details, null);
+  const targetLabel = attempt.targetAccountId ? accountName(attempt.targetAccountId) : '';
+  const waitDesc = targetLabel
+    ? L(`Complete Google sign-in with ${targetLabel} in the new tab to reconnect this account. Signing in with a different Google account will be rejected without changing any account.`, `請在新分頁使用 ${targetLabel} 完成 Google 登入以重新連接此帳戶；若登入其他 Google 帳戶會被拒絕，不會改動任何帳戶。`, `请在新标签页使用 ${targetLabel} 完成 Google 登录以重新连接此账号；若登录其他 Google 账号会被拒绝，不会改动任何账号。`)
+    : attempt.acceptTerms
+      ? L('Complete Google sign-in and MFA in the new tab. You chose to accept Gemini main-service terms afterwards. No model request is sent.', '請在新分頁完成 Google 登入及多重驗證。你已選擇登入後接受 Gemini 主服務條款，不會發送模型請求。')
+      : L('Complete Google sign-in and MFA in the new tab. Sign-in only: Gemini terms will not be accepted for you. Accept them from the account card or official Gemini App before use.', '請在新分頁完成 Google 登入及多重驗證。今次只登入，不會代你接受 Gemini 條款；使用前請於帳戶卡或官方 Gemini App 接受。');
+  openDialog(targetLabel ? L('Waiting to reconnect account', '正在等候重新登入帳戶', '正在等待重新登录账号') : L('Waiting for Google sign-in', '正在等候 Google 登入'), waitDesc, details, null);
   $('dialog-cancel').textContent = L('Cancel sign-in', '取消登入');
   D.cleanup = () => stopOAuth(attempt);
   attempt.state = state; attempt.details = details;
@@ -1961,14 +1979,18 @@ async function addAccount(event) {
   // This synchronous call is intentionally before the first await, inside the trusted click handler.
   let popup = null;
   try { popup = window.open('about:blank', '_blank'); } catch { /* No popup/size features: use the browser's normal new-tab behavior. */ }
-  const attempt = { popup, acceptTerms: S.loginAcceptTerms === true, epoch: S.epoch, flowId: '', stopped: false, deleted: false, polls: 0, deadline: Date.now() + OAUTH_MAX_WAIT_MS };
-  OAuth.attempt = attempt; const button = $('add-account'); if (button) button.disabled = true; const consent = $('login-accept-terms'); if (consent) consent.disabled = true;
-  document.querySelectorAll('[data-action="reconnect-account"]').forEach(node => { node.disabled = true; });
+  const trigger = event.currentTarget;
+  const targetAccountId = trigger?.dataset?.action === 'reconnect-account'
+    ? (trigger.dataset.id || '')
+    : (trigger?.id === 'oauth-retry' ? (trigger.dataset.targetAccountId || '') : '');
+  const attempt = { popup, targetAccountId, acceptTerms: !targetAccountId && S.loginAcceptTerms === true, epoch: S.epoch, flowId: '', stopped: false, deleted: false, polls: 0, deadline: Date.now() + OAUTH_MAX_WAIT_MS };
+  OAuth.attempt = attempt;
   oauthWaiting(attempt);
+  setOAuthControlsDisabled(true);
   attempt.deadlineTimer = setTimeout(() => oauthFailure(attempt, 'OAUTH_EXPIRED'), OAUTH_MAX_WAIT_MS);
   const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const flow = await api('/accounts/login', { method: 'POST', data: { acceptTerms: attempt.acceptTerms }, signal: controller.signal });
+    const flow = await api('/accounts/login', { method: 'POST', data: { acceptTerms: attempt.acceptTerms, ...(attempt.targetAccountId ? { accountId: attempt.targetAccountId } : {}) }, signal: controller.signal });
     if (typeof flow.flowId !== 'string' || !flow.flowId) throw { code: 'INVALID_RESPONSE' };
     attempt.flowId = flow.flowId;
     // Cancel may have happened while POST was in flight: retire the eventual flow without opening Google.

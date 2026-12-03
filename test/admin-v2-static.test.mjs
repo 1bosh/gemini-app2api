@@ -180,7 +180,9 @@ test('Google sign-in requests a normal new tab with one synchronous trusted-clic
   assert.ok(handler.indexOf("window.open('about:blank'") < handler.indexOf('await api('));
   assert.match(handler, /window\.open\('about:blank', '_blank'\)/);
   assert.doesNotMatch(handler, /window\.open\([^;\n]*(?:['"]popup|width=|height=)/);
-  assert.match(handler, /api\('\/accounts\/login', \{ method: 'POST', data: \{ acceptTerms: attempt\.acceptTerms \}/);
+  assert.match(handler, /api\('\/accounts\/login', \{ method: 'POST', data: \{ acceptTerms: attempt\.acceptTerms, \.\.\.\(attempt\.targetAccountId \? \{ accountId: attempt\.targetAccountId \} : \{\}\)/);
+  assert.ok(handler.indexOf('oauthWaiting(attempt)') < handler.indexOf('setOAuthControlsDisabled(true)'), 'capture live trigger focus before disabling controls');
+  assert.match(handler, /acceptTerms: !targetAccountId && S\.loginAcceptTerms === true/);
   assert.match(handler, /url\.origin !== 'https:\/\/accounts\.google\.com'/);
   assert.doesNotMatch(handler, /labelDialog|dialog-label|popup\.document|popup\.location\.href\s*[^=]/);
   assert.doesNotMatch(source.slice(source.indexOf('async function boot()')), /addAccount\(|window\.open\(/);
@@ -189,6 +191,10 @@ test('Google sign-in requests a normal new tab with one synchronous trusted-clic
   assert.ok(source.includes("L('Sign in again', '重新登入', '重新登录'), addAccount"), 'account reconnect buttons bind directly to addAccount without adding extra window.open calls');
   assert.match(source, /id: 'drawer-reconnect'/);
   assert.match(source, /'data-action': 'reconnect-account'/);
+  assert.match(source, /'data-target-account-id': attempt\.targetAccountId/);
+  const fCopy = fixture(true);
+  assert.match(fCopy.safeError({ code: 'OAUTH_ACCOUNT_MISMATCH', status: 409 }), /different Google account.*OAUTH_ACCOUNT_MISMATCH/i);
+  assert.match(fCopy.safeError({ code: 'ACCOUNT_LIMIT', status: 409 }), /64 accounts.*ACCOUNT_LIMIT/i);
 });
 
 test('OAuth completion alone closes waiting state and refreshes; polling and cancellation are bounded', () => {
@@ -272,7 +278,7 @@ test('terms consent defaults off, stays transient and demo acceptance is network
   assert.equal((await f.api('/accounts')).accounts[0].terms.status, 'accepted');
   assert.equal(calls, 0);
   assert.doesNotMatch(source, /savePref\([^\n]*[Tt]erms/);
-  assert.match(source, /acceptTerms: S\.loginAcceptTerms === true/);
+  assert.match(source, /acceptTerms: !targetAccountId && S\.loginAcceptTerms === true/);
   assert.match(source, /data: \{ confirmed: true \}/);
 });
 
