@@ -53,6 +53,19 @@ Unsupported OpenAI endpoints (image generation/editing, file uploads, audio, Rea
 
 Request field `47` and response field `41` carry the requested and resolved model categories (plus response field `30` model attribution verification for `gemini-neon`, `gemini-carbon`, and `gemini-hydrogen`). A completed turn must resolve to the exact requested mode without fallback or downgrade flags; streamed chunk `model` labels identify the canonical alias (`gemini-neon`, `gemini-carbon`, `gemini-hydrogen`, or `gemini-flash-lite`), incremental output on `gemini-neon`, `gemini-carbon`, and `gemini-hydrogen` is withheld until both mode and attribution are proven, unresolved thinking-progress placeholder frames (`resolvedModeCategory` absent or `0` with no display text or completion flag) neither record placeholder attribution nor clear an already-resolved mode, and any resolved, text-bearing, or completed frame lacking expected attribution fails closed alongside final verification. All four canonical models share the same text/history, caller function-tool protocol, and incremental SSE / partial-JSON semantics, with independent per-account verification records.
 
+### Reference model mapping and downstream catalog boundary
+
+| Canonical gateway ID | Gemini App mode | Runtime wire verification | Observed upstream family *(informational, not an API SKU)* |
+|---|---|---|---|
+| `gemini-neon` | `PRO` (mode `3`) | `resolvedModeCategory === 3` + field `30` matches `/\bneon\b/i` *(codename only; does not verify version number `4`)* | Gemini 4 Neon |
+| `gemini-carbon` | `ULTRA` (mode `8`) | `resolvedModeCategory === 8` + field `30` matches `/\bcarbon\b/i` *(codename only; does not verify version number `4`)* | Gemini 4 Carbon *(Google AI Ultra only)* |
+| `gemini-hydrogen` | `FAST` (mode `1`) | `resolvedModeCategory === 1` + field `30` matches `/\bhydrogen\b/i` *(codename only; does not verify version number `4`)* | Gemini 4 Hydrogen |
+| `gemini-flash-lite` | `FLASH_LITE` (mode `6`) | `resolvedModeCategory === 6` only *(no field `30` model-name or version attribution check)* | Mode `6` is verified; the upstream model name and version are not checked. |
+
+- **Consumer modes vs. API billing**: Canonical gateway IDs represent Gemini App consumer subscription modes, not pay-per-token Google AI Studio / Vertex AI API SKUs. Response `usage` is a local heuristic estimate (`estimated: true`, `X-Gemini-Usage: estimated`), never official Google billing or token accounting; Gemini App accounts are subscription-backed rather than billed per API token.
+- **Why `/v1/models` and `MODEL_ALIASES` stay on canonical short IDs**: The gateway intentionally does not add version-pinned aliases (such as `gemini-4-*` or `gemini-3.5-flash-lite`) to `MODEL_ALIASES` or `GET /v1/models`. Field `30` verifies codenames rather than major version numbers (and mode `6` has no attribution check), JSON and SSE responses always emit canonical short IDs rather than echoing aliases, and duplicating entries in `/v1/models` would clutter model pickers across clients. `gemini-argon -> gemini-neon` exists strictly as a temporary migration bridge for retired upstream Argon.
+- **Downstream pricing/capability catalogs & upstream updates**: If a downstream proxy or dashboard (such as Magpie, LiteLLM, or One API) tracks reference pricing or capability metadata by model ID, configure provider-scoped overrides against the four stable canonical short IDs rather than expecting versioned aliases from `/v1/models`. When Google changes the model behind a Gemini App mode or updates field `30` attribution, this reference table is updated (or marked unconfirmed if wire evidence no longer supports a claim) instead of silently repointing stale version-pinned aliases.
+
 ## Inputs and parameter rules
 
 - **`thinking_level`**: Synchronous values `0`, `1`, `2`, `4` (default `2`). Value `3` corresponds to asynchronous Deep Think and is rejected locally before account or token work with non-retryable HTTP `422` `NATIVE_DEEP_THINK_UNSUPPORTED`. Numeric values are protocol enum identifiers rather than an ascending linear scale. Verified native mode is returned in `X-Native-Mode`, with requested and resolved thinking levels reported in `X-Requested-Thinking-Level` and `X-Thinking-Level`.
@@ -88,13 +101,13 @@ User images are uploaded via Gemini's **native resumable upload flow** (`https:/
 Chat Completions example (`BASE64_PNG` represents standard base64 image bytes):
 
 ```json
-{"model":"gemini-argon","messages":[{"role":"user","content":[{"type":"text","text":"Describe this image."},{"type":"image_url","image_url":{"url":"data:image/png;base64,BASE64_PNG","detail":"auto"}}]}]}
+{"model":"gemini-neon","messages":[{"role":"user","content":[{"type":"text","text":"Describe this image."},{"type":"image_url","image_url":{"url":"data:image/png;base64,BASE64_PNG","detail":"auto"}}]}]}
 ```
 
 Responses example:
 
 ```json
-{"model":"gemini-argon","input":[{"role":"user","content":[{"type":"input_text","text":"Describe this image."},{"type":"input_image","image_url":"data:image/png;base64,BASE64_PNG","detail":"auto"}]}]}
+{"model":"gemini-neon","input":[{"role":"user","content":[{"type":"input_text","text":"Describe this image."},{"type":"input_image","image_url":"data:image/png;base64,BASE64_PNG","detail":"auto"}]}]}
 ```
 
 Image validation and remote-URL security rules:
