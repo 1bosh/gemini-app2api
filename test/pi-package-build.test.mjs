@@ -76,6 +76,21 @@ test('assertSafeOutDir blocks symlink parent resolving into protected repository
     () => assertSafeOutDir(path.join(escapeLink, 'out'), fakeRepo),
     /Refusing to target protected repository path/,
   );
+
+  // Symlinked TMPDIR baseline must not reject an unrelated safe output directory
+  const tmpTarget = path.join(sandbox, 'real-tmp');
+  const tmpLink = path.join(sandbox, 'tmp-link');
+  fs.mkdirSync(tmpTarget, { recursive: true });
+  fs.symlinkSync(tmpTarget, tmpLink, 'dir');
+  const safeOut = path.join(sandbox, 'safe-out');
+  const prevTmpDir = process.env.TMPDIR;
+  process.env.TMPDIR = tmpLink;
+  try {
+    assert.equal(assertSafeOutDir(safeOut, fakeRepo), path.resolve(safeOut));
+  } finally {
+    if (prevTmpDir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = prevTmpDir;
+  }
 });
 
 test('buildPiPackage and verifyPiPackageStaging produce clean 43-file Marketplace package', async (t) => {

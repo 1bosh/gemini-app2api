@@ -734,6 +734,24 @@ test("openDirectTurn flat wire framing matches reference 3-frame gRPC layout, tr
   for (let i = 0; i < 80; i++) assert.equal(receivedFrames[i], `frame-${i}`);
   assert.ok(capturedSession);
   turn.cancel();
+
+  // Cancelling while unconsumed frames are queued clears the queue cleanly
+  const turn2 = openDirectTurn(
+    "synthetic-token",
+    { messages: [{ role: "user", content: "cancel-queued" }], modeCategory: 3, thinkingLevel: 2, timeoutMs: 5000 },
+    { connect: fakeConnect },
+  );
+  capturedReq.emit("response", { ":status": 200 });
+  for (let i = 0; i < 10; i++) {
+    capturedReq.emit("data", frameGrpcMessage(Buffer.from(`queued-${i}`)));
+  }
+  const iter2 = turn2.events[Symbol.asyncIterator]();
+  const first = await iter2.next();
+  assert.equal(first.done, false);
+  assert.equal(first.value.bytes.toString("utf8"), "queued-0");
+  turn2.cancel();
+  const afterCancel = await iter2.next();
+  assert.equal(afterCancel.done, true);
 });
 
 test("buildConsumerToolInitial rejects leading UTF-8 BOM and lone surrogates identically to TextDecoder while accepting interior U+FEFF", () => {

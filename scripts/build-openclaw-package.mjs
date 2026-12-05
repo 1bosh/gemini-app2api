@@ -78,7 +78,7 @@ export const OPENCLAW_DOC_FILES = Object.freeze([
 const MANAGED_BUILD_DIR = '.openclaw-package-build';
 
 export function assertSafeOpenClawOutDir(outDir, baseRoot = root) {
-  return assertSafePackageOutDir(outDir, baseRoot, { rejectSymlink: false });
+  return assertSafePackageOutDir(outDir, baseRoot);
 }
 
 export function traceOpenClawRuntimeClosure({

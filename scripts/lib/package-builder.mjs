@@ -54,7 +54,6 @@ export function assertSafePackageOutDir(
   baseRoot,
   {
     protectedSubdirs = DEFAULT_PROTECTED_SUBDIRS,
-    rejectSymlink = true,
     unsafeMessage = (resolved) => `Refusing unsafe output directory: ${resolved}`,
     repoMessage = (resolved) => `Refusing repository root or ancestor as output directory: ${resolved}`,
     protectedMessage = (resolved) => `Refusing protected repository path as output directory: ${resolved}`,
@@ -67,9 +66,9 @@ export function assertSafePackageOutDir(
   const resolvedBase = path.resolve(baseRoot);
   const realBase = fs.existsSync(resolvedBase) ? fs.realpathSync(resolvedBase) : resolvedBase;
   const resolvedHome = path.resolve(os.homedir());
-  const { canonical: realHome } = resolveCanonicalTarget(resolvedHome);
+  const realHome = fs.existsSync(resolvedHome) ? fs.realpathSync(resolvedHome) : resolvedHome;
   const resolvedTmp = path.resolve(os.tmpdir());
-  const { canonical: realTmp } = resolveCanonicalTarget(resolvedTmp);
+  const realTmp = fs.existsSync(resolvedTmp) ? fs.realpathSync(resolvedTmp) : resolvedTmp;
 
   for (const [candidate, base, home, tmp] of [
     [resolved, resolvedBase, resolvedHome, resolvedTmp],
@@ -87,12 +86,6 @@ export function assertSafePackageOutDir(
       if (isSameOrDescendant(candidate, protectedPath)) {
         throw new Error(protectedMessage(resolved));
       }
-    }
-  }
-  if (rejectSymlink) {
-    const existing = fs.lstatSync(resolved, { throwIfNoEntry: false });
-    if (existing && existing.isSymbolicLink()) {
-      throw new Error(`Refusing symlink as output directory: ${resolved}`);
     }
   }
   return resolved;

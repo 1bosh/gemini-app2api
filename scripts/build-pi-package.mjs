@@ -76,7 +76,6 @@ export function extractModuleSpecifiers(sourceText, label = '<module>') {
 
 export function assertSafeOutDir(outDir, baseRoot = root) {
   return assertSafePackageOutDir(outDir, baseRoot, {
-    rejectSymlink: false,
     unsafeMessage: (resolved) => `Unsafe Pi package output directory: ${resolved}`,
     repoMessage: (resolved) => `Unsafe Pi package output directory: ${resolved}`,
     protectedMessage: (resolved) => `Refusing to target protected repository path: ${resolved}`,
