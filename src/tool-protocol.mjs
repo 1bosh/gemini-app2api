@@ -175,6 +175,10 @@ export function isCompiledToolPolicy(value) {
   return Boolean(value && typeof value === 'object' && compiledPolicyMeta.has(value));
 }
 
+export function getCompiledSerializedTools(policy) {
+  return compiledPolicyMeta.get(policy)?.serializedTools ?? null;
+}
+
 export function validateToolCall(name, args, policy, { status = 502, historical = false } = {}) {
   if (historical) {
     // Replayed calls are caller-supplied history, not fresh execution requests.

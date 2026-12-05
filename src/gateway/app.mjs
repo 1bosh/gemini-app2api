@@ -470,7 +470,7 @@ export function createGateway({
     const canonical =
       preNormalized ??
       (route === "responses"
-        ? protocol.normalizeResponsesRequest(body, { maxImages }).body
+        ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
         : protocol.normalizeChatRequest(body, { maxImages }));
     if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
       Array.isArray(message.content) && message.content.some(part =>
@@ -1179,7 +1179,7 @@ export function createGateway({
           }
           const maxImages = effectiveMaxImages(settings);
           const canonical = route === 'responses'
-            ? protocol.normalizeResponsesRequest(body, { maxImages }).body
+            ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
             : protocol.normalizeChatRequest(body, { maxImages });
           if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true) {
             throw fault("NATIVE_YOUTUBE_DISABLED", 403);

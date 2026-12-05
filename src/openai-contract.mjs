@@ -6,7 +6,7 @@
  */
 import crypto from 'node:crypto';
 import { TOOL_LIMITS } from '../native-wire/consumer-tool-codec.mjs';
-import { plainObject, protocolError, parseBoundedJson, compileToolPolicy, isCompiledToolPolicy, validateToolCall, flattenMessages, buildToolInstruction } from './tool-protocol.mjs';
+import { plainObject, protocolError, parseBoundedJson, compileToolPolicy, isCompiledToolPolicy, getCompiledSerializedTools, validateToolCall, flattenMessages, buildToolInstruction } from './tool-protocol.mjs';
 import { stripSchemaAnnotations } from './prompt-tool-schema.mjs';
 import { normalizeChatResponseFormat, normalizeResponsesText, buildStructuredOutputInstruction } from './gateway/structured-output.mjs';
 import { isSafeWebUrl } from './gateway/native-search-metadata.mjs';
@@ -525,7 +525,9 @@ export function normalizeChatRequest(payload, { allowAutoModel = false, maxImage
     return normalized;
   });
   if (pending.size) fail('PENDING_TOOL_CALLS');
-  const body = { ...resolved, ...compat, ...(response_format ? { response_format } : {}), messages, tools: JSON.parse(JSON.stringify(tools)), tool_choice: plainObject(choice) ? { type: 'function', function: { name: policy.forced } } : choice };
+  const serializedTools = getCompiledSerializedTools(policy);
+  const clonedTools = tools.length ? JSON.parse(serializedTools ?? JSON.stringify(tools)) : [];
+  const body = { ...resolved, ...compat, ...(response_format ? { response_format } : {}), messages, tools: clonedTools, tool_choice: plainObject(choice) ? { type: 'function', function: { name: policy.forced } } : choice };
   if (payload[RESPONSE_TOOL_IDENTITIES]) body[RESPONSE_TOOL_IDENTITIES] = payload[RESPONSE_TOOL_IDENTITIES];
   if (payload.stream_options !== undefined && payload.stream_options !== null) {
     if (!plainObject(payload.stream_options)) fail('INVALID_STREAM_OPTIONS', 400, 'stream_options');
@@ -599,7 +601,7 @@ function validateReasoningItem(item) {
   }
 }
 
-export function normalizeResponsesRequest(payload, { allowAutoModel = false, maxImages = MAX_IMAGES } = {}) {
+export function normalizeResponsesRequest(payload, { allowAutoModel = false, maxImages = MAX_IMAGES, includePrompts = true } = {}) {
   const imageLimit = resolveMaxImages(maxImages);
   const imageCache = createValidatedImageCache();
   keys(payload, ['model', 'input', 'instructions', 'tools', 'tool_choice', 'thinking_level', 'reasoning_effort', 'stream', 'store', 'parallel_tool_calls', 'reasoning', 'include', 'prompt_cache_key', 'client_metadata', 'native_search', 'native_youtube', 'temperature', 'top_p', 'max_output_tokens', 'text', 'user', 'metadata', 'service_tier', 'truncation']);
@@ -761,6 +763,7 @@ export function normalizeResponsesRequest(payload, { allowAutoModel = false, max
   if (messages.length > MAX_MESSAGES) fail('REQUEST_TOO_LARGE', 413, 'input');
   const { include: _include, ...inertCompat } = compat;
   const body = normalizeChatRequest({ ...resolved, ...inertCompat, ...(response_format ? { response_format } : {}), messages, tools, tool_choice: choice, [RESPONSE_TOOL_IDENTITIES]: identities }, { allowAutoModel, maxImages: imageLimit, _imageCache: imageCache });
+  if (!includePrompts) return { body };
   const projected = collectImageInputs(body.messages, undefined, imageCache, imageLimit).messages;
   return {
     body,

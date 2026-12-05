@@ -762,3 +762,40 @@ test('Chat Completions validates and strips replayed assistant tool_calls[].extr
     'NATIVE_YOUTUBE_TOOL_HISTORY_UNSUPPORTED',
   );
 });
+
+test('normalizeResponsesRequest includePrompts=false matches full body parity and normalizeChatRequest isolates cloned tools', () => {
+  const callerTools = [{
+    type: 'function',
+    function: {
+      name: 'lookup',
+      description: 'Find record',
+      parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'], additionalProperties: false },
+    },
+  }];
+  const responsesPayload = {
+    model: 'gemini-neon',
+    instructions: 'Be concise.',
+    input: [
+      { role: 'user', content: [{ type: 'input_text', text: 'First turn' }] },
+      { role: 'assistant', content: [{ type: 'output_text', text: 'Acknowledged.' }] },
+      { role: 'user', content: 'Second turn' },
+    ],
+    tools: [{ type: 'function', name: 'lookup', description: 'Find record', parameters: callerTools[0].function.parameters }],
+  };
+  const full = normalizeResponsesRequest(responsesPayload);
+  const bodyOnly = normalizeResponsesRequest(responsesPayload, { includePrompts: false });
+  assert.equal(full.systemPrompt, 'Be concise.');
+  assert.equal(full.userPrompt, 'First turn\nSecond turn');
+  assert.equal(Object.hasOwn(bodyOnly, 'systemPrompt'), false);
+  assert.equal(Object.hasOwn(bodyOnly, 'userPrompt'), false);
+  assert.deepEqual(bodyOnly.body, full.body);
+  assert.equal(bodyOnly.body[CANONICAL_PROMPT_CHARS], full.body[CANONICAL_PROMPT_CHARS]);
+  assert.equal(bodyOnly.body[CANONICAL_IMAGE_COUNT], full.body[CANONICAL_IMAGE_COUNT]);
+
+  // Defensive clone isolation on normalizeChatRequest tools
+  const chatBody = normalizeChatRequest({ model: 'gemini-neon', messages: [user], tools: callerTools });
+  callerTools[0].function.parameters.properties.q.type = 'number';
+  assert.equal(chatBody.tools[0].function.parameters.properties.q.type, 'string');
+  const noToolsBody = normalizeChatRequest({ model: 'gemini-neon', messages: [user] });
+  assert.deepEqual(noToolsBody.tools, []);
+});

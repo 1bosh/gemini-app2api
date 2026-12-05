@@ -60,6 +60,22 @@ test('assertSafeOutDir blocks symlink parent resolving into protected repository
     () => assertSafeOutDir(symlinkParent, fakeRepo),
     /Refusing to target symlink output path/,
   );
+
+  // Leading-dotdot subdirectory name inside a protected dir must still be blocked
+  assert.throws(
+    () => assertSafeOutDir(path.join(fakeRepo, 'src', '..cache'), fakeRepo),
+    /Refusing to target protected repository path/,
+  );
+
+  // Intermediate symlink inside a protected subdir pointing outside must still be blocked
+  const externalDir = path.join(sandbox, 'external-target');
+  fs.mkdirSync(externalDir, { recursive: true });
+  const escapeLink = path.join(protectedSrc, 'escape-link');
+  fs.symlinkSync(externalDir, escapeLink, 'dir');
+  assert.throws(
+    () => assertSafeOutDir(path.join(escapeLink, 'out'), fakeRepo),
+    /Refusing to target protected repository path/,
+  );
 });
 
 test('buildPiPackage and verifyPiPackageStaging produce clean 43-file Marketplace package', async (t) => {
