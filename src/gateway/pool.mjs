@@ -160,6 +160,7 @@ export class AccountPool {
     allowEmptyResponseFailover = false, allowAutomaticRecovery = false,
     sameAccountRetryDelayMs = 250,
     downgradeBackoffRetries = 0,
+    getDowngradeBackoffRetries = null,
     downgradeBackoffScheduleMs = DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS,
     downgradeBackoffJitter = DEFAULT_DOWNGRADE_BACKOFF_JITTER,
     random = Math.random,
@@ -173,9 +174,12 @@ export class AccountPool {
     this.allowEmptyResponseFailover = allowEmptyResponseFailover === true;
     this.allowAutomaticRecovery = allowAutomaticRecovery === true;
     this.sameAccountRetryDelayMs = Number.isInteger(sameAccountRetryDelayMs) && sameAccountRetryDelayMs >= 0 ? sameAccountRetryDelayMs : 250;
-    this.downgradeBackoffRetries = Number.isInteger(downgradeBackoffRetries) && downgradeBackoffRetries >= 0
+    this.#staticDowngradeBackoffRetries = Number.isInteger(downgradeBackoffRetries) && downgradeBackoffRetries >= 0
       ? Math.min(MAX_DOWNGRADE_BACKOFF_RETRIES, downgradeBackoffRetries)
       : 0;
+    this.#getDowngradeBackoffRetries = typeof getDowngradeBackoffRetries === "function"
+      ? getDowngradeBackoffRetries
+      : null;
     this.downgradeBackoffScheduleMs = Array.isArray(downgradeBackoffScheduleMs) && downgradeBackoffScheduleMs.length > 0
       ? [...downgradeBackoffScheduleMs]
       : [...DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS];
@@ -192,6 +196,12 @@ export class AccountPool {
     this.runtime = new Map();
     this.failovers = [];
     this.cursor = 0;
+  }
+  #staticDowngradeBackoffRetries = 0;
+  #getDowngradeBackoffRetries = null;
+  get downgradeBackoffRetries() {
+    const raw = this.#getDowngradeBackoffRetries ? this.#getDowngradeBackoffRetries() : this.#staticDowngradeBackoffRetries;
+    return Number.isInteger(raw) && raw >= 0 ? Math.min(MAX_DOWNGRADE_BACKOFF_RETRIES, raw) : 0;
   }
   routingAllowed(id) { return this.#routingAccountIds === null || this.#routingAccountIds.has(id); }
   routingPolicy() {

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fixture, textFrame } from "./gateway-fixture.mjs";
+import { StateStore, parseQueueWaitMsEnv, parseQueueMaxPendingEnv, parseDowngradeBackoffRetriesEnv } from "../src/gateway/state.mjs";
 import { lengthDelimited as m, varintField as v } from "../native-wire/protobuf.mjs";
 
 const neonBody = (content = "Synthetic traffic shaping prompt") => ({
@@ -860,4 +861,130 @@ test("P1 regressions: identical queued resumable waiter attaches immediately whe
   assert.equal((await mcpRes.json()).error.code, "SERVER_SHUTDOWN");
   await Promise.allSettled([m1, m2]);
   await close3;
+});
+
+test("Admin API PATCH /admin/api/settings toggles queueing and downgrade backoff live without restart, rejects invalid bounds, and respects env defaults", async (t) => {
+  // 1) Env default precedence in StateStore (fresh state omits overrides until explicitly saved).
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "g2a-ts-state-"));
+  fs.chmodSync(dir, 0o700);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(parseQueueWaitMsEnv("15000"), 15000);
+  assert.equal(parseQueueMaxPendingEnv("20"), 20);
+  assert.equal(parseDowngradeBackoffRetriesEnv("2"), 2);
+  assert.throws(() => parseQueueWaitMsEnv("50"), { code: "INVALID_QUEUE_WAIT_MS" });
+  assert.throws(() => parseQueueMaxPendingEnv("33"), { code: "INVALID_QUEUE_MAX_PENDING" });
+  assert.throws(() => parseDowngradeBackoffRetriesEnv("3"), { code: "INVALID_DOWNGRADE_BACKOFF_RETRIES" });
+
+  const sEnv = new StateStore({
+    directory: dir,
+    queueWaitMsDefault: 12000,
+    queueMaxPendingDefault: 12,
+    downgradeBackoffRetriesDefault: 1,
+  });
+  assert.equal(sEnv.settings().queueWaitMs, 12000);
+  assert.equal(sEnv.settings().queueMaxPending, 12);
+  assert.equal(sEnv.settings().downgradeBackoffRetries, 1);
+  assert.equal(Object.hasOwn(sEnv.data.settings, "queueWaitMs"), false);
+  // Explicit save overrides env default.
+  sEnv.updateSettings({ queueWaitMs: 0, queueMaxPending: 8, downgradeBackoffRetries: 2 });
+  assert.equal(sEnv.settings().queueWaitMs, 0);
+  assert.equal(sEnv.settings().queueMaxPending, 8);
+  assert.equal(sEnv.settings().downgradeBackoffRetries, 2);
+
+  // 2) Live Admin PATCH toggles queueing OFF -> ON -> OFF (draining queued waiters cleanly on disable)
+  //    and toggles downgradeBackoffRetries 0 -> 1 live without restarting the gateway.
+  const f = await fixture({
+    accountCount: 1,
+    downgradeBackoffScheduleMs: [40, 80],
+    downgradeBackoffJitter: 0,
+  });
+  t.after(f.close);
+
+  // Initially OFF by default.
+  const initialGet = await f.admin("settings");
+  assert.equal(initialGet.status, 200);
+  const initialSettings = await initialGet.json();
+  assert.equal(initialSettings.queueWaitMs, 0);
+  assert.equal(initialSettings.queueMaxPending, 16);
+  assert.equal(initialSettings.downgradeBackoffRetries, 0);
+
+  // Reject out-of-range Admin PATCH values cleanly.
+  for (const bad of [{ queueWaitMs: 50 }, { queueWaitMs: 90001 }, { queueMaxPending: 0 }, { queueMaxPending: 33 }, { downgradeBackoffRetries: 3 }]) {
+    const res = await f.admin("settings", { method: "PATCH", body: bad });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, "INVALID_SETTINGS");
+  }
+
+  // Enable queueing + backoff live via Admin UI PATCH.
+  const enableRes = await f.admin("settings", {
+    method: "PATCH",
+    body: { queueWaitMs: 10000, queueMaxPending: 4, downgradeBackoffRetries: 1 },
+  });
+  assert.equal(enableRes.status, 200);
+  const enabledBody = await enableRes.json();
+  assert.equal(enabledBody.queueWaitMs, 10000);
+  assert.equal(enabledBody.queueMaxPending, 4);
+  assert.equal(enabledBody.downgradeBackoffRetries, 1);
+  assert.equal(f.app.overview().trafficShaping.queueEnabled, true);
+  assert.equal(f.app.overview().trafficShaping.downgradeBackoffRetries, 1);
+
+  // Prove downgradeBackoffRetries=1 took effect live (1st attempt reason-8 -> retries same account -> 200).
+  let backoffCalls = 0;
+  f.app.provider.openTurn = () => {
+    backoffCalls++;
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          if (backoffCalls === 1) {
+            yield { type: "frame", bytes: downgradeFrame(8) };
+            return;
+          }
+          yield { type: "frame", bytes: textFrame("Live backoff ok", 3, 2) };
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() {},
+    };
+  };
+  const backoffRes = await sendChat(f, neonBody("live backoff test"));
+  assert.equal(backoffRes.status, 200);
+  assert.equal(backoffCalls, 2);
+
+  // Prove queueing took effect live, and disabling queueWaitMs=0 mid-queue cleanly rejects waiting requests with 429 GATEWAY_BUSY.
+  const gates = [];
+  f.app.provider.openTurn = () => {
+    const gate = gateControl();
+    gates.push(gate);
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          await gate.promise;
+          yield { type: "frame", bytes: textFrame("Slot done", 3, 2) };
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() { gate.release(); },
+    };
+  };
+  const r1 = sendChat(f, neonBody("slot-1"));
+  const r2 = sendChat(f, neonBody("slot-2"));
+  while (gates.length < 2) await new Promise((r) => setTimeout(r, 5));
+  const r3Queued = sendChat(f, neonBody("queued-then-disabled"));
+  while (f.app.overview().metrics.queued < 1) await new Promise((r) => setTimeout(r, 5));
+
+  // Admin disables queueing live -> queued r3 must be rejected immediately with 429 GATEWAY_BUSY (not stranded).
+  const disableRes = await f.admin("settings", {
+    method: "PATCH",
+    body: { queueWaitMs: 0 },
+  });
+  assert.equal(disableRes.status, 200);
+  const r3Res = await r3Queued;
+  assert.equal(r3Res.status, 429);
+  assert.equal((await r3Res.json()).error.code, "GATEWAY_BUSY");
+  assert.equal(f.app.overview().metrics.queued, 0);
+
+  for (const g of gates) g.release();
+  const [res1, res2] = await Promise.all([r1, r2]);
+  assert.equal(res1.status, 200);
+  assert.equal(res2.status, 200);
 });

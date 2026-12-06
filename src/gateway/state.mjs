@@ -73,6 +73,9 @@ export const defaults = Object.freeze({
   allowRemoteImages: false,
   mcpEnabled: true,
   nativeYoutubeEnabled: false,
+  queueWaitMs: 0,
+  queueMaxPending: 16,
+  downgradeBackoffRetries: 0,
   sessionTtlMs: 3600000,
   maxSessions: 256,
 });
@@ -81,6 +84,31 @@ export function parseNativeYoutubeEnv(raw) {
   if (raw === "1") return true;
   if (raw === "0") return false;
   throw fault("INVALID_NATIVE_YOUTUBE");
+}
+function parseStrictIntEnv(raw, code) {
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^\d+$/.test(raw)) throw fault(code);
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n)) throw fault(code);
+  return n;
+}
+export function parseQueueWaitMsEnv(raw) {
+  const n = parseStrictIntEnv(raw, "INVALID_QUEUE_WAIT_MS");
+  if (n === undefined) return undefined;
+  if (n !== 0 && (n < 100 || n > 90000)) throw fault("INVALID_QUEUE_WAIT_MS");
+  return n;
+}
+export function parseQueueMaxPendingEnv(raw) {
+  const n = parseStrictIntEnv(raw, "INVALID_QUEUE_MAX_PENDING");
+  if (n === undefined) return undefined;
+  if (n < 1 || n > 32) throw fault("INVALID_QUEUE_MAX_PENDING");
+  return n;
+}
+export function parseDowngradeBackoffRetriesEnv(raw) {
+  const n = parseStrictIntEnv(raw, "INVALID_DOWNGRADE_BACKOFF_RETRIES");
+  if (n === undefined) return undefined;
+  if (n < 0 || n > 2) throw fault("INVALID_DOWNGRADE_BACKOFF_RETRIES");
+  return n;
 }
 export function validateSettings(input, { partial = false } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -93,6 +121,9 @@ export function validateSettings(input, { partial = false } = {}) {
         "allowRemoteImages",
         "mcpEnabled",
         "nativeYoutubeEnabled",
+        "queueWaitMs",
+        "queueMaxPending",
+        "downgradeBackoffRetries",
         "sessionTtlMs",
         "maxSessions",
         "maxPromptBytes",
@@ -108,6 +139,8 @@ export function validateSettings(input, { partial = false } = {}) {
     maxBodyBytes: [1024, 256 * 1024 * 1024],
     maxPromptBytes: [0, 16 * 1024 * 1024],
     maxRequestImages: [0, 256],
+    queueMaxPending: [1, 32],
+    downgradeBackoffRetries: [0, 2],
     sessionTtlMs: [1000, 86400000],
     maxSessions: [1, 4096],
   };
@@ -123,6 +156,9 @@ export function validateSettings(input, { partial = false } = {}) {
       if (v) throw fault("UNSUPPORTED_CONTINUATION");
     } else if (k === "allowRemoteImages" || k === "mcpEnabled" || k === "nativeYoutubeEnabled") {
       if (typeof v !== "boolean") throw fault("INVALID_SETTINGS");
+    } else if (k === "queueWaitMs") {
+      if (!Number.isSafeInteger(v) || (v !== 0 && (v < 100 || v > 90000)))
+        throw fault("INVALID_SETTINGS");
     } else if (!Number.isSafeInteger(v) || v < ranges[k][0] || v > ranges[k][1])
       throw fault("INVALID_SETTINGS");
   }
@@ -445,13 +481,28 @@ export class StateStore {
     adminPassword = process.env.GATEWAY_ADMIN_PASSWORD,
     defaultProfile = DEFAULT_OAUTH_PROFILE,
     nativeYoutubeDefault = undefined,
+    queueWaitMsDefault = undefined,
+    queueMaxPendingDefault = undefined,
+    downgradeBackoffRetriesDefault = undefined,
     createIfMissing = true,
     flockHelper = null,
   } = {}) {
     if (nativeYoutubeDefault !== undefined && typeof nativeYoutubeDefault !== "boolean") {
       throw fault("INVALID_NATIVE_YOUTUBE");
     }
+    if (queueWaitMsDefault !== undefined && (!Number.isSafeInteger(queueWaitMsDefault) || (queueWaitMsDefault !== 0 && (queueWaitMsDefault < 100 || queueWaitMsDefault > 90000)))) {
+      throw fault("INVALID_QUEUE_WAIT_MS");
+    }
+    if (queueMaxPendingDefault !== undefined && (!Number.isSafeInteger(queueMaxPendingDefault) || queueMaxPendingDefault < 1 || queueMaxPendingDefault > 32)) {
+      throw fault("INVALID_QUEUE_MAX_PENDING");
+    }
+    if (downgradeBackoffRetriesDefault !== undefined && (!Number.isSafeInteger(downgradeBackoffRetriesDefault) || downgradeBackoffRetriesDefault < 0 || downgradeBackoffRetriesDefault > 2)) {
+      throw fault("INVALID_DOWNGRADE_BACKOFF_RETRIES");
+    }
     this.nativeYoutubeDefault = nativeYoutubeDefault;
+    this.queueWaitMsDefault = queueWaitMsDefault;
+    this.queueMaxPendingDefault = queueMaxPendingDefault;
+    this.downgradeBackoffRetriesDefault = downgradeBackoffRetriesDefault;
     const fallbackProfile = resolveDefaultOAuthProfile(defaultProfile);
     this._fallbackProfile = fallbackProfile;
     this.directory = path.resolve(directory);
@@ -504,9 +555,15 @@ export class StateStore {
     checkFile(this.directory, true);
   }
   _initialData() {
-    // Leave nativeYoutubeEnabled unset in fresh state so GATEWAY_NATIVE_YOUTUBE
-    // acts as the live default until explicitly toggled via Admin UI or CLI.
-    const { nativeYoutubeEnabled: _defaultNativeYoutube, ...initialSettings } = defaults;
+    // Leave env-defaulted settings unset in fresh state so startup env vars
+    // act as live defaults until explicitly saved via Admin UI or CLI.
+    const {
+      nativeYoutubeEnabled: _defaultNativeYoutube,
+      queueWaitMs: _defaultQueueWaitMs,
+      queueMaxPending: _defaultQueueMaxPending,
+      downgradeBackoffRetries: _defaultDowngradeBackoffRetries,
+      ...initialSettings
+    } = defaults;
     return {
       version: 1,
       admin: this.runtimeAdmin,
@@ -801,9 +858,13 @@ export class StateStore {
     this.save();
   }
   settings() {
-    const mergedDefaults = this.nativeYoutubeDefault !== undefined
-      ? { ...defaults, nativeYoutubeEnabled: this.nativeYoutubeDefault }
-      : defaults;
+    const mergedDefaults = {
+      ...defaults,
+      ...(this.nativeYoutubeDefault !== undefined ? { nativeYoutubeEnabled: this.nativeYoutubeDefault } : {}),
+      ...(this.queueWaitMsDefault !== undefined ? { queueWaitMs: this.queueWaitMsDefault } : {}),
+      ...(this.queueMaxPendingDefault !== undefined ? { queueMaxPending: this.queueMaxPendingDefault } : {}),
+      ...(this.downgradeBackoffRetriesDefault !== undefined ? { downgradeBackoffRetries: this.downgradeBackoffRetriesDefault } : {}),
+    };
     return { ...mergedDefaults, ...currentStoredSettings(this.data.settings) };
   }
   nativeYoutubeSource() {

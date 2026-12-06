@@ -27,6 +27,8 @@ export class AdmissionQueue {
   constructor({
     queueWaitMs = 0,
     maxPending = DEFAULT_QUEUE_MAX_PENDING,
+    getQueueWaitMs = null,
+    getMaxPending = null,
     maxQueuedBytes = DEFAULT_MAX_QUEUED_RAW_BYTES,
     maxTotalSockets = DEFAULT_MAX_TOTAL_SOCKETS,
     getActive,
@@ -49,8 +51,10 @@ export class AdmissionQueue {
     if (!Number.isSafeInteger(maxTotalSockets) || maxTotalSockets < 1) {
       throw new RangeError("maxTotalSockets must be positive integer");
     }
-    this.queueWaitMs = queueWaitMs;
-    this.maxPending = maxPending;
+    this.#staticQueueWaitMs = queueWaitMs;
+    this.#staticMaxPending = maxPending;
+    this.getQueueWaitMs = typeof getQueueWaitMs === "function" ? getQueueWaitMs : () => this.#staticQueueWaitMs;
+    this.getMaxPending = typeof getMaxPending === "function" ? getMaxPending : () => this.#staticMaxPending;
     this.maxQueuedBytes = maxQueuedBytes;
     this.maxTotalSockets = maxTotalSockets;
     this.getActive = getActive;
@@ -62,8 +66,33 @@ export class AdmissionQueue {
     this.now = now;
   }
 
+  #staticQueueWaitMs = 0;
+  #staticMaxPending = DEFAULT_QUEUE_MAX_PENDING;
+
+  get queueWaitMs() {
+    const v = this.getQueueWaitMs();
+    return Number.isSafeInteger(v) && (v === 0 || (v >= MIN_QUEUE_WAIT_MS && v <= MAX_QUEUE_WAIT_MS)) ? v : 0;
+  }
+
+  get maxPending() {
+    const v = this.getMaxPending();
+    return Number.isSafeInteger(v) && v >= 1 && v <= MAX_QUEUE_PENDING_LIMIT ? v : DEFAULT_QUEUE_MAX_PENDING;
+  }
+
   enabled() {
     return this.queueWaitMs > 0;
+  }
+
+  reconfigure() {
+    if (this.#closed) return;
+    if (!this.enabled()) {
+      for (const waiter of [...this.#waiters]) {
+        if (waiter.settled) continue;
+        waiter.settleReject(fault("GATEWAY_BUSY", 429), false, false);
+      }
+      return;
+    }
+    this.pump();
   }
 
   get size() {

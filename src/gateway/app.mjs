@@ -335,15 +335,28 @@ export function createGateway({
   keepaliveHeadersDelayMs = 45000,
   maxInFlightBodyBytes = null,
   deleteConversation = undefined,
-  queueWaitMs = 0,
-  queueMaxPending = DEFAULT_QUEUE_MAX_PENDING,
+  queueWaitMs = undefined,
+  queueMaxPending = undefined,
   maxQueuedRawBytes = DEFAULT_MAX_QUEUED_RAW_BYTES,
   maxTotalSockets = DEFAULT_MAX_TOTAL_SOCKETS,
-  downgradeBackoffRetries = 0,
+  downgradeBackoffRetries = undefined,
   downgradeBackoffScheduleMs = DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS,
   downgradeBackoffJitter = 0.15,
 } = {}) {
   if (!store) throw new TypeError("store required");
+  if (queueWaitMs !== undefined && (!Number.isSafeInteger(queueWaitMs) || (queueWaitMs !== 0 && (queueWaitMs < 100 || queueWaitMs > 90000)))) {
+    throw fault("INVALID_QUEUE_WAIT_MS");
+  }
+  if (queueMaxPending !== undefined && (!Number.isSafeInteger(queueMaxPending) || queueMaxPending < 1 || queueMaxPending > 32)) {
+    throw fault("INVALID_QUEUE_MAX_PENDING");
+  }
+  if (downgradeBackoffRetries !== undefined && (!Number.isSafeInteger(downgradeBackoffRetries) || downgradeBackoffRetries < 0 || downgradeBackoffRetries > 2)) {
+    throw fault("INVALID_DOWNGRADE_BACKOFF_RETRIES");
+  }
+  const hasStoredSetting = (key) => Object.hasOwn(store.data?.settings || {}, key);
+  const liveQueueWaitMs = () => (queueWaitMs !== undefined && !hasStoredSetting("queueWaitMs") ? queueWaitMs : store.settings().queueWaitMs);
+  const liveQueueMaxPending = () => (queueMaxPending !== undefined && !hasStoredSetting("queueMaxPending") ? queueMaxPending : store.settings().queueMaxPending);
+  const liveDowngradeBackoffRetries = () => (downgradeBackoffRetries !== undefined && !hasStoredSetting("downgradeBackoffRetries") ? downgradeBackoffRetries : store.settings().downgradeBackoffRetries);
   const normalizedProbeHosts = parseProbeHosts(probeHosts);
   const startedAt = Date.now(),
     requests = [],
@@ -386,7 +399,8 @@ export function createGateway({
     allowQuotaFailover,
     allowEmptyResponseFailover,
     allowAutomaticRecovery,
-    downgradeBackoffRetries,
+    downgradeBackoffRetries: liveDowngradeBackoffRetries(),
+    getDowngradeBackoffRetries: liveDowngradeBackoffRetries,
     downgradeBackoffScheduleMs,
     downgradeBackoffJitter,
     routingAccountIds,
@@ -394,8 +408,10 @@ export function createGateway({
     onCapacityChange: () => admission?.pump(),
   });
   admission = new AdmissionQueue({
-    queueWaitMs,
-    maxPending: queueMaxPending,
+    queueWaitMs: liveQueueWaitMs(),
+    maxPending: liveQueueMaxPending(),
+    getQueueWaitMs: liveQueueWaitMs,
+    getMaxPending: liveQueueMaxPending,
     maxQueuedBytes: maxQueuedRawBytes,
     maxTotalSockets,
     getActive: () => active,
@@ -419,6 +435,9 @@ export function createGateway({
   const nativeDiagnostic = new NativeDiagnostic(store.directory);
   const effectiveSettings = () => ({
     ...store.settings(),
+    queueWaitMs: liveQueueWaitMs(),
+    queueMaxPending: liveQueueMaxPending(),
+    downgradeBackoffRetries: liveDowngradeBackoffRetries(),
     ...(server.listening
       ? { port: server.address().port, host: server.address().address }
       : {}),
@@ -1139,13 +1158,14 @@ export function createGateway({
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
           const value = store.updateSettings(body);
+          admission.reconfigure();
           // Accepted work keeps its settings snapshot; saving never aborts it.
           if (active) settingsInvalidationPending = true;
           else {
             provider.sessions?.clear();
           }
           auditEvent("settings.updated");
-          return json(res, { ...value, port: effectiveSettings().port });
+          return json(res, { ...effectiveSettings(), ...value, port: effectiveSettings().port });
         }
         if (p === "/admin/api/diagnostics" && req.method === "GET") {
           const o = overview();

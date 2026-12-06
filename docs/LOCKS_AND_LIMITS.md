@@ -42,8 +42,8 @@
 | 項目 | 預設值 / 範圍 | 超限回應 / 行為 |
 |---|---|---|
 | 全局生成並行 (`maxConcurrent`) | 預設 `8`；設定可調範圍 `1–64` | `429 GATEWAY_BUSY`（或於啟用 `GATEWAY_QUEUE_WAIT_MS` 時進入有界排隊） |
-| 可選入場排隊 (`GATEWAY_QUEUE_WAIT_MS` / `GATEWAY_QUEUE_MAX_PENDING`) | 預設 `0`（關閉）；啟用範圍 `100–90,000 ms`、最多 `1–32` 筆（預設 `16`），另設固定排隊原始 body `16 MiB` 上限與 `active + queued <= 96` socket 預留 | 統一協調全局與每帳戶上限，按模型可派發性喚醒避免跨模型隊首阻塞；客戶端斷線立即撤票；隊滿／逾時回 `429 GATEWAY_BUSY`，關機回 `503 SERVER_SHUTDOWN` |
-| 可選降級 429 單號短退避 (`GATEWAY_DOWNGRADE_BACKOFF_RETRIES`) | 預設 `0`（關閉）；可設 `1–2`，固定帶 ±15% jitter 時間表 `[4,000, 9,000] ms` | 僅於無替代帳戶可用且遇瞬時 `429 NATIVE_QUOTA_INSUFFICIENT`（`downgradeReason=8`）且剩餘 deadline 充足時重試；`NATIVE_QUOTA_EXHAUSTED`（`2/3/6`）絕不退避重試 |
+| 可選入場排隊 (`queueWaitMs` / `queueMaxPending`，亦可以 `GATEWAY_QUEUE_WAIT_MS` / `GATEWAY_QUEUE_MAX_PENDING` 設預設值，並於管理台 Settings 即時調整) | 預設 `0`（關閉）；啟用範圍 `100–90,000 ms`、最多 `1–32` 筆（預設 `16`），另設固定排隊原始 body `16 MiB` 上限與 `active + queued <= 96` socket 預留 | 統一協調全局與每帳戶上限，按模型可派發性喚醒避免跨模型隊首阻塞；客戶端斷線立即撤票；隊滿／逾時或即時停用排隊回 `429 GATEWAY_BUSY`，關機回 `503 SERVER_SHUTDOWN` |
+| 可選降級 429 單號短退避 (`downgradeBackoffRetries`，亦可以 `GATEWAY_DOWNGRADE_BACKOFF_RETRIES` 設預設值，並於管理台 Settings 即時調整) | 預設 `0`（關閉）；可設 `1–2`，固定帶 ±15% jitter 時間表 `[4,000, 9,000] ms` | 僅於無替代帳戶可用且遇瞬時 `429 NATIVE_QUOTA_INSUFFICIENT`（`downgradeReason=8`）且剩餘 deadline 充足時重試；`NATIVE_QUOTA_EXHAUSTED`（`2/3/6`）絕不退避重試 |
 | 每帳戶生成並行 | 固定 `2` | 路由改選其他合資格帳戶，或單帳戶測試回 `409 ACCOUNT_BUSY` |
 | Session 路由表容量 (`maxSessions`) | 預設 `256`；範圍 `1–4096`（閒置項目按 LRU 淘汰） | 全部活躍無法淘汰時回 `503 SESSION_CAPACITY` |
 | Session 路由偏好 TTL (`sessionTtlMs`) | 預設 `3,600,000 ms`（1 小時）；範圍 `1,000–86,400,000 ms` | 閒置到期後自動清除路由偏好 |
