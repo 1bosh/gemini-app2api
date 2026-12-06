@@ -2,6 +2,20 @@
 
 Release notes for Gemini App2API.
 
+## 1.12.0 — 2026-12-06
+
+### Direct Admin Account Reconnect Flow, Native Wire/Prompt Hot-Path Allocation Optimization, Shared Extension Package Builder, and Reference Model Mapping Docs (#17) (`pi-gemini-app@0.1.18`, `openclaw-gemini-app@0.1.14`, `opencode-gemini-app@0.1.10`, `mcp-gemini-app@0.1.9`, `gemini-app-cli@0.1.3`)
+- **Direct Admin Account Reconnect Flow & State/Label Preservation** (`src/admin-v2/app.js`, `src/admin-v2/styles.css`, `src/gateway/accounts.mjs`, `src/gateway/app.mjs`, `test/admin-v2-static.test.mjs`, `test/browser/admin.spec.mjs`, `test/gateway-identity.test.mjs`):
+  - Added a direct **Sign in again** CTA on account cards (styled as an amber alert strip matching the terms-acceptance strip) and inside the account drawer so expired or revoked accounts can be re-authenticated in place.
+  - Bound reconnect OAuth callbacks directly to the target `accountId`, preserving account labels, routing state, and enabled flags while fixing focus recovery when returning to the drawer.
+- **Native Wire & Prompt Hot-Path Allocation Reduction** (`src/gateway/native-transport.mjs`, `native-wire/consumer-tool-codec.mjs`, `src/tool-protocol.mjs`, `src/openai-contract.mjs`, `src/gateway/app.mjs`, `test/gateway-transport.test.mjs`, `test/openai-contract.test.mjs`):
+  - Cut per-turn native HTTP/2 wire build allocations and peak memory via single-pass flat 3-frame `buildTurnWire()`, static `FRAME3_WIRE`, pre-alloc `PROMPT_MAX_BYTES` checking, early `wire = null` buffer release after `request.end()` (freeing 8–16 MiB request buffers during generation), and an amortized `O(1)` GC-safe FIFO frame queue cursor.
+  - Replaced multi-MB UTF-8 decode round-trips in `native-wire/consumer-tool-codec.mjs` with zero-allocation `isWellFormed()` + leading-BOM validation, reused compiled `serializedTools` via `getCompiledSerializedTools()`, and added `includePrompts: false` to `normalizeResponsesRequest()` so the gateway skips discarded second image/prompt joins.
+- **Shared Extension Package Builder & OAuth Expiry Deduplication** (`scripts/lib/package-builder.mjs`, `scripts/build-{pi,openclaw,opencode,mcp,cli}-package.mjs`, `scripts/release-files.mjs`, `extensions/{pi,openclaw,opencode,mcp}/auth.js`, `test/pi-package-build.test.mjs`):
+  - Deduplicated all 5 standalone extension package builders onto `scripts/lib/package-builder.mjs` with dual resolved/canonical containment checks (`..cache`-safe `isSameOrDescendant`) and `fs.realpathSync` baselines for `HOME`/`TMPDIR`, and shared `computeExpiresAtMs()` across `extensions/{pi,openclaw,opencode,mcp}/auth.js`.
+- **Reference Model Mapping & Downstream Catalog Boundary Docs (#17)** (`docs/API_SUPPORT.md`, `README.md`, `README.zh.md`, `README.zh-CN.md`):
+  - Documented canonical short model IDs alongside reference model mapping notes and the boundary between gateway canonical IDs and downstream client model catalogs.
+
 ## 1.11.0 — 2026-12-02
 
 ### Clean Opt-In Native YouTube Video Analysis (`native_youtube` + `DeleteConversation` Cleanup), `gemini-hydrogen` Native Search (Fixes #14), Extension Precondition Diagnostics (Fixes #15), and Chat `tool_calls[].extra_content` Replay Compatibility (Fixes #16) (`pi-gemini-app@0.1.17`, `openclaw-gemini-app@0.1.13`, `opencode-gemini-app@0.1.9`, `mcp-gemini-app@0.1.8`, `gemini-app-cli@0.1.2`)
