@@ -154,9 +154,6 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
     },
   };
 }
-const CHURN_MISS_THRESHOLD = 2;
-const CHURN_SUPPRESS_TTL_MS = 10 * 60 * 1000;
-const MAX_CHURN_ENTRIES = 256;
 
 function validHandle(convId, contBytes) {
   return (
@@ -185,7 +182,6 @@ export class ContinuationCache {
   #byKey = new Map();
   #byConvId = new Map();
   #ownerCounts = new Map();
-  #churn = new Map();
   #epoch = 0;
   #ownerEpochs = new Map();
   #accountEpochs = new Map();
@@ -243,10 +239,6 @@ export class ContinuationCache {
       .digest("hex");
   }
 
-  #churnKey(owner, partition) {
-    return `${owner}\0${partition ?? ""}`;
-  }
-
   #isExpired(entry, now = this.now()) {
     return (
       now - entry.lastUsedAt > this.idleTtlMs ||
@@ -272,12 +264,6 @@ export class ContinuationCache {
     for (const entry of [...this.#byKey.values()]) {
       if (!entry.leased && this.#isExpired(entry, now)) {
         this.#deleteEntry(entry, true);
-      }
-    }
-    if (this.#churn.size > 0) {
-      for (const [k, rec] of this.#churn) {
-        const deadline = rec.suppressedUntil ?? (rec.updatedAt + CHURN_SUPPRESS_TTL_MS);
-        if (now >= deadline) this.#churn.delete(k);
       }
     }
   }
@@ -342,7 +328,6 @@ export class ContinuationCache {
     const generation = entry.generation;
     const leaseGuard = this.captureGuard(owner, entry.accountId);
     this.#hits++;
-    this.#churn.delete(this.#churnKey(owner, partition));
 
     let finished = false;
     return {
@@ -410,53 +395,6 @@ export class ContinuationCache {
         }
       },
     };
-  }
-
-  /**
-   * Record a multi-turn miss (`lastAssistantIdx >= 0`) to detect clients with
-   * mutating system prompts / timestamps and pause useless seeding for a fixed
-   * cooldown window (not extended by misses during cooldown so stable prompts recover).
-   */
-  recordMultiTurnMiss(owner, partition) {
-    if (!owner) return;
-    const key = this.#churnKey(owner, partition);
-    const now = this.now();
-    const prev = this.#churn.get(key);
-    if (prev?.suppressedUntil !== undefined && prev.suppressedUntil !== null) {
-      if (now < prev.suppressedUntil) return;
-      // Cooldown expired -> allow fresh probe seed cycle.
-      this.#churn.delete(key);
-      return;
-    }
-    const misses = prev && now - prev.updatedAt <= CHURN_SUPPRESS_TTL_MS ? prev.misses + 1 : 1;
-    const suppressedUntil = misses >= CHURN_MISS_THRESHOLD ? now + CHURN_SUPPRESS_TTL_MS : null;
-    this.#churn.delete(key);
-    this.#churn.set(key, { misses, updatedAt: now, suppressedUntil });
-    while (this.#churn.size > MAX_CHURN_ENTRIES) {
-      const oldest = this.#churn.keys().next().value;
-      if (oldest === undefined) break;
-      this.#churn.delete(oldest);
-    }
-  }
-
-  shouldSuppressSeed(owner, partition) {
-    if (!owner) return false;
-    const key = this.#churnKey(owner, partition);
-    const rec = this.#churn.get(key);
-    if (!rec) return false;
-    const now = this.now();
-    if (rec.suppressedUntil !== null && rec.suppressedUntil !== undefined) {
-      if (now >= rec.suppressedUntil) {
-        this.#churn.delete(key);
-        return false;
-      }
-      return true;
-    }
-    if (now - rec.updatedAt > CHURN_SUPPRESS_TTL_MS) {
-      this.#churn.delete(key);
-      return false;
-    }
-    return false;
   }
 
   commitSeed({ owner, partition, accountId, nextPrefixHash, contBytes, convId, enabledEpoch = null, guard = null }) {
@@ -545,9 +483,6 @@ export class ContinuationCache {
         removed++;
       }
     }
-    for (const key of [...this.#churn.keys()]) {
-      if (key.startsWith(`${owner}\0`)) this.#churn.delete(key);
-    }
     return removed;
   }
 
@@ -557,7 +492,6 @@ export class ContinuationCache {
     this.#byKey.clear();
     this.#byConvId.clear();
     this.#ownerCounts.clear();
-    this.#churn.clear();
   }
 
   snapshot({ enabled = false } = {}) {

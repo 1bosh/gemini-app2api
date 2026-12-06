@@ -657,7 +657,6 @@ export function createGateway({
         ? (preContinuationPlan ?? buildContinuationPlan(canonical))
         : null;
       let prefixCacheHeader = null;
-      let suppressSeed = false;
       let winningUsedDelta = false;
       let winningSavedWireBytes = 0;
       let winningSeedGuard = null;
@@ -676,16 +675,9 @@ export function createGateway({
             prefixHash: continuationPlan.prefixHash,
             availableAccountIds,
           });
-          if (lease) {
-            prefixCacheHeader = "hit";
-          } else {
-            prefixCacheHeader = "miss";
-            continuationCache.recordMultiTurnMiss(owner, cachePartition);
-            suppressSeed = continuationCache.shouldSuppressSeed(owner, cachePartition);
-          }
+          prefixCacheHeader = lease ? "hit" : "miss";
         } else {
-          suppressSeed = continuationCache.shouldSuppressSeed(owner, cachePartition);
-          prefixCacheHeader = suppressSeed ? "bypass" : "seed";
+          prefixCacheHeader = "seed";
         }
       }
       const turn = async (acc, context) => {
@@ -742,7 +734,6 @@ export function createGateway({
         const shouldCaptureSeed = Boolean(
           prefixCacheActive &&
           continuationPlan?.canSeed &&
-          !suppressSeed &&
           !context.recoveryCode,
         );
         try {

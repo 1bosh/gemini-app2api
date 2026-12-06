@@ -587,19 +587,6 @@ test("ContinuationCache unit: per-owner LRU bounds, 1-head-per-conversation, max
   assert.equal(cache.peekAccountId("k1", "", "p3"), "acc-1");
   assert.equal(cache.peekAccountId("k1", "", "p4"), "acc-1");
 
-  // Churn breaker triggers after 2 consecutive multi-turn misses, and recovers after fixed cooldown even if misses continue!
-  assert.equal(cache.shouldSuppressSeed("k2", "s1"), false);
-  cache.recordMultiTurnMiss("k2", "s1");
-  assert.equal(cache.shouldSuppressSeed("k2", "s1"), false);
-  cache.recordMultiTurnMiss("k2", "s1");
-  assert.equal(cache.shouldSuppressSeed("k2", "s1"), true);
-  // Misses during cooldown must NOT extend the fixed 10-minute cooldown window.
-  now += 5 * 60 * 1000;
-  cache.recordMultiTurnMiss("k2", "s1");
-  assert.equal(cache.shouldSuppressSeed("k2", "s1"), true);
-  now += 5 * 60 * 1000 + 1;
-  assert.equal(cache.shouldSuppressSeed("k2", "s1"), false);
-
   // Idle TTL expires p3/p4.
   now += 2000;
   assert.equal(cache.peekAccountId("k1", "", "p3"), null);
