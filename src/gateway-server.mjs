@@ -3,6 +3,13 @@
 import fs from "node:fs";
 import { StateStore, validateSettings, parseNativeYoutubeEnv, fault } from "./gateway/state.mjs";
 import { createGateway, parseProbeHosts } from "./gateway/app.mjs";
+import {
+  DEFAULT_QUEUE_MAX_PENDING,
+  MAX_QUEUE_PENDING_LIMIT,
+  MIN_QUEUE_WAIT_MS,
+  MAX_QUEUE_WAIT_MS,
+} from "./gateway/admission-queue.mjs";
+import { MAX_DOWNGRADE_BACKOFF_RETRIES } from "./gateway/pool.mjs";
 import { loadLocalEnvironment } from "./gateway/environment.mjs";
 import { parseRoutingAccountIds } from './gateway/routing-policy.mjs';
 
@@ -98,6 +105,25 @@ try {
   if (emptyFailover !== undefined && !["0", "1"].includes(emptyFailover)) throw fault("INVALID_EMPTY_RESPONSE_FAILOVER");
   const automaticRecovery = process.env.GATEWAY_AUTOMATIC_RECOVERY;
   if (automaticRecovery !== undefined && !['0', '1'].includes(automaticRecovery)) throw fault('INVALID_AUTOMATIC_RECOVERY');
+  const parseStrictIntEnv = (raw, fallback, code) => {
+    if (raw === undefined || raw === "") return fallback;
+    if (!/^\d+$/.test(raw)) throw fault(code);
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n)) throw fault(code);
+    return n;
+  };
+  const queueWaitMs = parseStrictIntEnv(process.env.GATEWAY_QUEUE_WAIT_MS, 0, "INVALID_QUEUE_WAIT_MS");
+  if (queueWaitMs !== 0 && (queueWaitMs < MIN_QUEUE_WAIT_MS || queueWaitMs > MAX_QUEUE_WAIT_MS)) {
+    throw fault("INVALID_QUEUE_WAIT_MS");
+  }
+  const queueMaxPending = parseStrictIntEnv(process.env.GATEWAY_QUEUE_MAX_PENDING, DEFAULT_QUEUE_MAX_PENDING, "INVALID_QUEUE_MAX_PENDING");
+  if (queueMaxPending < 1 || queueMaxPending > MAX_QUEUE_PENDING_LIMIT) {
+    throw fault("INVALID_QUEUE_MAX_PENDING");
+  }
+  const downgradeBackoffRetries = parseStrictIntEnv(process.env.GATEWAY_DOWNGRADE_BACKOFF_RETRIES, 0, "INVALID_DOWNGRADE_BACKOFF_RETRIES");
+  if (downgradeBackoffRetries < 0 || downgradeBackoffRetries > MAX_DOWNGRADE_BACKOFF_RETRIES) {
+    throw fault("INVALID_DOWNGRADE_BACKOFF_RETRIES");
+  }
   store.ensureInitialized();
   app = createGateway({
     store,
@@ -107,6 +133,9 @@ try {
     allowQuotaFailover: quotaFailover === "1",
     allowEmptyResponseFailover: emptyFailover === "1",
     allowAutomaticRecovery: automaticRecovery === '1',
+    queueWaitMs,
+    queueMaxPending,
+    downgradeBackoffRetries,
     routingAccountIds,
     probeHosts,
     callbackPort,

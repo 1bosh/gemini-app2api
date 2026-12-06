@@ -9,7 +9,13 @@ import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { Security } from "./security.mjs";
 import { openDirectTurn } from "./native-transport.mjs";
 import { Accounts } from "./accounts.mjs";
-import { AccountPool } from "./pool.mjs";
+import { AccountPool, DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS } from "./pool.mjs";
+import {
+  AdmissionQueue,
+  DEFAULT_QUEUE_MAX_PENDING,
+  DEFAULT_MAX_QUEUED_RAW_BYTES,
+  DEFAULT_MAX_TOTAL_SOCKETS,
+} from "./admission-queue.mjs";
 import { QUOTA_DOWNGRADE_REASONS, quotaDowngradeCode, isExplicitQuotaFailure } from "./quota-failover.mjs";
 import { fault } from "./state.mjs";
 import { resolveSessionIdentity, describeRequest } from "./request-identity.mjs";
@@ -329,6 +335,13 @@ export function createGateway({
   keepaliveHeadersDelayMs = 45000,
   maxInFlightBodyBytes = null,
   deleteConversation = undefined,
+  queueWaitMs = 0,
+  queueMaxPending = DEFAULT_QUEUE_MAX_PENDING,
+  maxQueuedRawBytes = DEFAULT_MAX_QUEUED_RAW_BYTES,
+  maxTotalSockets = DEFAULT_MAX_TOTAL_SOCKETS,
+  downgradeBackoffRetries = 0,
+  downgradeBackoffScheduleMs = DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS,
+  downgradeBackoffJitter = 0.15,
 } = {}) {
   if (!store) throw new TypeError("store required");
   const normalizedProbeHosts = parseProbeHosts(probeHosts);
@@ -346,9 +359,11 @@ export function createGateway({
     origin = publicOrigin;
   const controllers = new Set(),
     inFlightTasks = new Set();
+  let admission = null;
   const auditEvent = (action, target = null) => {
     audit.unshift({ id: crypto.randomUUID(), at: Date.now(), action, target });
     audit.length = Math.min(audit.length, 200);
+    admission?.pump();
   };
   accounts ??= new Accounts(store, {
     callbackPort,
@@ -371,8 +386,30 @@ export function createGateway({
     allowQuotaFailover,
     allowEmptyResponseFailover,
     allowAutomaticRecovery,
+    downgradeBackoffRetries,
+    downgradeBackoffScheduleMs,
+    downgradeBackoffJitter,
     routingAccountIds,
     onFailover: () => auditEvent("request.failover"),
+    onCapacityChange: () => admission?.pump(),
+  });
+  admission = new AdmissionQueue({
+    queueWaitMs,
+    maxPending: queueMaxPending,
+    maxQueuedBytes: maxQueuedRawBytes,
+    maxTotalSockets,
+    getActive: () => active,
+    incActive: () => { active++; },
+    decActive: () => {
+      active--;
+      if (!active && settingsInvalidationPending) {
+        settingsInvalidationPending = false;
+        provider.sessions?.clear();
+      }
+    },
+    getMaxConcurrent: () => store.settings().maxConcurrent,
+    hasEligibleAccount: (model) => pool.hasEligibleAccount(model),
+    tryReserveAccount: (model, selectionHint) => pool.reserveSlot(model, selectionHint),
   });
   const quotaRefreshJobs = new QuotaRefreshJobs(accounts, {
     onComplete: job => auditEvent('quota.batch.' + job.status, job.id),
@@ -387,7 +424,10 @@ export function createGateway({
       : {}),
   });
   const ready = () =>
-    !closing && !!store.data.profile && pool.available().length > 0;
+    !closing &&
+    !!store.data.profile &&
+    (pool.available().length > 0 ||
+      (admission.enabled() && admission.canAcceptMore(0) && pool.hasEligibleAccount("gemini-neon")));
   const availability = () => {
     const eligible = pool.available("gemini-neon");
     const verified = eligible.filter(
@@ -418,6 +458,11 @@ export function createGateway({
       emptyResponseFailoverEnabled: pool.allowEmptyResponseFailover,
       automaticRecoveryEnabled: pool.allowAutomaticRecovery,
       requestResumption: { enabled: allowAutomaticRecovery, ...resumption.snapshot() },
+      trafficShaping: {
+        queueEnabled: admission.enabled(),
+        downgradeBackoffRetries: pool.downgradeBackoffRetries,
+        ...admission.snapshot(),
+      },
       quotaRefresh: quotaRefreshJobs.summary(),
       ready: ready(),
       availability: availability(),
@@ -425,6 +470,7 @@ export function createGateway({
         requests: totalRequests,
         errors: totalErrors,
         active,
+        queued: admission.size,
         successRate: totalRequests
           ? Math.round((100 * (totalRequests - totalErrors)) / totalRequests)
           : 100,
@@ -457,28 +503,47 @@ export function createGateway({
     req,
     res,
     body,
-    { owner, route, playground = false, mcp = false, accountTestId = null, canonical: preNormalized = null, identity: preIdentity = null } = {},
+    { owner, route, playground = false, mcp = false, accountTestId = null, canonical: preNormalized = null, identity: preIdentity = null, admissionGrant = null } = {},
   ) {
-    if (req.aborted || res.destroyed) return;
-    // A conversation can grow past the point where the upstream finishes the turn at all.
-    // Rejecting it up front turns a 70-200 s dead wait into an immediate, explicit answer.
-    // Disabled by default (0).
-    assertPromptByteLimit(body);
-    const settings = store.settings();
-    if (active >= settings.maxConcurrent) throw fault("GATEWAY_BUSY", 429);
-    const maxImages = effectiveMaxImages(settings);
-    const canonical =
-      preNormalized ??
-      (route === "responses"
-        ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
-        : protocol.normalizeChatRequest(body, { maxImages }));
-    if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
-      Array.isArray(message.content) && message.content.some(part =>
-        part.type === "image_url" && /^https?:/i.test(part.image_url.url))))
-      throw fault("REMOTE_IMAGES_DISABLED", 403);
-    if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true)
-      throw fault("NATIVE_YOUTUBE_DISABLED", 403);
-    const outputStreaming = !playground && body.stream === true;
+    let grant = admissionGrant;
+    const releaseGrant = () => {
+      if (!grant) return;
+      const g = grant;
+      grant = null;
+      g.release();
+    };
+    if (req.aborted || res.destroyed) {
+      releaseGrant();
+      return;
+    }
+    let settings, canonical, outputStreaming;
+    try {
+      // A conversation can grow past the point where the upstream finishes the turn at all.
+      // Rejecting it up front turns a 70-200 s dead wait into an immediate, explicit answer.
+      // Disabled by default (0).
+      assertPromptByteLimit(body);
+      settings = store.settings();
+      if (!grant && active >= settings.maxConcurrent) throw fault("GATEWAY_BUSY", 429);
+      const maxImages = effectiveMaxImages(settings);
+      canonical =
+        preNormalized ??
+        (route === "responses"
+          ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
+          : protocol.normalizeChatRequest(body, { maxImages }));
+      if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
+        Array.isArray(message.content) && message.content.some(part =>
+          part.type === "image_url" && /^https?:/i.test(part.image_url.url))))
+        throw fault("REMOTE_IMAGES_DISABLED", 403);
+      if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true)
+        throw fault("NATIVE_YOUTUBE_DISABLED", 403);
+      outputStreaming = !playground && body.stream === true;
+    } catch (preError) {
+      releaseGrant();
+      throw preError;
+    }
+    const queueWaitMsValue = grant?.queueWaitMs ?? 0;
+    const deadlineMs = settings.timeoutMs + 1000;
+    const deadlineAt = Date.now() + deadlineMs;
     let hardDestroyTimer = null;
     const controller = new AbortController(),
       timer = setTimeout(() => {
@@ -496,7 +561,7 @@ export function createGateway({
             hardDestroyTimer.unref?.();
           }
         }
-      }, settings.timeoutMs + 1000);
+      }, deadlineMs);
     timer.unref();
     controllers.add(controller);
     const requestTimings = createRequestTimings();
@@ -513,7 +578,7 @@ export function createGateway({
     let resolveInFlight;
     const inFlightPromise = new Promise((r) => { resolveInFlight = r; });
     inFlightTasks.add(inFlightPromise);
-    active++;
+    if (!grant) active++;
     totalRequests++;
     const id = "req_" + crypto.randomUUID(),
       at = Date.now();
@@ -534,6 +599,7 @@ export function createGateway({
     res.setHeader("X-Request-ID", id);
     res.setHeader("X-Gemini-Provider-Attempts", "0");
     res.setHeader("X-Gemini-Failover-Count", "0");
+    if (queueWaitMsValue > 0) res.setHeader("X-Gemini-Queue-Wait-Ms", String(queueWaitMsValue));
     const disconnect = () => {
       if (!res.writableEnded) controller.abort(fault('CLIENT_DISCONNECTED', 499));
     };
@@ -592,7 +658,7 @@ export function createGateway({
       };
       const output = accountTestId
         ? await pool.runTest(accountTestId, { model: canonical.model, signal: controller.signal }, turn)
-        : await pool.run({ owner, sessionId: sid, signal: controller.signal, model: canonical.model }, turn);
+        : await pool.run({ owner, sessionId: sid, signal: controller.signal, model: canonical.model, reservation: grant?.reservation ?? null, deadlineAt }, turn);
       if (controller.signal.aborted) throw fault("REQUEST_CANCELLED", 499);
       const result = output.result;
       nativeEvidence = safeNativeEvidence(result.nativeEvidence);
@@ -669,11 +735,16 @@ export function createGateway({
       throw error;
     } finally {
       observeNative(diagnostic, 'finish', { status, errorCode, providerAttempts });
-      active--;
-      // Defer session-cache invalidation until all accepted work has finished.
-      if (!active && settingsInvalidationPending) {
-        settingsInvalidationPending = false;
-        provider.sessions?.clear();
+      if (grant) {
+        releaseGrant();
+      } else {
+        active--;
+        // Defer session-cache invalidation until all accepted work has finished.
+        if (!active && settingsInvalidationPending) {
+          settingsInvalidationPending = false;
+          provider.sessions?.clear();
+        }
+        admission.pump();
       }
       controllers.delete(controller);
       clearTimeout(timer);
@@ -693,6 +764,7 @@ export function createGateway({
         accountId,
         status,
         durationMs: timings.totalMs,
+        ...(queueWaitMsValue > 0 ? { queueWaitMs: queueWaitMsValue } : {}),
         timings,
         errorCode,
         ...(controller.signal.aborted ? { cancellationSource: controller.signal.reason?.code === 'REQUEST_DEADLINE' ? 'request_deadline'
@@ -1174,28 +1246,73 @@ export function createGateway({
             typeof body.prompt_cache_key === 'string' &&
             body.prompt_cache_key.length > 0 &&
             resumption.hasBodyCandidate({ owner, route, body, bodyScope });
-          if (active >= settings.maxConcurrent && !maybePiResumptionFollower) {
+          const rawBodyBytes = body.__promptBytes ?? 0;
+          if (
+            active >= settings.maxConcurrent &&
+            !maybePiResumptionFollower &&
+            (!admission.enabled() || !admission.canAcceptMore(rawBodyBytes))
+          ) {
             throw fault("GATEWAY_BUSY", 429);
           }
           const maxImages = effectiveMaxImages(settings);
           const canonical = route === 'responses'
             ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
             : protocol.normalizeChatRequest(body, { maxImages });
+          if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
+            Array.isArray(message.content) && message.content.some(part =>
+              part.type === "image_url" && /^https?:/i.test(part.image_url.url)))) {
+            throw fault("REMOTE_IMAGES_DISABLED", 403);
+          }
           if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true) {
             throw fault("NATIVE_YOUTUBE_DISABLED", 403);
           }
           const identity = explicitIdentity.sessionId !== undefined
             ? explicitIdentity
             : resolveSessionIdentity(req.headers, canonical);
-          if (allowAutomaticRecovery && identity.sessionId !== undefined) {
-            if (active >= settings.maxConcurrent && !resumption.has({ owner, sessionId: identity.sessionId, route, body, bodyScope })) {
-              throw fault("GATEWAY_BUSY", 429);
-            }
+          const isResumable = allowAutomaticRecovery && identity.sessionId !== undefined;
+          const canAttachFollower = isResumable
+            ? () => resumption.has({ owner, sessionId: identity.sessionId, route, body, bodyScope })
+            : null;
+          if (canAttachFollower?.()) {
             return await resumption.run({ req, res, owner, sessionId: identity.sessionId, route, body, bodyScope }, (input, output) =>
               runResumableLeader(input, output, { owner, route, canonical, identity }));
           }
-          if (active >= settings.maxConcurrent) throw fault("GATEWAY_BUSY", 429);
-          return await execute(req, res, body, { owner, route, canonical, identity });
+          let admissionGrant = null;
+          if (admission.enabled()) {
+            admissionGrant = await admission.acquire({
+              model: canonical.model,
+              selectionHint: pool.selectionHintFor(owner, identity.sessionId, canonical.model),
+              rawBytes: rawBodyBytes,
+              req,
+              res,
+              maxWaitMs: settings.timeoutMs,
+              canAttachFollower,
+            });
+            // Either woken immediately as a follower (zero slots taken) OR an identical
+            // resumable leader started while we waited -> attach cleanly without a slot.
+            if (admissionGrant.attachedFollower || canAttachFollower?.()) {
+              admissionGrant.release();
+              return await resumption.run({ req, res, owner, sessionId: identity.sessionId, route, body, bodyScope }, (input, output) =>
+                runResumableLeader(input, output, { owner, route, canonical, identity }));
+            }
+          } else if (active >= settings.maxConcurrent) {
+            throw fault("GATEWAY_BUSY", 429);
+          }
+          if (isResumable) {
+            let adoptedByLeader = false;
+            try {
+              return await resumption.run({ req, res, owner, sessionId: identity.sessionId, route, body, bodyScope }, (input, output) => {
+                adoptedByLeader = true;
+                // Now registered in `resumption`: immediately wake any identical queued
+                // waiters so they attach as followers without waiting for another slot.
+                admission.pump();
+                return runResumableLeader(input, output, { owner, route, canonical, identity, admissionGrant });
+              });
+            } finally {
+              if (!adoptedByLeader) admissionGrant?.release();
+            }
+          }
+          return await execute(req, res, body, { owner, route, canonical, identity, admissionGrant });
         }
         throw fault("UNSUPPORTED_ENDPOINT", 404);
       }
@@ -1250,14 +1367,28 @@ export function createGateway({
           signal?.addEventListener("abort", onAbort, { once: true });
           const serialized = JSON.stringify(chatPayload);
           const payloadWithBytes = { ...chatPayload, stream: false };
+          const payloadBytes = Math.max(rawMcpBytes, Buffer.byteLength(serialized, "utf8"));
           Object.defineProperty(payloadWithBytes, "__promptBytes", {
-            value: Math.max(rawMcpBytes, Buffer.byteLength(serialized, "utf8")),
+            value: payloadBytes,
             enumerable: false,
             configurable: true,
           });
+          let admissionGrant = null;
           try {
-            await execute(req, capture, payloadWithBytes, { owner, route: "chat", mcp: true });
+            if (admission.enabled()) {
+              admissionGrant = await admission.acquire({
+                model: chatPayload.model ?? "gemini-neon",
+                rawBytes: payloadBytes,
+                req,
+                res,
+                signal,
+                maxWaitMs: store.settings().timeoutMs,
+              });
+            }
+            await execute(req, capture, payloadWithBytes, { owner, route: "chat", mcp: true, admissionGrant });
+            admissionGrant = null;
           } finally {
+            admissionGrant?.release();
             signal?.removeEventListener("abort", onAbort);
           }
           const rawText = capture.bodyText();
@@ -1279,6 +1410,7 @@ export function createGateway({
             incompleteReason: parsed?.error?.code || parsed?.incomplete_details?.reason || null,
           };
         };
+        let mcpShutdownError = null;
         const gatewayMcpTools = {
           tools: buildMcpToolDefinitions({
             allowLocalImagePaths: false,
@@ -1289,7 +1421,7 @@ export function createGateway({
             try {
               if (name === "ask_gemini") {
                 assertMcpPromptLimit();
-                if (active >= store.settings().maxConcurrent) throw fault("GATEWAY_BUSY", 429);
+                if (active >= store.settings().maxConcurrent && (!admission.enabled() || !admission.canAcceptMore(rawMcpBytes))) throw fault("GATEWAY_BUSY", 429);
                 const chatPayload = normalizeAskGeminiArgs(args, {
                   allowedModels: protocol.NATIVE_MODELS,
                 });
@@ -1312,7 +1444,7 @@ export function createGateway({
               }
               if (name === "gemini_search") {
                 assertMcpPromptLimit();
-                if (active >= store.settings().maxConcurrent) throw fault("GATEWAY_BUSY", 429);
+                if (active >= store.settings().maxConcurrent && (!admission.enabled() || !admission.canAcceptMore(rawMcpBytes))) throw fault("GATEWAY_BUSY", 429);
                 const chatPayload = normalizeGeminiSearchArgs(args);
                 const result = await runGatewayChatTool(chatPayload, signal);
                 const sourcesMd = formatMcpCitationsMarkdown(result.annotations);
@@ -1338,7 +1470,7 @@ export function createGateway({
                   throw fault("NATIVE_YOUTUBE_DISABLED", 403);
                 }
                 assertMcpPromptLimit();
-                if (active >= store.settings().maxConcurrent) throw fault("GATEWAY_BUSY", 429);
+                if (active >= store.settings().maxConcurrent && (!admission.enabled() || !admission.canAcceptMore(rawMcpBytes))) throw fault("GATEWAY_BUSY", 429);
                 const chatPayload = normalizeGeminiYoutubeArgs(args);
                 const result = await runGatewayChatTool(chatPayload, signal);
                 const text = result.content || "(empty response)";
@@ -1367,6 +1499,9 @@ export function createGateway({
               }
               return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
             } catch (err) {
+              if (err?.code === "SERVER_SHUTDOWN") {
+                mcpShutdownError = err;
+              }
               const code = err?.code ? `[${err.code}] ` : "";
               return {
                 isError: true,
@@ -1388,6 +1523,7 @@ export function createGateway({
             version: PACKAGE_VERSION,
           });
           const rpcResponse = await dispatcher.handleMessage(rpcMessage, { signal: mcpAbort.signal });
+          if (mcpShutdownError) throw mcpShutdownError;
           if (req.aborted || res.destroyed || res.writableEnded) return;
           if (rpcResponse === null) {
             res.writeHead(202);
@@ -1408,7 +1544,12 @@ export function createGateway({
         error.status <= 599
           ? error.status
           : 500;
-      if (!res.headersSent) json(res, errorPayload(error), status, status === 413 ? { "X-Should-Retry": "false" } : null);
+      const extraHeaders = status === 413
+        ? { "X-Should-Retry": "false" }
+        : (Number.isInteger(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
+          ? { "Retry-After": String(error.retryAfterSeconds) }
+          : null);
+      if (!res.headersSent) json(res, errorPayload(error), status, extraHeaders);
       else res.end();
     } finally {
       bodyBudget.release();
@@ -1454,6 +1595,8 @@ export function createGateway({
     },
     async close() {
       closing = true;
+      admission.close();
+      pool.close();
       for (const c of controllers) c.abort(fault('SERVER_SHUTDOWN', 503));
       resumption.close();
       await quotaRefreshJobs.close();
