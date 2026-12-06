@@ -73,6 +73,7 @@ export const defaults = Object.freeze({
   allowRemoteImages: false,
   mcpEnabled: true,
   nativeYoutubeEnabled: false,
+  prefixCacheEnabled: false,
   queueWaitMs: 0,
   queueMaxPending: 16,
   downgradeBackoffRetries: 0,
@@ -84,6 +85,12 @@ export function parseNativeYoutubeEnv(raw) {
   if (raw === "1") return true;
   if (raw === "0") return false;
   throw fault("INVALID_NATIVE_YOUTUBE");
+}
+export function parsePrefixCacheEnv(raw) {
+  if (raw === undefined || raw === "") return undefined;
+  if (raw === "1") return true;
+  if (raw === "0") return false;
+  throw fault("INVALID_PREFIX_CACHE");
 }
 function parseStrictIntEnv(raw, code) {
   if (raw === undefined || raw === "") return undefined;
@@ -121,6 +128,7 @@ export function validateSettings(input, { partial = false } = {}) {
         "allowRemoteImages",
         "mcpEnabled",
         "nativeYoutubeEnabled",
+        "prefixCacheEnabled",
         "queueWaitMs",
         "queueMaxPending",
         "downgradeBackoffRetries",
@@ -154,7 +162,7 @@ export function validateSettings(input, { partial = false } = {}) {
     } else if (k === "continuation") {
       if (typeof v !== "boolean") throw fault("INVALID_SETTINGS");
       if (v) throw fault("UNSUPPORTED_CONTINUATION");
-    } else if (k === "allowRemoteImages" || k === "mcpEnabled" || k === "nativeYoutubeEnabled") {
+    } else if (k === "allowRemoteImages" || k === "mcpEnabled" || k === "nativeYoutubeEnabled" || k === "prefixCacheEnabled") {
       if (typeof v !== "boolean") throw fault("INVALID_SETTINGS");
     } else if (k === "queueWaitMs") {
       if (!Number.isSafeInteger(v) || (v !== 0 && (v < 100 || v > 90000)))
@@ -481,6 +489,7 @@ export class StateStore {
     adminPassword = process.env.GATEWAY_ADMIN_PASSWORD,
     defaultProfile = DEFAULT_OAUTH_PROFILE,
     nativeYoutubeDefault = undefined,
+    prefixCacheDefault = undefined,
     queueWaitMsDefault = undefined,
     queueMaxPendingDefault = undefined,
     downgradeBackoffRetriesDefault = undefined,
@@ -489,6 +498,9 @@ export class StateStore {
   } = {}) {
     if (nativeYoutubeDefault !== undefined && typeof nativeYoutubeDefault !== "boolean") {
       throw fault("INVALID_NATIVE_YOUTUBE");
+    }
+    if (prefixCacheDefault !== undefined && typeof prefixCacheDefault !== "boolean") {
+      throw fault("INVALID_PREFIX_CACHE");
     }
     if (queueWaitMsDefault !== undefined && (!Number.isSafeInteger(queueWaitMsDefault) || (queueWaitMsDefault !== 0 && (queueWaitMsDefault < 100 || queueWaitMsDefault > 90000)))) {
       throw fault("INVALID_QUEUE_WAIT_MS");
@@ -500,6 +512,7 @@ export class StateStore {
       throw fault("INVALID_DOWNGRADE_BACKOFF_RETRIES");
     }
     this.nativeYoutubeDefault = nativeYoutubeDefault;
+    this.prefixCacheDefault = prefixCacheDefault;
     this.queueWaitMsDefault = queueWaitMsDefault;
     this.queueMaxPendingDefault = queueMaxPendingDefault;
     this.downgradeBackoffRetriesDefault = downgradeBackoffRetriesDefault;
@@ -559,6 +572,7 @@ export class StateStore {
     // act as live defaults until explicitly saved via Admin UI or CLI.
     const {
       nativeYoutubeEnabled: _defaultNativeYoutube,
+      prefixCacheEnabled: _defaultPrefixCache,
       queueWaitMs: _defaultQueueWaitMs,
       queueMaxPending: _defaultQueueMaxPending,
       downgradeBackoffRetries: _defaultDowngradeBackoffRetries,
@@ -861,6 +875,7 @@ export class StateStore {
     const mergedDefaults = {
       ...defaults,
       ...(this.nativeYoutubeDefault !== undefined ? { nativeYoutubeEnabled: this.nativeYoutubeDefault } : {}),
+      ...(this.prefixCacheDefault !== undefined ? { prefixCacheEnabled: this.prefixCacheDefault } : {}),
       ...(this.queueWaitMsDefault !== undefined ? { queueWaitMs: this.queueWaitMsDefault } : {}),
       ...(this.queueMaxPendingDefault !== undefined ? { queueMaxPending: this.queueMaxPendingDefault } : {}),
       ...(this.downgradeBackoffRetriesDefault !== undefined ? { downgradeBackoffRetries: this.downgradeBackoffRetriesDefault } : {}),

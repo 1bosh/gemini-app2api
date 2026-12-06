@@ -5,6 +5,7 @@ import {
   StateStore,
   validateSettings,
   parseNativeYoutubeEnv,
+  parsePrefixCacheEnv,
   parseQueueWaitMsEnv,
   parseQueueMaxPendingEnv,
   parseDowngradeBackoffRetriesEnv,
@@ -42,11 +43,13 @@ let store, app;
 try {
   loadLocalEnvironment();
   const nativeYoutubeDefault = parseNativeYoutubeEnv(process.env.GATEWAY_NATIVE_YOUTUBE);
+  const prefixCacheDefault = parsePrefixCacheEnv(process.env.GATEWAY_PREFIX_CACHE);
   const queueWaitMsDefault = parseQueueWaitMsEnv(process.env.GATEWAY_QUEUE_WAIT_MS);
   const queueMaxPendingDefault = parseQueueMaxPendingEnv(process.env.GATEWAY_QUEUE_MAX_PENDING);
   const downgradeBackoffRetriesDefault = parseDowngradeBackoffRetriesEnv(process.env.GATEWAY_DOWNGRADE_BACKOFF_RETRIES);
   store = new StateStore({
     nativeYoutubeDefault,
+    prefixCacheDefault,
     queueWaitMsDefault,
     queueMaxPendingDefault,
     downgradeBackoffRetriesDefault,

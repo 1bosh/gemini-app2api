@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { parse } from '../native-wire/protobuf.mjs';
-import { decodeClientGenerateResponseFields } from '../native-wire/robin-current.mjs';
+import { decodeClientGenerateResponseFields, decodeContinuationResponse } from '../native-wire/robin-current.mjs';
 import { ProtocolError, protocolError, compileToolPolicy, isCompiledToolPolicy, createToolCallSplitter, validateToolCompletion } from './tool-protocol.mjs';
 import { MODEL_ALIASES, MODEL_MODES, MODEL_SPECS, NATIVE_MODELS, PROMPT_MAX_BYTES, CANONICAL_BUILT, canonicalModel, normalizeChatRequest, normalizeResponsesRequest, buildCanonicalPrompt, writeChatResponse, writeResponsesResponse } from './openai-contract.mjs';
 import { RESPONSE_TOOL_IDENTITIES } from './responses-tool-namespaces.mjs';
@@ -23,7 +23,7 @@ import { softErrorReason } from './gateway/soft-error.mjs';
 import { observeNative } from './gateway/native-diagnostic.mjs';
 export { MODEL_ALIASES, MODEL_SPECS, NATIVE_MODELS, canonicalModel, normalizeChatRequest, normalizeResponsesRequest, writeChatResponse, writeResponsesResponse };
 
-import { NATIVE_RESPONSE_LIMITS as RESPONSE_LIMITS } from './gateway/native-response-limits.mjs';
+import { NATIVE_RESPONSE_LIMITS as RESPONSE_LIMITS, MAX_CONTINUATION_BYTES, MAX_CONVERSATION_ID_LENGTH } from './gateway/native-response-limits.mjs';
 const fail = (code, status = 502) => { throw protocolError(code, status); };
 // Diagnosis only: identifies which guard produced a non-monotonic failure. Byte counts
 // and booleans travel with the error; no text and no identifiers.
@@ -100,6 +100,20 @@ function one(fields, number) {
   const found = fields.filter(field => field.number === number);
   if (found.length > 1) fail('INVALID_NATIVE_RESPONSE');
   return found[0];
+}
+function extractContinuationHandle(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length > RESPONSE_LIMITS.frameBytes) return null;
+  let outer;
+  try { outer = parse(bytes); } catch { return null; }
+  const ext = outer.find(field => field.number === 1014 && field.wire === 2);
+  if (!ext) return null;
+  let decoded;
+  try { decoded = decodeContinuationResponse(ext.payload); } catch { return null; }
+  if (!decoded || !decoded.conversationId || !Buffer.isBuffer(decoded.bytes)) return null;
+  if (decoded.conversationId.length > MAX_CONVERSATION_ID_LENGTH || decoded.bytes.length === 0 || decoded.bytes.length > MAX_CONTINUATION_BYTES) {
+    return null;
+  }
+  return { conversationId: decoded.conversationId, bytes: decoded.bytes };
 }
 function frameInfo(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length > RESPONSE_LIMITS.frameBytes) fail('INVALID_NATIVE_RESPONSE');
@@ -422,7 +436,23 @@ export class NativeDirectProvider {
     const built = body[CANONICAL_BUILT];
     const policy = isCompiledToolPolicy(built?.policy) ? built.policy : compileToolPolicy(body.tools, body.tool_choice);
     let { messages, images } = built ?? buildCanonicalPrompt(body, undefined, undefined, policy);
-    messages = appendRecovery(messages);
+    const continuationRequest = context.continuation && Buffer.isBuffer(context.continuation.bytes) && typeof context.continuation.expectedConvId === 'string' && context.continuation.expectedConvId.length > 0
+      ? context.continuation
+      : null;
+    // Never seed/capture continuation when a retry appended toolRecoveryInstruction,
+    // because the upstream prompt diverges from the client's canonical history.
+    const captureContinuation = Boolean((context.captureContinuation === true && !recoveryInstruction) || continuationRequest);
+    if (
+      continuationRequest &&
+      Array.isArray(context.wireMessages) &&
+      context.wireMessages.length === 1 &&
+      !recoveryInstruction &&
+      images.length === 0
+    ) {
+      messages = context.wireMessages;
+    } else {
+      messages = appendRecovery(messages);
+    }
     const isAutoModel = this.allowAutoModel && body.model === 'gemini-auto';
     const modeCategory = isAutoModel ? null : MODEL_MODES[body.model];
     const modeMatches = mode => isAutoModel
@@ -454,6 +484,8 @@ export class NativeDirectProvider {
     const attributionMatches = value => (!requiresHydrogen || HYDROGEN_ATTRIBUTION.test(value ?? '')) && (!requiresNeon || NEON_ATTRIBUTION.test(value ?? '')) && (!requiresCarbon || CARBON_ATTRIBUTION.test(value ?? ''));
     const attributionVerified = () => attributionMatches(observedAttribution);
     let snapshotId = null, revisionCount = 0, quotaObservation = null, quotaFrames = 0;
+    let capturedContinuation = null, observed1003ConvId = null, convIdConflict = false;
+    let continuationVerified = !continuationRequest;
     let emptyResponseReason = null, outputObserved = false, responseLimitReason = null, outputFailureReason = null;
     let firstVerifiedTextMarked = false;
     const outputShape = { nativeShareableTextBytes: 0, nativeThoughtsPresent: false, nativeThoughtBytes: 0, nativeStructuredOutputPresent: false, nativeRefusalPresent: false };
@@ -633,6 +665,7 @@ export class NativeDirectProvider {
         let markOpenHeaders = null;
         try { markOpenHeaders = context.timing?.openStart?.() ?? null; } catch {}
         turn = this.openTurn(token, { messages, images: attachments, temporaryChat: true,
+          ...(continuationRequest ? { continuation: continuationRequest.bytes } : {}),
           modeCategory: isAutoModel ? null : modeCategory,
           thinkingLevel: isAutoModel ? null : body.thinking_level,
           ...(isAutoModel ? { smartModelSelection: true } : {}),
@@ -793,7 +826,40 @@ export class NativeDirectProvider {
             fail('NATIVE_RESPONSE_LIMIT');
           }
           phase = 'decode';
+          if (captureContinuation) {
+            const ext1014 = extractContinuationHandle(event.bytes);
+            if (ext1014) {
+              if (continuationRequest) {
+                if (ext1014.conversationId !== continuationRequest.expectedConvId) {
+                  try { turn?.cancel(); } catch {}
+                  fail('CONTINUATION_STALE_HANDLE', 502);
+                }
+                continuationVerified = true;
+              }
+              if (capturedContinuation && capturedContinuation.conversationId !== ext1014.conversationId) {
+                convIdConflict = true;
+              }
+              capturedContinuation = ext1014;
+            }
+          }
           const info = frameInfo(event.bytes);
+          if (captureContinuation && info?.conversationId) {
+            if (continuationRequest) {
+              if (info.conversationId !== continuationRequest.expectedConvId) {
+                try { turn?.cancel(); } catch {}
+                fail('CONTINUATION_STALE_HANDLE', 502);
+              }
+              continuationVerified = true;
+            }
+            if (observed1003ConvId && observed1003ConvId !== info.conversationId) {
+              convIdConflict = true;
+            }
+            observed1003ConvId = info.conversationId;
+          }
+          if (continuationRequest && !continuationVerified && info && ((info.text !== null && info.text.length > 0) || info.completed === true)) {
+            try { turn?.cancel(); } catch {}
+            fail('CONTINUATION_STALE_HANDLE', 502);
+          }
           if (info?.outputShape) {
             outputObserved = true;
             outputShape.nativeShareableTextBytes = Math.max(outputShape.nativeShareableTextBytes, info.outputShape.nativeShareableTextBytes);
@@ -987,6 +1053,7 @@ export class NativeDirectProvider {
           if (event.httpStatus === 200 && grpc === 9) fail('NATIVE_PRECONDITION_REQUIRED');
           if (event.httpStatus === 503 || grpc === 14) fail('NATIVE_UPSTREAM_UNAVAILABLE', 503);
           if (event.httpStatus !== 200 || (grpc !== null && grpc !== undefined && grpc !== 0)) fail('NATIVE_TURN_FAILED');
+          if (continuationRequest && !continuationVerified) fail('CONTINUATION_STALE_HANDLE', 502);
           break;
         } else fail('INVALID_NATIVE_EVENT');
       }
@@ -1036,6 +1103,7 @@ export class NativeDirectProvider {
         fail('EMPTY_NATIVE_RESPONSE');
       }
       let items;
+      let outputSuppressed = false;
       if (incremental) {
         if (liveToolError) throw liveToolError;
         if (liveSyncedLength < rawText.length) {
@@ -1044,9 +1112,14 @@ export class NativeDirectProvider {
           await publish(liveSplitter.push(delta));
         }
         await publish(liveSplitter.flush(), { final: true });
+        outputSuppressed = Boolean(liveSplitter.suppressed);
         items = liveItems;
       }
-      else { const splitter = createToolCallSplitter({ policy }); items = [...splitter.push(rawText), ...splitter.flush()]; }
+      else {
+        const splitter = createToolCallSplitter({ policy });
+        items = [...splitter.push(rawText), ...splitter.flush()];
+        outputSuppressed = Boolean(splitter.suppressed);
+      }
       const calls = items.filter(item => item.type === 'call').map(item => item.call);
       let content = items.filter(item => item.type === 'content').map(item => item.text).join('');
       if (!outputShape.nativeStructuredOutputPresent) {
@@ -1059,7 +1132,29 @@ export class NativeDirectProvider {
       if (body.response_format && !calls.length) {
         content = validateStructuredOutputText(content, body.response_format);
       }
-      const result = { ...identity, resolvedModeCategory: observedMode, ...(observedAttribution !== null ? { attribution: observedAttribution } : {}), content, calls, frames, thinkingLevel: observedThinking, continued: false };
+      const cleanWireComplete =
+        captureContinuation &&
+        readExit === 'wire_end' &&
+        !outputSuppressed &&
+        ended === true &&
+        modelComplete === true &&
+        httpStatus === 200 &&
+        (grpc === 0 || grpc === null || grpc === undefined) &&
+        !convIdConflict &&
+        capturedContinuation !== null &&
+        (!observed1003ConvId || observed1003ConvId === capturedContinuation.conversationId) &&
+        (!continuationRequest || (continuationVerified && continuationRequest.expectedConvId === capturedContinuation.conversationId));
+      const result = {
+        ...identity,
+        resolvedModeCategory: observedMode,
+        ...(observedAttribution !== null ? { attribution: observedAttribution } : {}),
+        content,
+        calls,
+        frames,
+        thinkingLevel: observedThinking,
+        continued: Boolean(continuationRequest),
+        ...(cleanWireComplete ? { continuationHandle: { conversationId: capturedContinuation.conversationId, bytes: Buffer.from(capturedContinuation.bytes) } } : {}),
+      };
       const effort = body.reasoning_effort ?? body.reasoning?.effort;
       if (effort !== undefined) result.requestedReasoningEffort = effort;
       result.ignoredTokenParameters = ['max_tokens', 'max_completion_tokens'].filter(key => body[key] !== undefined);

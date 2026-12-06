@@ -393,7 +393,7 @@ export class AccountPool {
       throw error;
     } finally { this.#releaseAccount(accountId, stat); }
   }
-  async run({ owner, sessionId, signal, model = "gemini-neon", reservation = null, deadlineAt = null }, execute) {
+  async run({ owner, sessionId, signal, model = "gemini-neon", reservation = null, deadlineAt = null, preferredAccountId = null }, execute) {
     model = canonicalModel(model);
     if (!ACCOUNT_MODELS.includes(model)) {
       reservation?.release();
@@ -426,7 +426,7 @@ export class AccountPool {
     session.activeRequests++; session.inFlight = true;
     // Affinity is a per-request preference. Concurrent requests do not mutate
     // each other's route or require a single request to own the session.
-    const preferredId = session.accountId, previousModel = session.model, remembered = session.lastFailure;
+    const preferredId = preferredAccountId || session.accountId, previousModel = session.model, remembered = session.lastFailure;
     const tried = new Set();
     let previous = null, emptyRecoveries = 0, shortOutputRecoveries = 0, toolProtocolRecoveries = 0, sameAccountRetries = 0, downgradeBackoffRetries = 0, sameAccountRetryId = null, retryDelayMs = 0, formatRecoveryCode = null, formatRecoveryReason = null, quotaFailures = 0, outcome = null;
     let heldSlot = null;

@@ -340,6 +340,17 @@ function stripToolAnnotations(tools) {
   });
 }
 
+export function buildToolTailReminder(policy, isNativeTool) {
+  const activeToolNames = !isNativeTool && policy?.enabled
+    ? [...policy.registry.keys()].join('`, `')
+    : '';
+  return activeToolNames
+    ? '\n\n[Tool Protocol Reminder]\nUpstream native/internal function-calling channels are disabled (`INVALID_ARGUMENT: function does not exist`). Never invoke tools through native/internal tool channels; to call `' +
+      activeToolNames +
+      '`, write a literal plain-text Markdown ```tool_call fenced JSON block in your visible assistant response. Stop immediately after your tool_call block(s) and never emit [Caller tool result] yourself.'
+    : '';
+}
+
 /** Also used by the provider; computes the EXACT budgeted wire prompt. */
 export function buildCanonicalPrompt(body, resolvedImages, decodedImageCache, compiledPolicy, maxImages = MAX_IMAGES) {
   const { messages: transcript, images } = collectImageInputs(body.messages, resolvedImages, decodedImageCache, resolveMaxImages(maxImages));
@@ -364,14 +375,7 @@ export function buildCanonicalPrompt(body, resolvedImages, decodedImageCache, co
   const identities = body[RESPONSE_TOOL_IDENTITIES];
   const namespaceInstruction = identities?.size ? 'Namespace identities for internal tool names (including historical calls):\n' + JSON.stringify(Object.fromEntries(identities)) : '';
   const preamble = [systemText, instruction, structuredInstruction, namespaceInstruction].filter(Boolean).join('\n\n');
-  const activeToolNames = !isNativeTool && policy.enabled
-    ? [...policy.registry.keys()].join('`, `')
-    : '';
-  const tailReminder = activeToolNames
-    ? '\n\n[Tool Protocol Reminder]\nUpstream native/internal function-calling channels are disabled (`INVALID_ARGUMENT: function does not exist`). Never invoke tools through native/internal tool channels; to call `' +
-      activeToolNames +
-      '`, write a literal plain-text Markdown ```tool_call fenced JSON block in your visible assistant response. Stop immediately after your tool_call block(s) and never emit [Caller tool result] yourself.'
-    : '';
+  const tailReminder = buildToolTailReminder(policy, isNativeTool);
   const prompt = '[System Instructions]\n' + preamble + '\n\n' + userText + tailReminder;
   if (prompt.length > MAX_CHARS || Buffer.byteLength(prompt) > PROMPT_MAX_BYTES) fail('PROMPT_TOO_LARGE', 413);
   if (body.native_search && Buffer.byteLength(prompt) > 16 * 1024) fail('NATIVE_SEARCH_PROMPT_TOO_LARGE', 413);

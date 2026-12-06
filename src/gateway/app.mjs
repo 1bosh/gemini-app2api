@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { TextDecoder } from "node:util";
 import * as protocol from "../native-provider.mjs";
-import { CANONICAL_PROMPT_CHARS, CANONICAL_IMAGE_COUNT } from "../openai-contract.mjs";
+import { CANONICAL_BUILT, CANONICAL_PROMPT_CHARS, CANONICAL_IMAGE_COUNT } from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { Security } from "./security.mjs";
 import { openDirectTurn } from "./native-transport.mjs";
@@ -16,6 +16,7 @@ import {
   DEFAULT_MAX_QUEUED_RAW_BYTES,
   DEFAULT_MAX_TOTAL_SOCKETS,
 } from "./admission-queue.mjs";
+import { ContinuationCache, buildContinuationPlan } from "./continuation-cache.mjs";
 import { QUOTA_DOWNGRADE_REASONS, quotaDowngradeCode, isExplicitQuotaFailure } from "./quota-failover.mjs";
 import { fault } from "./state.mjs";
 import { resolveSessionIdentity, describeRequest } from "./request-identity.mjs";
@@ -373,9 +374,22 @@ export function createGateway({
   const controllers = new Set(),
     inFlightTasks = new Set();
   let admission = null;
+  const continuationCache = new ContinuationCache();
+  const PRE_OUTPUT_CONTINUATION_FALLBACK_CODES = new Set([
+    "CONTINUATION_STALE_HANDLE",
+    "NATIVE_TURN_FAILED",
+    "NATIVE_PRECONDITION_REQUIRED",
+    "NATIVE_HTTP_REJECTED",
+    "NATIVE_INVALID_STATUS",
+  ]);
   const auditEvent = (action, target = null) => {
     audit.unshift({ id: crypto.randomUUID(), at: Date.now(), action, target });
     audit.length = Math.min(audit.length, 200);
+    if (target && ["account.updated", "account.removed", "account.login"].includes(action)) {
+      continuationCache.evictByAccount(target);
+    } else if (target && action === "key.revoked") {
+      continuationCache.evictByOwner(target);
+    }
     admission?.pump();
   };
   accounts ??= new Accounts(store, {
@@ -482,6 +496,7 @@ export function createGateway({
         downgradeBackoffRetries: pool.downgradeBackoffRetries,
         ...admission.snapshot(),
       },
+      prefixCache: continuationCache.snapshot({ enabled: store.settings().prefixCacheEnabled === true }),
       quotaRefresh: quotaRefreshJobs.summary(),
       ready: ready(),
       availability: availability(),
@@ -522,7 +537,7 @@ export function createGateway({
     req,
     res,
     body,
-    { owner, route, playground = false, mcp = false, accountTestId = null, canonical: preNormalized = null, identity: preIdentity = null, admissionGrant = null } = {},
+    { owner, route, playground = false, mcp = false, accountTestId = null, canonical: preNormalized = null, identity: preIdentity = null, admissionGrant = null, continuationPlan: preContinuationPlan = null } = {},
   ) {
     let grant = admissionGrant;
     const releaseGrant = () => {
@@ -615,6 +630,9 @@ export function createGateway({
     let outputIncomplete = false;
     const providerFailures = [];
     let diagnostic = null;
+    let lease = null;
+    let leaseSettled = false;
+    let deltaAttemptedOnLease = false;
     res.setHeader("X-Request-ID", id);
     res.setHeader("X-Gemini-Provider-Attempts", "0");
     res.setHeader("X-Gemini-Failover-Count", "0");
@@ -632,6 +650,44 @@ export function createGateway({
       description = describeRequest(canonical);
       if (publicRequest && canonical.model === 'gemini-neon' && !canonical.native_search && !canonical.native_youtube)
         diagnostic = nativeDiagnostic.claim(id);
+      const prefixCacheActive = publicRequest && !mcp && settings.prefixCacheEnabled === true;
+      const requestGuard = continuationCache.captureGuard(owner, null);
+      const cachePartition = sid || "";
+      const continuationPlan = prefixCacheActive
+        ? (preContinuationPlan ?? buildContinuationPlan(canonical))
+        : null;
+      let prefixCacheHeader = null;
+      let suppressSeed = false;
+      let winningUsedDelta = false;
+      let winningSavedWireBytes = 0;
+      let winningSeedGuard = null;
+      let winningShouldSeed = false;
+      if (prefixCacheActive) {
+        if (!continuationPlan?.eligible) {
+          continuationCache.recordBypass();
+          prefixCacheHeader = "bypass";
+        } else if (continuationPlan.canHit) {
+          const availableAccountIds = grant?.reservation?.accountId
+            ? new Set([grant.reservation.accountId])
+            : new Set(pool.available(canonical.model).map((a) => a.id));
+          lease = continuationCache.acquireLease({
+            owner,
+            partition: cachePartition,
+            prefixHash: continuationPlan.prefixHash,
+            availableAccountIds,
+          });
+          if (lease) {
+            prefixCacheHeader = "hit";
+          } else {
+            prefixCacheHeader = "miss";
+            continuationCache.recordMultiTurnMiss(owner, cachePartition);
+            suppressSeed = continuationCache.shouldSuppressSeed(owner, cachePartition);
+          }
+        } else {
+          suppressSeed = continuationCache.shouldSuppressSeed(owner, cachePartition);
+          prefixCacheHeader = suppressSeed ? "bypass" : "seed";
+        }
+      }
       const turn = async (acc, context) => {
         // A fresh attempt inherits nothing from a discarded short fragment.
         if (providerAttempts > 0) delivery.discard();
@@ -639,21 +695,113 @@ export function createGateway({
         providerAttempts++;
         let attemptDiagnostic = null;
         try { attemptDiagnostic = diagnostic?.attempt(); } catch {}
+        const canUseDelta = Boolean(
+          lease &&
+          !leaseSettled &&
+          !deltaAttemptedOnLease &&
+          acc === lease.accountId &&
+          !context.recoveryCode &&
+          !context.recoveryReason,
+        );
+        if (lease && !leaseSettled && !deltaAttemptedOnLease && acc !== lease.accountId) {
+          lease.releaseWithoutCommit();
+          leaseSettled = true;
+          lease = null;
+          if (prefixCacheHeader === "hit") prefixCacheHeader = "miss";
+        }
+        // If a prior delta attempt failed via pool failover (e.g. quota/transient),
+        // this retry runs Full Replay, so clear provisional "hit" header.
+        if (!canUseDelta && prefixCacheHeader === "hit") {
+          prefixCacheHeader = "miss";
+        }
         if (!res.headersSent) {
           res.setHeader("X-Gemini-Provider-Attempts", String(providerAttempts));
           res.setHeader("X-Gemini-Failover-Count", String(providerAttempts - 1));
           if (context.responseSessionId) res.setHeader('X-Session-ID', context.responseSessionId);
           if (context.failoverReason) res.setHeader("X-Gemini-Failover-Reason", context.failoverReason);
           if (providerFailures.length) res.setHeader('X-Gemini-Recovery-Errors', [...new Set(providerFailures.map(f => f.code))].join(','));
+          if (prefixCacheHeader) res.setHeader("X-Gemini-Prefix-Cache", prefixCacheHeader);
         }
         let attemptTiming = null;
         try { attemptTiming = requestTimings.startAttempt(); } catch {}
+        const baseTurnOptions = {
+          ...context,
+          timeoutMs: settings.timeoutMs,
+          preNormalized: true,
+          incrementalOutput: true,
+          deferToolCalls: true,
+          outputMode: outputStreaming ? 'stream' : 'buffered',
+          getOutputCommitState: delivery.outputCommitState,
+          ...(attemptTiming ? { timing: attemptTiming } : {}),
+          ...(attemptDiagnostic ? { nativeDiagnostic: attemptDiagnostic } : {}),
+        };
+        const attemptSeedGuard = {
+          ...requestGuard,
+          accountEpoch: continuationCache.captureGuard(owner, acc).accountEpoch,
+        };
+        const shouldCaptureSeed = Boolean(
+          prefixCacheActive &&
+          continuationPlan?.canSeed &&
+          !suppressSeed &&
+          !context.recoveryCode,
+        );
         try {
-          const turnResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), { ...context, timeoutMs: settings.timeoutMs,
-            preNormalized: true, incrementalOutput: true, deferToolCalls: true, outputMode: outputStreaming ? 'stream' : 'buffered',
-            getOutputCommitState: delivery.outputCommitState,
-            ...(attemptTiming ? { timing: attemptTiming } : {}),
-            ...(attemptDiagnostic ? { nativeDiagnostic: attemptDiagnostic } : {}) });
+          if (canUseDelta) {
+            deltaAttemptedOnLease = true;
+            const fullWireStr = canonical[CANONICAL_BUILT]?.messages?.[0]?.content ?? "";
+            const savedChars = Math.max(0, continuationPlan.fullPromptChars - continuationPlan.deltaPromptChars);
+            const savedBytes = Math.max(0, Buffer.byteLength(fullWireStr, "utf8") - Buffer.byteLength(continuationPlan.deltaPrompt ?? "", "utf8"));
+            delivery.setCachedPromptChars(savedChars);
+            try {
+              const deltaResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
+                ...baseTurnOptions,
+                wireMessages: continuationPlan.deltaMessages,
+                continuation: { bytes: lease.contBytes, expectedConvId: lease.convId },
+                captureContinuation: true,
+              });
+              winningUsedDelta = true;
+              winningSavedWireBytes = savedBytes;
+              winningShouldSeed = false;
+              winningSeedGuard = null;
+              observeNative(attemptTiming, 'finish', true);
+              return deltaResult;
+            } catch (deltaErr) {
+              const disposition = delivery.attemptDisposition(deltaErr);
+              const canFallbackInPlace =
+                !disposition.replayBlocked &&
+                !controller.signal.aborted &&
+                PRE_OUTPUT_CONTINUATION_FALLBACK_CODES.has(deltaErr?.code);
+              lease.invalidate();
+              leaseSettled = true;
+              lease = null;
+              if (!canFallbackInPlace) throw deltaErr;
+              // Pre-output stale/rejected handle: evict without tainting account health
+              // and immediately run Full Replay on the same account slot.
+              continuationCache.recordFallback();
+              prefixCacheHeader = "fallback";
+              delivery.discard();
+              if (!res.headersSent) res.setHeader("X-Gemini-Prefix-Cache", "fallback");
+              const fallbackResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
+                ...baseTurnOptions,
+                captureContinuation: shouldCaptureSeed,
+              });
+              winningUsedDelta = false;
+              winningSavedWireBytes = 0;
+              winningShouldSeed = shouldCaptureSeed;
+              winningSeedGuard = attemptSeedGuard;
+              observeNative(attemptTiming, 'finish', true);
+              return fallbackResult;
+            }
+          }
+          winningUsedDelta = false;
+          winningSavedWireBytes = 0;
+          winningShouldSeed = shouldCaptureSeed;
+          winningSeedGuard = attemptSeedGuard;
+          delivery.setCachedPromptChars(0);
+          const turnResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
+            ...baseTurnOptions,
+            captureContinuation: shouldCaptureSeed,
+          });
           observeNative(attemptTiming, 'finish', true);
           return turnResult;
         }
@@ -677,7 +825,15 @@ export function createGateway({
       };
       const output = accountTestId
         ? await pool.runTest(accountTestId, { model: canonical.model, signal: controller.signal }, turn)
-        : await pool.run({ owner, sessionId: sid, signal: controller.signal, model: canonical.model, reservation: grant?.reservation ?? null, deadlineAt }, turn);
+        : await pool.run({
+            owner,
+            sessionId: sid,
+            signal: controller.signal,
+            model: canonical.model,
+            reservation: grant?.reservation ?? null,
+            deadlineAt,
+            preferredAccountId: lease?.accountId ?? null,
+          }, turn);
       if (controller.signal.aborted) throw fault("REQUEST_CANCELLED", 499);
       const result = output.result;
       nativeEvidence = safeNativeEvidence(result.nativeEvidence);
@@ -695,10 +851,42 @@ export function createGateway({
       if (!res.headersSent) {
         res.setHeader("X-Request-ID", id);
         res.setHeader("X-Session-ID", output.sessionId);
+        if (prefixCacheHeader) res.setHeader("X-Gemini-Prefix-Cache", prefixCacheHeader);
         if (Number.isSafeInteger(result.resolvedModeCategory)) res.setHeader("X-Native-Mode", String(result.resolvedModeCategory));
         if (result.thinkingLevel !== null && result.thinkingLevel !== undefined) res.setHeader("X-Thinking-Level", String(result.thinkingLevel));
       }
       await delivery.complete(result);
+      if (prefixCacheActive && !controller.signal.aborted && !outputIncomplete) {
+        const nextPrefixHash = continuationPlan?.computeNextPrefixHash({
+          role: "assistant",
+          content: result.content ?? "",
+          tool_calls: result.calls ?? [],
+        });
+        if (result.continuationHandle && nextPrefixHash && store.settings().prefixCacheEnabled === true) {
+          if (winningUsedDelta && lease && !leaseSettled) {
+            lease.commit({
+              nextPrefixHash,
+              nextContBytes: result.continuationHandle.bytes,
+              nextConvId: result.continuationHandle.conversationId,
+              savedWireBytes: winningSavedWireBytes,
+            });
+            leaseSettled = true;
+          } else if (winningShouldSeed && winningSeedGuard) {
+            continuationCache.commitSeed({
+              owner,
+              partition: cachePartition,
+              accountId,
+              nextPrefixHash,
+              contBytes: result.continuationHandle.bytes,
+              convId: result.continuationHandle.conversationId,
+              guard: winningSeedGuard,
+            });
+          }
+        } else if (lease && !leaseSettled) {
+          lease.invalidate();
+          leaseSettled = true;
+        }
+      }
     } catch (error) {
       if (controller.signal.reason?.code === 'REQUEST_DEADLINE') {
         error = Object.assign(fault('NATIVE_TURN_TIMEOUT', 504), { nativeEvidence: error.nativeEvidence });
@@ -753,6 +941,11 @@ export function createGateway({
       if (res.headersSent) status = res.statusCode;
       throw error;
     } finally {
+      if (lease && !leaseSettled) {
+        if (deltaAttemptedOnLease) lease.invalidate();
+        else lease.releaseWithoutCommit();
+        leaseSettled = true;
+      }
       observeNative(diagnostic, 'finish', { status, errorCode, providerAttempts });
       if (grant) {
         releaseGrant();
@@ -1159,6 +1352,7 @@ export function createGateway({
           if (req.aborted || res.destroyed) return;
           const value = store.updateSettings(body);
           admission.reconfigure();
+          if (value.prefixCacheEnabled !== true) continuationCache.clear();
           // Accepted work keeps its settings snapshot; saving never aborts it.
           if (active) settingsInvalidationPending = true;
           else {
@@ -1176,6 +1370,7 @@ export function createGateway({
             ready: o.ready,
             uptimeSeconds: o.uptimeSeconds,
             metrics: o.metrics,
+            prefixCache: o.prefixCache,
             modelTelemetry: o.modelTelemetry,
             counts: {
               accounts: o.accounts.length,
@@ -1297,11 +1492,21 @@ export function createGateway({
             return await resumption.run({ req, res, owner, sessionId: identity.sessionId, route, body, bodyScope }, (input, output) =>
               runResumableLeader(input, output, { owner, route, canonical, identity }));
           }
+          const preContinuationPlan = settings.prefixCacheEnabled === true
+            ? buildContinuationPlan(canonical)
+            : null;
           let admissionGrant = null;
           if (admission.enabled()) {
+            const baseHint = pool.selectionHintFor(owner, identity.sessionId, canonical.model);
+            const cachedAccountId = preContinuationPlan?.canHit
+              ? continuationCache.peekAccountId(owner, identity.sessionId || "", preContinuationPlan.prefixHash)
+              : null;
+            const selectionHint = cachedAccountId && !baseHint?.preferredAccountId
+              ? { ...baseHint, preferredAccountId: cachedAccountId }
+              : baseHint;
             admissionGrant = await admission.acquire({
               model: canonical.model,
-              selectionHint: pool.selectionHintFor(owner, identity.sessionId, canonical.model),
+              selectionHint,
               rawBytes: rawBodyBytes,
               req,
               res,
@@ -1313,7 +1518,7 @@ export function createGateway({
             if (admissionGrant.attachedFollower || canAttachFollower?.()) {
               admissionGrant.release();
               return await resumption.run({ req, res, owner, sessionId: identity.sessionId, route, body, bodyScope }, (input, output) =>
-                runResumableLeader(input, output, { owner, route, canonical, identity }));
+                runResumableLeader(input, output, { owner, route, canonical, identity, continuationPlan: preContinuationPlan }));
             }
           } else if (active >= settings.maxConcurrent) {
             throw fault("GATEWAY_BUSY", 429);
@@ -1326,13 +1531,13 @@ export function createGateway({
                 // Now registered in `resumption`: immediately wake any identical queued
                 // waiters so they attach as followers without waiting for another slot.
                 admission.pump();
-                return runResumableLeader(input, output, { owner, route, canonical, identity, admissionGrant });
+                return runResumableLeader(input, output, { owner, route, canonical, identity, admissionGrant, continuationPlan: preContinuationPlan });
               });
             } finally {
               if (!adoptedByLeader) admissionGrant?.release();
             }
           }
-          return await execute(req, res, body, { owner, route, canonical, identity, admissionGrant });
+          return await execute(req, res, body, { owner, route, canonical, identity, admissionGrant, continuationPlan: preContinuationPlan });
         }
         throw fault("UNSUPPORTED_ENDPOINT", 404);
       }
@@ -1615,6 +1820,7 @@ export function createGateway({
     },
     async close() {
       closing = true;
+      continuationCache.clear();
       admission.close();
       pool.close();
       for (const c of controllers) c.abort(fault('SERVER_SHUTDOWN', 503));

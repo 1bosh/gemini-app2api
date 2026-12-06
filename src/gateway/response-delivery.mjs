@@ -184,6 +184,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
       res.removeHeader?.('X-Gemini-Failover-Count');
       res.removeHeader?.('X-Gemini-Failover-Reason');
       res.removeHeader?.('X-Gemini-Recovery-Errors');
+      res.removeHeader?.('X-Gemini-Prefix-Cache');
       writeSseHeaders({ 'X-Gemini-Keepalive-Headers': '1' });
       wirePhase = 'comments_only';
       if (!res.writableNeedDrain) {
@@ -205,7 +206,11 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
   // Ordinary upstream responses carry no token accounting. Usage is therefore a
   // labelled estimate over the caller request and the delivered output, never a
   // value read from Google.
-  const estimateUsage = (outputBytes = bytes) => estimateTokenUsage({ promptChars, imageCount, outputBytes });
+  let cachedPromptChars = 0;
+  const setCachedPromptChars = (chars) => {
+    cachedPromptChars = Number.isFinite(chars) && chars > 0 ? Math.floor(chars) : 0;
+  };
+  const estimateUsage = (outputBytes = bytes) => estimateTokenUsage({ promptChars, imageCount, outputBytes, cachedPromptChars });
   const output = [];
   const sendWire = async (chunk, onWrite = null) => {
     await write(res, chunk, signal, writeTimeoutMs, onWrite);
@@ -476,6 +481,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     if (isSettled()) return;
     if (!stream || res.destroyed || res.writableEnded) stopKeepalive();
     delete meta.annotations;
+    cachedPromptChars = 0;
     content = ''; calls = []; bytes = 0; publishedLength = 0; publishedBytes = 0; message = null; output.length = 0;
   }
   function attemptDisposition(error) {
@@ -494,7 +500,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
       bytes < PREFIX_BYTES;
     return { replayBlocked, shortOutput };
   }
-  return { accept, complete, interrupt, discard, close: stopKeepalive,
+  return { accept, complete, interrupt, discard, setCachedPromptChars, close: stopKeepalive,
     outputCommitState: () => ({ publishedBytes, toolCallCount: stream ? calls.length : 0 }),
     attemptDisposition,
     get wirePhase() { return wirePhase; },
