@@ -762,3 +762,101 @@ test("review regressions: missing delta convId triggers pre-output fallback, EOF
   assert.equal(foRes.headers.get("x-gemini-prefix-cache"), "miss");
   assert.equal((await foRes.json()).usage.prompt_tokens_details, undefined);
 });
+
+test("prefix cache hits across tool-call replay when client strips underscores from call_<hex> IDs (OpenClaw strict mode)", async (t) => {
+  const f = await fixture({ accountCount: 1 });
+  t.after(f.close);
+  f.store.updateSettings({ prefixCacheEnabled: true });
+
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "read_file",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+          additionalProperties: false,
+        },
+      },
+    },
+  ];
+  let turn = 0;
+  const seenContinuations = [];
+  f.app.provider.openTurn = (_token, opts) => {
+    turn++;
+    const n = turn;
+    seenContinuations.push(Boolean(opts.continuation));
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          yield { type: "frame", bytes: contFrame("c_strict_id", `t_${n}`) };
+          if (n === 1) {
+            const callBlock = '```tool_call\n{"name":"read_file","arguments":{"path":"README.md"}}\n```';
+            yield { type: "frame", bytes: responseFrame(callBlock, { convId: "c_strict_id" }) };
+          } else if (n === 2) {
+            yield { type: "frame", bytes: responseFrame("Read README cleanly.", { convId: "c_strict_id" }) };
+          } else {
+            yield { type: "frame", bytes: responseFrame("Follow-up after strict replay.", { convId: "c_strict_id" }) };
+          }
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() {},
+    };
+  };
+
+  // Turn 1: model emits call_<24hex>
+  const r1 = await sendChat(f, {
+    model: "gemini-neon",
+    tools,
+    messages: [{ role: "user", content: "Inspect README.md" }],
+  });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get("x-gemini-prefix-cache"), "seed");
+  const j1 = await r1.json();
+  const emittedCall = j1.choices[0].message.tool_calls[0];
+  assert.match(emittedCall.id, /^call_[0-9a-f]{24}$/);
+
+  // Turn 2: client replays with OpenClaw strict mode (underscore stripped: call<24hex>) -> MUST HIT!
+  const strippedId = emittedCall.id.replace(/[^a-zA-Z0-9]/g, "");
+  assert.notEqual(strippedId, emittedCall.id);
+  const r2 = await sendChat(f, {
+    model: "gemini-neon",
+    tools,
+    messages: [
+      { role: "user", content: "Inspect README.md" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ ...emittedCall, id: strippedId }],
+      },
+      { role: "tool", tool_call_id: strippedId, content: "# README contents" },
+    ],
+  });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get("x-gemini-prefix-cache"), "hit");
+
+  // Turn 3: subsequent user turn with historical strict-stripped tool_call_id -> MUST HIT AGAIN!
+  const r3 = await sendChat(f, {
+    model: "gemini-neon",
+    tools,
+    messages: [
+      { role: "user", content: "Inspect README.md" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ ...emittedCall, id: strippedId }],
+      },
+      { role: "tool", tool_call_id: strippedId, content: "# README contents" },
+      { role: "assistant", content: "Read README cleanly." },
+      { role: "user", content: "Summarize it." },
+    ],
+  });
+  assert.equal(r3.status, 200);
+  assert.equal(r3.headers.get("x-gemini-prefix-cache"), "hit");
+  assert.deepEqual(seenContinuations, [false, true, true]);
+  assert.equal(f.app.overview().prefixCache.hits, 2);
+  assert.equal(f.app.overview().prefixCache.misses, 0);
+});

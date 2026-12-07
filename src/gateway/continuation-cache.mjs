@@ -20,15 +20,21 @@ function canonicalJsonValue(value) {
   return JSON.stringify(value);
 }
 
+function normalizeToolCallIdForPrefixKey(id) {
+  // Clients such as OpenClaw (`toolCallIdMode: "strict"`) strip non-alphanumeric
+  // separators (e.g. `call_<hex>` -> `call<hex>`) when replaying tool call IDs.
+  return typeof id === "string" ? id.replace(/[^a-zA-Z0-9]/g, "") : "";
+}
+
 function normalizeMessageForPrefixKey(message) {
   const role = message.role;
   const content = typeof message.content === "string" ? message.content : "";
   if (role === "tool") {
-    return { role, tool_call_id: message.tool_call_id, content };
+    return { role, tool_call_id: normalizeToolCallIdForPrefixKey(message.tool_call_id), content };
   }
   if (role === "assistant") {
     const calls = (message.tool_calls ?? []).map((call) => ({
-      id: call.id,
+      id: normalizeToolCallIdForPrefixKey(call.id),
       name: call.function.name,
       arguments: canonicalJsonValue(parseBoundedJson(call.function.arguments)),
     }));
