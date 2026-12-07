@@ -20,10 +20,13 @@ function canonicalJsonValue(value) {
   return JSON.stringify(value);
 }
 
+const GATEWAY_STRICT_TOOL_CALL_ID_RE = /^call([0-9a-f]{24})$/;
+
 function normalizeToolCallIdForPrefixKey(id) {
-  // Clients such as OpenClaw (`toolCallIdMode: "strict"`) strip non-alphanumeric
-  // separators (e.g. `call_<hex>` -> `call<hex>`) when replaying tool call IDs.
-  return typeof id === "string" ? id.replace(/[^a-zA-Z0-9]/g, "") : "";
+  if (typeof id !== "string") return "";
+  // Canonicalize OpenClaw `toolCallIdMode: "strict"` (`call<24hex>`) back to
+  // the gateway's exact emitted `call_<24hex>` form; keep all other caller IDs verbatim.
+  return GATEWAY_STRICT_TOOL_CALL_ID_RE.test(id) ? `call_${id.slice(4)}` : id;
 }
 
 function normalizeMessageForPrefixKey(message) {
@@ -66,9 +69,20 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   const resolvedModel = canonicalModel(body.model);
   if (resolvedModel === "gemini-auto" || !NATIVE_MODELS.includes(resolvedModel)) return ineligible;
   if (!Array.isArray(body.messages) || body.messages.length === 0) return ineligible;
+  const seenNormalizedCallIds = new Map();
   for (const msg of body.messages) {
     if (Array.isArray(msg?.content)) {
       if (msg.content.some((part) => part?.type === "image_url" || part?.type === "input_image")) return ineligible;
+    }
+    if (msg?.role === "assistant" && Array.isArray(msg.tool_calls)) {
+      for (const call of msg.tool_calls) {
+        const rawId = call?.id;
+        if (typeof rawId !== "string") continue;
+        const normId = normalizeToolCallIdForPrefixKey(rawId);
+        const prior = seenNormalizedCallIds.get(normId);
+        if (prior !== undefined && prior !== rawId) return ineligible;
+        seenNormalizedCallIds.set(normId, rawId);
+      }
     }
   }
   const built = body[CANONICAL_BUILT] ?? null;
