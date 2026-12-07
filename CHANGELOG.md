@@ -2,6 +2,19 @@
 
 Release notes for Gemini App2API.
 
+## 1.13.1 — 2026-12-07
+
+### Remote OAuth Callback Paste in Admin UI, Zero-Param Command-Line OAuth (`gemini-gateway login`), and Pi / OpenClaw Verified `empty_response` Single Retry (Fixes #19, Fixes #20) (`pi-gemini-app@0.1.20`, `openclaw-gemini-app@0.1.16`, `opencode-gemini-app@0.1.12`, `mcp-gemini-app@0.1.11`, `gemini-app-cli@0.1.5`)
+- **Remote Admin UI Manual OAuth Callback Paste (Fixes #19)** (`src/gateway/accounts.mjs`, `src/gateway/app.mjs`, `src/admin-v2/app.js`, `src/admin-v2/styles.css`, `test/gateway-identity.test.mjs`, `test/admin-v2-static.test.mjs`, `test/browser/admin.spec.mjs`):
+  - Exposed `POST /admin/api/accounts/login/:flowId/callback` behind existing Host, Origin, session, and CSRF protection (8 KiB cap, zero key/token/code echo, sanitized `account.login.callback` audit event) delegating directly to `native-wire/oauth-loopback.mjs`'s single-source-of-truth `completeCallbackUrl()` (shared PKCE `code_verifier`, `state`, and synchronous `used` mutual-exclusion guard).
+  - Normalized all callback errors (`INVALID_CALLBACK_URL`, `INVALID_LOGIN_STATE`, `LOGIN_DECLINED`, `LOGIN_ALREADY_USED`, `OAUTH_FLOW_EXPIRED`, `OAUTH_FLOW_NOT_PENDING`, `OAUTH_LOGIN_FAILED`, `OAUTH_LISTENER_UNAVAILABLE`), preserving pending flows on recoverable typos and keeping `acceptTerms` and targeted reconnect (`OAUTH_ACCOUNT_MISMATCH`) semantics identical to localhost loopback.
+  - Added a default-collapsed trilingual manual callback URL paste panel (`#oauth-manual-callback`) inside the Admin UI OAuth waiting dialog supporting full `http://localhost:...` redirect URLs or `?state=...&code=...` query strings, Enter-key submission without triggering outer dialog submit, inline retry on typos/oversized input, and automatic input clear/disable on submit, cancel, or terms phase.
+- **Zero-Param Command-Line OAuth (`gemini-gateway login` / `npm run login`) (Fixes #19)** (`src/gateway/cli-login.mjs`, `bin/gemini-gateway`, `package.json`, `scripts/offline-product-tests.mjs`, `test/gateway-cli-login.test.mjs`):
+  - Added a zero-argument `gemini-gateway login` (and `npm run login`) command that prints the Google OAuth URL and accepts pasted redirect URLs (or automatic localhost loopback completion) for headless SSH, VPS, and Docker workflows.
+  - Automatically operates in offline mode when the gateway is stopped (`createIfMissing: false` -> `store.lock()` -> `store.reload()` with zero unlocked disk writes) or live mode via the Admin API when the gateway is already running (resolving persisted `settings.host`/`port` + env overrides, verifying `ADMIN_LOGIN_REQUIRED` before sending credentials, sanitizing remote error codes with a 64 KiB response cap, filtering CSI escapes in hidden TTY password prompts, deduplicating cancellation `DELETE`, and always logging out cleanly).
+- **Pi / OpenClaw Verified `empty_response` Single Automatic Retry (Fixes #20)** (`extensions/pi/stream.js`, `test/pi-extension.test.mjs`, `test/openclaw-extension.test.mjs`):
+  - Added `'empty_response'` to `ALLOWED_RECOVERY_KINDS` in `extensions/pi/stream.js` (shared by both `pi-gemini-app` and `openclaw-gemini-app`), enabling 1 bounded automatic retry strictly when zero output has been emitted (`!started`), the request is not aborted, and `isVerifiedEmptyResponse()` confirms an upstream empty turn (`no_text`, `thoughts_only`, `whitespace_only`), matching Gateway and OpenCode behavior.
+
 ## 1.13.0 — 2026-12-07
 
 ### Opt-In Stateless Prefix-Cache Robin Continuation (`prefixCacheEnabled`) & Opt-In Burst Admission Queue + Reason-8 Downgrade Backoff (Fixes #18) (`pi-gemini-app@0.1.19`, `openclaw-gemini-app@0.1.15`, `opencode-gemini-app@0.1.11`, `mcp-gemini-app@0.1.10`, `gemini-app-cli@0.1.4`)
