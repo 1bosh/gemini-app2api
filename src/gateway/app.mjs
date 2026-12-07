@@ -1214,6 +1214,25 @@ export function createGateway({
           auditEvent("account.login.cancelled");
           return json(res, { ok: true });
         }
+        const flowCallback = p.match(
+          /^\/admin\/api\/accounts\/login\/([a-zA-Z0-9-]+)\/callback$/,
+        );
+        if (flowCallback && req.method === "POST") {
+          const b = await readJson(req, 8192);
+          if (req.aborted || res.destroyed) return;
+          if (
+            !b ||
+            typeof b !== "object" ||
+            Array.isArray(b) ||
+            Object.keys(b).some((k) => k !== "callbackUrl")
+          ) {
+            throw fault("INVALID_CALLBACK_URL", 400);
+          }
+          const result = await accounts.completeLogin(flowCallback[1], b.callbackUrl);
+          if (req.aborted || res.destroyed) return;
+          auditEvent("account.login.callback");
+          return json(res, result);
+        }
         const acceptTerms = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/terms\/accept$/);
         if (acceptTerms && req.method === 'POST') {
           const input = await readJson(req, 4096);

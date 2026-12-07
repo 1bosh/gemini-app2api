@@ -266,6 +266,12 @@ function safeError(error) {
     MCP_DISABLED: L('The MCP endpoint (POST /mcp) is disabled in Settings.', 'MCP 端點（POST /mcp）已在設定中停用。'),
     NATIVE_YOUTUBE_DISABLED: L('Native YouTube analysis (native_youtube) is disabled in Settings.', '原生 YouTube 影片分析（native_youtube）已在設定中停用。'),
     OAUTH_ACCOUNT_MISMATCH: L('Signed into a different Google account than the one selected. No account was modified; try again with the matching Google account.', '登入咗同所選目標唔同嘅 Google 帳戶，系統未作任何改動；請用對應嘅 Google 帳戶再試。', '登录了与所选目标不同的 Google 账号，系统未作任何改动；请使用对应的 Google 账号重试。'),
+    INVALID_CALLBACK_URL: L('Paste the full http://localhost/... redirect URL (or query string) from the browser address bar after Google sign-in.', '請貼上 Google 登入後瀏覽器網址列的完整 http://localhost/... 重新導向網址（或查詢參數）。', '请粘贴 Google 登录后浏览器地址栏的完整 http://localhost/... 重定向网址（或查询参数）。'),
+    INVALID_LOGIN_STATE: L('This callback URL does not match the current sign-in flow. Copy the redirect URL from the latest Google sign-in tab and try again.', '此回呼網址與目前的登入流程不符，請複製最新 Google 登入分頁的重新導向網址再試。', '此回调网址与当前的登录流程不符，请复制最新 Google 登录标签页的重定向网址再试。'),
+    LOGIN_ALREADY_USED: L('This sign-in flow has already received a callback. Checking completion status now.', '此登入流程已收到回呼，正在確認完成狀態。', '此登录流程已收到回调，正在确认完成状态。'),
+    LOGIN_DECLINED: L('Google sign-in was declined or cancelled in the authorization tab.', 'Google 登入已在授權分頁中被拒絕或取消。', 'Google 登录已在授权标签页中被拒绝或取消。'),
+    OAUTH_FLOW_EXPIRED: L('This sign-in flow has expired. Start Google sign-in again.', '此登入流程已到期，請重新開始 Google 登入。', '此登录流程已过期，请重新开始 Google 登录。'),
+    OAUTH_FLOW_NOT_PENDING: L('This sign-in flow is no longer waiting for a callback. Checking latest status.', '此登入流程已不再等候回呼，正在確認最新狀態。', '此登录流程已不再等待回调，正在确认最新状态。'),
     ACCOUNT_LIMIT: L('Maximum of 64 accounts reached. Remove an unused account before adding a new one.', '已達 64 個帳戶上限，請先移除未使用的帳戶再新增。', '已达 64 个账号上限，请先移除未使用的账号再添加。'),
     SUBSCRIPTION_REFRESH_THROTTLED: L('Checked within the last 30s — please wait briefly before checking again.', '剛於 30 秒內查詢過，請稍候再試。', '刚于 30 秒内查询过，请稍后再试。'),
     QUOTA_REFRESH_THROTTLED: L('Refreshed within the last 30s — please wait briefly before refreshing again.', '剛於 30 秒內更新過，請稍候再試。', '刚于 30 秒内更新过，请稍后再试。'),
@@ -1933,6 +1939,7 @@ function stopOAuth(attempt, cancelRemote = true, closeTab = true) {
   if (!attempt.stopped) {
     attempt.stopped = true; clearTimeout(attempt.pollTimer); clearTimeout(attempt.deadlineTimer);
     attempt.pollController?.abort(); if (closeTab) closeOAuthPopup(attempt); attempt.fallback?.removeAttribute('href');
+    attempt.callbackController?.abort(); disableOAuthCallbackControls(attempt, true);
     if (OAuth.attempt === attempt) OAuth.attempt = null;
     S.loginAcceptTerms = false; const consent = $('login-accept-terms'); if (consent) consent.checked = false;
     setOAuthControlsDisabled(false);
@@ -1951,9 +1958,100 @@ function oauthFailure(attempt, code, detail = '', evidence = null) {
   const description = typeof code === 'string' && code.startsWith('TOS_') ? L('Google sign-in succeeded, but Gemini terms did not complete. The signed-in account is retained; the error below is not treated as acceptance.', 'Google 已登入，但 Gemini 條款處理未完成。已保留登入帳戶；以下錯誤不會當作已接受條款。') : code === 'OAUTH_ACCOUNT_MISMATCH' ? L('The Google account you signed into did not match the selected account. No changes were saved.', '你登入嘅 Google 帳戶同所選目標唔相符，沒有儲存任何變更。', '你登录的 Google 账号与所选目标不符，未保存任何更改。') : code === 'OAUTH_EXPIRED' ? L('Google sign-in expired before completion. Start again when you are ready.', 'Google 登入尚未完成便已到期。準備好後請重新開始。') : code === 'OAUTH_CANCELLED' ? L('Google sign-in was cancelled.', 'Google 登入已取消。') : L('Google sign-in did not complete.', 'Google 登入未完成。');
   openDialog(isTerms ? L('Google signed in · Gemini terms incomplete', 'Google 已登入 · Gemini 條款未完成') : L('Google sign-in unsuccessful', 'Google 登入未成功'), description, el('div', { class: 'form-stack' }, notice(isTerms ? L('Gemini terms step failed; Google sign-in is retained. ', 'Gemini 條款步驟失敗，已保留 Google 登入。 ') + `(${code})` : detail || safeError({ code }), 'rose', { id: 'oauth-error', role: 'alert' }), termsEvidenceView(evidence), isTerms ? btn(L('Return to accounts to accept terms or use the official App', '返回帳戶接受條款，或使用官方 App'), () => { closeDialog(); goto('accounts'); }, { id: 'oauth-terms-accounts' }) : btn(L('Try Google sign-in again', '重新嘗試 Google 登入'), addAccount, { id: 'oauth-retry', class: 'primary', ...(attempt.targetAccountId ? { 'data-target-account-id': attempt.targetAccountId } : {}) })), null);
 }
+function setOAuthCallbackFeedback(attempt, message = '', tone = 'rose') {
+  if (!attempt.callbackFeedback) return;
+  attempt.callbackFeedback.replaceChildren();
+  if (!message) { attempt.callbackFeedback.hidden = true; return; }
+  attempt.callbackFeedback.hidden = false;
+  attempt.callbackFeedback.append(notice(message, tone, { role: tone === 'rose' ? 'alert' : 'status' }));
+}
+function disableOAuthCallbackControls(attempt, clearInput = false) {
+  if (attempt.callbackInput) {
+    if (clearInput) attempt.callbackInput.value = '';
+    attempt.callbackInput.disabled = true;
+  }
+  if (attempt.callbackSubmit) attempt.callbackSubmit.disabled = true;
+}
+async function submitOAuthCallback(attempt) {
+  if (attempt.stopped || attempt.epoch !== S.epoch || !S.authenticated || !attempt.flowId || attempt.callbackBusy) return;
+  const raw = attempt.callbackInput?.value?.trim() || '';
+  if (!raw || raw.length > 4096) {
+    setOAuthCallbackFeedback(attempt, safeError({ code: 'INVALID_CALLBACK_URL' }), 'rose');
+    attempt.callbackInput?.focus();
+    return;
+  }
+  attempt.callbackBusy = true;
+  disableOAuthCallbackControls(attempt, false);
+  setOAuthCallbackFeedback(attempt, L('Submitting callback URL…', '正在提交回呼網址…', '正在提交回调网址…'), 'violet');
+  const controller = new AbortController();
+  attempt.callbackController = controller;
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    await api(`/accounts/login/${encodeURIComponent(attempt.flowId)}/callback`, { method: 'POST', data: { callbackUrl: raw }, signal: controller.signal });
+    if (attempt.stopped || attempt.epoch !== S.epoch) return;
+    disableOAuthCallbackControls(attempt, true);
+    setOAuthCallbackFeedback(attempt, L('Callback submitted. Verifying Google account…', '已提交回呼網址，正在驗證 Google 帳戶…', '已提交回调网址，正在验证 Google 账号…'), 'teal');
+    clearTimeout(attempt.pollTimer);
+    if (!attempt.pollController) void pollOAuth(attempt);
+  } catch (error) {
+    if (attempt.stopped || attempt.epoch !== S.epoch) return;
+    const code = error?.name === 'AbortError' ? 'OAUTH_CALLBACK_TIMEOUT' : (error?.code || 'REQUEST_FAILED');
+    if (code === 'INVALID_CALLBACK_URL' || code === 'INVALID_LOGIN_STATE' || code === 'REQUEST_TOO_LARGE') {
+      if (attempt.callbackInput) attempt.callbackInput.disabled = false;
+      if (attempt.callbackSubmit) attempt.callbackSubmit.disabled = false;
+      setOAuthCallbackFeedback(attempt, safeError(error), 'rose');
+      attempt.callbackInput?.focus();
+      return;
+    }
+    if (code === 'LOGIN_ALREADY_USED' || code === 'OAUTH_FLOW_NOT_PENDING' || code === 'OAUTH_CALLBACK_TIMEOUT' || code === 'NETWORK_ERROR') {
+      const keepEditable = code === 'OAUTH_CALLBACK_TIMEOUT' || code === 'NETWORK_ERROR';
+      if (keepEditable) {
+        if (attempt.callbackInput) attempt.callbackInput.disabled = false;
+        if (attempt.callbackSubmit) attempt.callbackSubmit.disabled = false;
+      } else {
+        disableOAuthCallbackControls(attempt, true);
+      }
+      const message = code === 'OAUTH_CALLBACK_TIMEOUT'
+        ? L('Callback submission timed out. Waiting for status check; you may retry if sign-in is still pending.', '回呼提交逾時，正在等候狀態檢查；如登入仍在進行可再重試。', '回调提交超时，正在等待状态检查；如登录仍在进行可再重试。')
+        : safeError({ code, status: error?.status });
+      setOAuthCallbackFeedback(attempt, message, 'amber');
+      if (!keepEditable) {
+        clearTimeout(attempt.pollTimer);
+        if (!attempt.pollController) void pollOAuth(attempt);
+      }
+      return;
+    }
+    disableOAuthCallbackControls(attempt, true);
+    setOAuthCallbackFeedback(attempt, safeError({ code, status: error?.status }), 'rose');
+    clearTimeout(attempt.pollTimer);
+    if (!attempt.pollController) void pollOAuth(attempt);
+  } finally {
+    clearTimeout(timeout);
+    if (attempt.callbackController === controller) attempt.callbackController = null;
+    attempt.callbackBusy = false;
+  }
+}
 function oauthWaiting(attempt) {
   const state = el('p', { id: 'oauth-state', role: 'status', 'aria-live': 'polite', class: 'help' }, L('Preparing Google sign-in…', '正在準備 Google 登入…'));
-  const details = el('div', { id: 'oauth-waiting', class: 'form-stack' }, state);
+  const callbackInput = el('input', {
+    id: 'oauth-callback-url',
+    type: 'text',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    disabled: true,
+    placeholder: 'http://localhost:.../oauth2callback?state=...&code=...',
+    'aria-label': L('OAuth callback URL', 'OAuth 回呼網址', 'OAuth 回调网址'),
+    onkeydown: event => { if (event.key === 'Enter') { event.preventDefault(); void submitOAuthCallback(attempt); } },
+  });
+  const callbackSubmit = btn(L('Submit callback', '提交回呼', '提交回调'), () => { void submitOAuthCallback(attempt); }, { id: 'oauth-callback-submit', type: 'button', disabled: true });
+  const callbackFeedback = el('div', { id: 'oauth-callback-feedback', hidden: true });
+  const manualCallback = el('details', { id: 'oauth-manual-callback', class: 'oauth-manual-callback' },
+    el('summary', {}, L('Remote browser? Paste callback URL manually', '遠端存取？手動貼上回呼網址', '远程访问？手动粘贴回调网址')),
+    el('div', { class: 'form-stack oauth-manual-body' },
+      el('p', { class: 'help' }, L('If you opened Admin UI from another device, finish Google sign-in until the browser cannot reach localhost, then copy the full address bar URL (or ?state=...&code=...) and paste it here.', '如從另一部裝置開啟管理介面，完成 Google 登入後瀏覽器會無法連線至 localhost；請複製網址列的完整網址（或 ?state=...&code=...）並貼上到此處。', '如从另一台设备打开管理界面，完成 Google 登录后浏览器会无法连接到 localhost；请复制地址栏的完整网址（或 ?state=...&code=...）并粘贴到此处。')),
+      el('div', { class: 'oauth-callback-row' }, callbackInput, callbackSubmit),
+      callbackFeedback));
+  const details = el('div', { id: 'oauth-waiting', class: 'form-stack' }, state, manualCallback);
   const targetLabel = attempt.targetAccountId ? accountName(attempt.targetAccountId) : '';
   const waitDesc = targetLabel
     ? L(`Complete Google sign-in with ${targetLabel} in the new tab to reconnect this account. Signing in with a different Google account will be rejected without changing any account.`, `請在新分頁使用 ${targetLabel} 完成 Google 登入以重新連接此帳戶；若登入其他 Google 帳戶會被拒絕，不會改動任何帳戶。`, `请在新标签页使用 ${targetLabel} 完成 Google 登录以重新连接此账号；若登录其他 Google 账号会被拒绝，不会改动任何账号。`)
@@ -1963,7 +2061,7 @@ function oauthWaiting(attempt) {
   openDialog(targetLabel ? L('Waiting to reconnect account', '正在等候重新登入帳戶', '正在等待重新登录账号') : L('Waiting for Google sign-in', '正在等候 Google 登入'), waitDesc, details, null);
   $('dialog-cancel').textContent = L('Cancel sign-in', '取消登入');
   D.cleanup = () => stopOAuth(attempt);
-  attempt.state = state; attempt.details = details;
+  attempt.state = state; attempt.details = details; attempt.callbackInput = callbackInput; attempt.callbackSubmit = callbackSubmit; attempt.callbackFeedback = callbackFeedback;
 }
 async function pollOAuth(attempt) {
   if (attempt.stopped || attempt.epoch !== S.epoch) return;
@@ -1989,6 +2087,7 @@ async function pollOAuth(attempt) {
       attempt.deadline = Math.min(attempt.deadline, expires);
     }
     if (Date.now() >= attempt.deadline) { oauthFailure(attempt, 'OAUTH_EXPIRED'); return; }
+    if (result.phase === 'terms') disableOAuthCallbackControls(attempt, true);
     attempt.state.textContent = result.phase === 'terms' && attempt.acceptTerms ? L('Accepting Gemini terms with your consent…', '正在按你嘅同意接受 Gemini 條款…') : L('Waiting for Google sign-in…', '正在等候 Google 登入…');
     attempt.pollTimer = setTimeout(() => pollOAuth(attempt), OAUTH_POLL_MS);
   } catch (error) { if (!attempt.stopped && attempt.epoch === S.epoch) oauthFailure(attempt, error.name === 'AbortError' ? 'OAUTH_STATUS_TIMEOUT' : error.code, safeError(error)); }
@@ -2018,6 +2117,8 @@ async function addAccount(event) {
     attempt.flowId = flow.flowId;
     // Cancel may have happened while POST was in flight: retire the eventual flow without opening Google.
     if (attempt.stopped || attempt.epoch !== S.epoch) { void deleteOAuthFlow(attempt); return; }
+    if (attempt.callbackInput) attempt.callbackInput.disabled = false;
+    if (attempt.callbackSubmit) attempt.callbackSubmit.disabled = false;
     let url; try { url = new URL(flow.authorizationUrl); } catch { throw { code: 'INVALID_RESPONSE' }; }
     const expires = new Date(flow.expiresAt).getTime();
     if (url.origin !== 'https://accounts.google.com' || url.username || url.password || !Number.isFinite(expires)) throw { code: 'INVALID_RESPONSE' };

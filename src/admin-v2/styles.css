@@ -2463,6 +2463,15 @@ dialog .dialog-context {
   margin-bottom: 14px;
 }
 dialog details > summary { cursor: pointer; min-height: 36px; display: list-item; font-size: 13px; padding: 6px 0; }
+.oauth-manual-callback {
+  padding: 6px 12px 10px;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.oauth-manual-body { padding-top: 6px; }
+.oauth-callback-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.oauth-callback-row input { flex: 1 1 220px; }
 
 .toast {
   position: fixed;

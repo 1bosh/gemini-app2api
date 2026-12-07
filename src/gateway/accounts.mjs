@@ -262,9 +262,24 @@ export class Accounts {
     } finally {
       this.loginStarting = false;
     }
+    if (this.closed) {
+      try { login?.close?.(); } catch {}
+      throw fault("OAUTH_LISTENER_UNAVAILABLE", 503);
+    }
     const id = crypto.randomUUID(),
       expiresAt = Date.now() + 10 * 60000,
-      controller = { status: "pending", phase: "oauth", acceptTerms, targetAccountId, termsStatus: "unknown", expiresAt, close: login.close, termsController: new AbortController() };
+      controller = {
+        status: "pending",
+        phase: "oauth",
+        acceptTerms,
+        targetAccountId,
+        termsStatus: "unknown",
+        expiresAt,
+        close: login.close,
+        completeCallbackUrl: typeof login.completeCallbackUrl === "function" ? login.completeCallbackUrl : null,
+        callbackSubmitted: false,
+        termsController: new AbortController(),
+      };
     for (const [key, v] of this.flows)
       if (v.status !== "pending") this.flows.delete(key);
     this.flows.set(id, controller);
@@ -368,6 +383,7 @@ export class Accounts {
         if (controller.status !== "pending") return;
         controller.status = "failed";
         controller.errorCode = typeof error?.code === "string" && error.code.startsWith("TOS_") ? termsFailureCode(error) : [
+          "LOGIN_DECLINED",
           "REFRESH_TOKEN_REQUIRED",
           "GOOGLE_VERIFIED_EMAIL_REQUIRED",
           "GOOGLE_IDENTITY_UNAVAILABLE",
@@ -501,6 +517,47 @@ export class Accounts {
       termsStatus: f.termsStatus || 'unknown',
       termsEvidence: safeTermsEvidence(f.termsEvidence),
     };
+  }
+  async completeLogin(id, callbackUrl) {
+    if (this.closed) throw fault("OAUTH_LISTENER_UNAVAILABLE", 503);
+    const f = this.flows.get(id);
+    if (!f) throw fault("LOGIN_NOT_FOUND", 404);
+    if (f.status !== "pending" || f.phase !== "oauth") throw fault("OAUTH_FLOW_NOT_PENDING", 409);
+    if (f.expiresAt <= Date.now()) {
+      f.status = "failed";
+      f.errorCode = "OAUTH_EXPIRED";
+      f.termsController?.abort();
+      try { f.close(); } catch {}
+      throw fault("OAUTH_FLOW_EXPIRED", 409);
+    }
+    if (typeof f.completeCallbackUrl !== "function") throw fault("OAUTH_LISTENER_UNAVAILABLE", 503);
+    if (typeof callbackUrl !== "string" || !callbackUrl.trim() || callbackUrl.length > 4096) {
+      throw fault("INVALID_CALLBACK_URL", 400);
+    }
+    if (f.callbackSubmitted) throw fault("LOGIN_ALREADY_USED", 409);
+    f.callbackSubmitted = true;
+    try {
+      await this.#raceShutdown(
+        f.completeCallbackUrl(callbackUrl),
+        () => fault(this.closed ? "OAUTH_LISTENER_UNAVAILABLE" : "OAUTH_FLOW_NOT_PENDING", this.closed ? 503 : 409),
+        f.termsController?.signal,
+      );
+      return { ok: true, status: f.status, phase: f.phase || "oauth" };
+    } catch (error) {
+      const code = error?.code;
+      if (code === "INVALID_CALLBACK_URL" || code === "INVALID_LOGIN_STATE") {
+        f.callbackSubmitted = false;
+        throw fault(code, 400);
+      }
+      if (code === "LOGIN_DECLINED") throw fault("LOGIN_DECLINED", 400);
+      if (code === "LOGIN_ALREADY_USED") throw fault("LOGIN_ALREADY_USED", 409);
+      if (code === "OAUTH_FLOW_NOT_PENDING" || code === "OAUTH_FLOW_EXPIRED") throw fault(code, 409);
+      if (code === "OAUTH_LISTENER_UNAVAILABLE") throw fault(code, 503);
+      if (this.closed) throw fault("OAUTH_LISTENER_UNAVAILABLE", 503);
+      if (f.status === "cancelled") throw fault("OAUTH_FLOW_NOT_PENDING", 409);
+      if (f.expiresAt <= Date.now()) throw fault("OAUTH_FLOW_EXPIRED", 409);
+      throw fault("OAUTH_LOGIN_FAILED", 502);
+    }
   }
   cancelFlow(id) {
     const f = this.flows.get(id);

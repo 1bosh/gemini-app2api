@@ -195,6 +195,17 @@ test('Google sign-in requests a normal new tab with one synchronous trusted-clic
   const fCopy = fixture(true);
   assert.match(fCopy.safeError({ code: 'OAUTH_ACCOUNT_MISMATCH', status: 409 }), /different Google account.*OAUTH_ACCOUNT_MISMATCH/i);
   assert.match(fCopy.safeError({ code: 'ACCOUNT_LIMIT', status: 409 }), /64 accounts.*ACCOUNT_LIMIT/i);
+  for (const code of ['INVALID_CALLBACK_URL', 'INVALID_LOGIN_STATE', 'LOGIN_ALREADY_USED', 'LOGIN_DECLINED', 'OAUTH_FLOW_EXPIRED', 'OAUTH_FLOW_NOT_PENDING']) {
+    for (const lang of ['en', 'zh-HK', 'zh-CN']) {
+      fCopy.S.lang = lang;
+      const msg = fCopy.safeError({ code, status: 400 });
+      assert.ok(msg.includes(code), `${code} in ${lang}`);
+      assert.doesNotMatch(msg, /operation failed|操作失敗|操作失败/, `dedicated copy for ${code} in ${lang}`);
+    }
+  }
+  assert.match(source, /id: 'oauth-manual-callback'/);
+  assert.match(source, /id: 'oauth-callback-url'[\s\S]*?type: 'text'/);
+  assert.match(source, /id: 'oauth-callback-submit', type: 'button'/);
 });
 
 test('OAuth completion alone closes waiting state and refreshes; polling and cancellation are bounded', () => {
