@@ -51,27 +51,18 @@ function stubLoopbackLogin(fetchImpl) {
     );
 }
 
-test("parseLoginArgs and parseGatewayOrigin validate flags and enforce safe origins", () => {
+test("parseLoginArgs and parseGatewayOrigin validate minimal flags and enforce safe origins", () => {
   assert.deepEqual(parseLoginArgs([]), {
-    remote: false,
     acceptTerms: false,
-    offline: false,
-    accountId: undefined,
     url: undefined,
   });
   assert.deepEqual(
     parseLoginArgs([
-      "--remote",
       "--accept-terms",
-      "--account",
-      "acc_123",
       "--url=https://gateway.example.test/",
     ]),
     {
-      remote: true,
       acceptTerms: true,
-      offline: false,
-      accountId: "acc_123",
       url: "https://gateway.example.test",
     },
   );
@@ -80,10 +71,8 @@ test("parseLoginArgs and parseGatewayOrigin validate flags and enforce safe orig
   assert.throws(() => parseGatewayOrigin("http://remote.example.test"), (e) => e.code === "INVALID_GATEWAY_URL");
   assert.throws(() => parseGatewayOrigin("https://user:pass@remote.example.test"), (e) => e.code === "INVALID_GATEWAY_URL");
   assert.throws(() => parseGatewayOrigin("https://remote.example.test/admin"), (e) => e.code === "INVALID_GATEWAY_URL");
-  assert.throws(() => parseLoginArgs(["--offline", "--url", "http://127.0.0.1:18989"]), (e) => e.code === "UNSUPPORTED_ARGUMENT");
   assert.throws(() => parseLoginArgs(["--unknown"]), (e) => e.code === "UNSUPPORTED_ARGUMENT");
-  assert.throws(() => parseLoginArgs(["--remote", "--remote"]), (e) => e.code === "UNSUPPORTED_ARGUMENT");
-  assert.throws(() => parseLoginArgs(["--account", "   "]), (e) => e.code === "INVALID_ACCOUNT_ID");
+  assert.throws(() => parseLoginArgs(["--accept-terms", "--accept-terms"]), (e) => e.code === "UNSUPPORTED_ARGUMENT");
 });
 
 test("live CLI login authenticates via password, recovers from bad callback paste, completes, and logs out cleanly", async (t) => {
@@ -102,7 +91,7 @@ test("live CLI login authenticates via password, recovers from bad callback past
   });
 
   const io = makeIo();
-  const loginPromise = runCliLogin(["--remote", "--url", f.base], {
+  const loginPromise = runCliLogin(["--url", f.base], {
     env: { GATEWAY_ADMIN_PASSWORD: PASSWORD },
     input: io.input,
     output: io.output,
@@ -147,10 +136,9 @@ test("live CLI login authenticates via password, recovers from bad callback past
   assert.equal(f.app.security.sessions.size, 1);
 });
 
-test("live CLI login supports passwordless local gateway, --accept-terms, --account reconnect, and loopback auto-complete", async (t) => {
+test("live CLI login supports passwordless local gateway, --accept-terms, and loopback auto-complete", async (t) => {
   const f = await fixture({ accountCount: 0, adminPassword: "" });
   t.after(f.close);
-  let nextIdentity = { email: "cli-pwless@example.invalid", subject: "sub-cli-pwless" };
   f.app.accounts.login = stubLoopbackLogin(async () =>
     Response.json({
       access_token: "SYNTHETIC_PWLESS_ACCESS",
@@ -158,7 +146,10 @@ test("live CLI login supports passwordless local gateway, --accept-terms, --acco
       expires_in: 3600,
     }),
   );
-  f.app.accounts.identify = async () => nextIdentity;
+  f.app.accounts.identify = async () => ({
+    email: "cli-pwless@example.invalid",
+    subject: "sub-cli-pwless",
+  });
   f.app.accounts.termsAccept = async () => ({
     status: "accepted",
     acceptedAt: new Date().toISOString(),
@@ -166,7 +157,7 @@ test("live CLI login supports passwordless local gateway, --accept-terms, --acco
     legacyVersion: null,
   });
 
-  // 1. EOF stdin + automatic loopback callback + --accept-terms
+  // EOF stdin + automatic loopback callback + --accept-terms
   const io1 = makeIo();
   io1.input.end(); // Immediate EOF must NOT cancel loopback completion!
   const p1 = runLiveLogin({
@@ -192,26 +183,6 @@ test("live CLI login supports passwordless local gateway, --accept-terms, --acco
     status: "completed",
     termsStatus: "accepted",
   });
-  const savedId = f.store.data.accounts[0].id;
-
-  // 2. Targeted reconnect with mismatched subject fails cleanly with OAUTH_ACCOUNT_MISMATCH
-  nextIdentity = { email: "other@example.invalid", subject: "sub-other" };
-  const io2 = makeIo();
-  const p2 = runLiveLogin({
-    origin: f.base,
-    accountId: savedId,
-    env: {},
-    input: io2.input,
-    output: io2.output,
-    pollIntervalMs: 25,
-  });
-  for (let i = 0; i < 40 && !io2.text.includes("https://accounts.google.com/"); i++) {
-    await new Promise((r) => setTimeout(r, 15));
-  }
-  const state2 = new URL(io2.text.match(/https:\/\/accounts\.google\.com\/\S+/)[0]).searchParams.get("state");
-  io2.input.write(`?state=${state2}&code=mismatch-code\n`);
-  io2.input.end();
-  await assert.rejects(p2, (e) => e.code === "OAUTH_ACCOUNT_MISMATCH");
   assert.equal(f.store.data.accounts.length, 1);
   assert.equal(f.store.data.accounts[0].googleSubject, "sub-cli-pwless");
 });
@@ -240,14 +211,11 @@ test("live CLI login abort cancels remote flow and logs out session", async (t) 
   assert.equal(f.app.security.sessions.size, 1);
 });
 
-test("offline CLI login (explicit and auto-fallback) locks StateStore, persists account, and detects locked unreachable gateway", async (t) => {
+test("offline CLI login works with zero flags on a fresh uninitialized state dir and detects locked unreachable gateway", async (t) => {
   const dir = makeTempDir(t, "cli-offline-");
-  const initStore = new StateStore({ directory: dir, adminPassword: "synthetic-offline-password" });
-  initStore.save();
 
   const io = makeIo();
-  const offlinePromise = runOfflineLogin({
-    remote: true,
+  const offlinePromise = runCliLogin([], {
     env: { GATEWAY_CALLBACK_PORT: "18765", GATEWAY_CALLBACK_HOST: "127.0.0.1" },
     input: io.input,
     output: io.output,
@@ -306,9 +274,11 @@ test("offline CLI login (explicit and auto-fallback) locks StateStore, persists 
   assert.match(ioLocked.text, /locked by a running server/i);
 });
 
-test("bin/gemini-gateway login child process completes end-to-end against live gateway", async (t) => {
+test("bin/gemini-gateway login child process completes end-to-end against live gateway with zero flags", async (t) => {
   const f = await fixture({ accountCount: 0 });
   t.after(f.close);
+  f.store.lock();
+  t.after(() => f.store.unlock());
   f.app.accounts.login = stubLoopbackLogin(async () =>
     Response.json({
       access_token: "SYNTHETIC_CHILD_ACCESS",
@@ -330,12 +300,14 @@ test("bin/gemini-gateway login child process completes end-to-end against live g
 
   const child = spawn(
     process.execPath,
-    ["bin/gemini-gateway", "login", "--remote", "--url", f.base],
+    ["bin/gemini-gateway", "login"],
     {
       env: {
         ...env,
         GATEWAY_ENV_FILE: envFile,
+        GATEWAY_DATA_DIR: f.store.directory,
         GATEWAY_ADMIN_PASSWORD: PASSWORD,
+        PORT: new URL(f.base).port,
       },
       stdio: ["pipe", "pipe", "pipe"],
     },

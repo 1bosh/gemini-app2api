@@ -49,30 +49,14 @@ export function parseGatewayOrigin(raw) {
 
 export function parseLoginArgs(args = []) {
   const options = {
-    remote: false,
     acceptTerms: false,
-    offline: false,
-    accountId: undefined,
     url: undefined,
   };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === "--remote") {
-      if (options.remote) throw fault("UNSUPPORTED_ARGUMENT");
-      options.remote = true;
-    } else if (arg === "--accept-terms") {
+    if (arg === "--accept-terms") {
       if (options.acceptTerms) throw fault("UNSUPPORTED_ARGUMENT");
       options.acceptTerms = true;
-    } else if (arg === "--offline") {
-      if (options.offline) throw fault("UNSUPPORTED_ARGUMENT");
-      options.offline = true;
-    } else if (arg === "--account" || arg.startsWith("--account=")) {
-      if (options.accountId !== undefined) throw fault("UNSUPPORTED_ARGUMENT");
-      const value = arg === "--account" ? args[++i] : arg.slice("--account=".length);
-      if (typeof value !== "string" || !value.trim() || value.trim().length > 128) {
-        throw fault("INVALID_ACCOUNT_ID");
-      }
-      options.accountId = value.trim();
     } else if (arg === "--url" || arg.startsWith("--url=")) {
       if (options.url !== undefined) throw fault("UNSUPPORTED_ARGUMENT");
       const value = arg === "--url" ? args[++i] : arg.slice("--url=".length);
@@ -80,9 +64,6 @@ export function parseLoginArgs(args = []) {
     } else {
       throw fault("UNSUPPORTED_ARGUMENT");
     }
-  }
-  if (options.offline && options.url) {
-    throw fault("UNSUPPORTED_ARGUMENT");
   }
   return options;
 }
@@ -231,28 +212,13 @@ async function waitForOAuthFlow({
   output,
   signal,
   pollIntervalMs = 1000,
-  remote = false,
 }) {
   const safeAuthUrl = assertGoogleAuthUrl(authorizationUrl);
   const deadline = Number.isFinite(Number(expiresAt))
     ? Number(expiresAt)
     : Date.now() + 10 * 60_000;
 
-  output.write("\nGoogle Gemini Gateway OAuth Sign-In\n\n");
-  output.write("1. Open this URL in your browser and finish Google sign-in:\n");
-  output.write(`   ${safeAuthUrl}\n\n`);
-  if (remote) {
-    output.write(
-      "2. After Google redirects to a localhost error page, copy the full address bar URL\n" +
-        "   (or ?state=...&code=...) and paste it below, then press Enter.\n\n",
-    );
-  } else {
-    output.write(
-      "2. On this machine, localhost callback completes automatically.\n" +
-        "   On SSH / VPS / remote browser: copy the full localhost redirect URL\n" +
-        "   (or ?state=...&code=...) and paste it below, then press Enter.\n\n",
-    );
-  }
+  output.write(`\nOpen this URL in your browser:\n  ${safeAuthUrl}\n\n`);
 
   let settled = false;
   let pollTimer = null;
@@ -364,24 +330,27 @@ async function waitForOAuthFlow({
 
   const promptLine = () => {
     if (settled || callbackAccepted || !rl) return;
-    output.write("Callback URL: ");
+    output.write("Paste the callback URL and press Enter (or wait if on localhost): ");
   };
 
   if (input) {
-    // Muted readline output prevents echoing pasted OAuth callback URLs (code/state) on TTYs or redirected stderr.
-    const mutedOutput = new Writable({
-      write(_chunk, _encoding, cb) {
-        cb();
-      },
-    });
+    // Allow visible paste in a real interactive TTY, but suppress echo when output is redirected (e.g. log file).
+    const interactiveEcho = Boolean(input.isTTY && output?.isTTY);
+    const rlOutput = interactiveEcho
+      ? output
+      : new Writable({
+          write(_chunk, _encoding, cb) {
+            cb();
+          },
+        });
     rl = readline.createInterface({
       input,
-      output: mutedOutput,
+      output: rlOutput,
       terminal: Boolean(input.isTTY),
     });
     rl.on("SIGINT", () => onAbort());
     rl.on("line", async (line) => {
-      if (input.isTTY) output.write("\n");
+      if (input.isTTY && !interactiveEcho) output.write("\n");
       if (settled || callbackAccepted || submitting) return;
       const trimmed = line.trim();
       if (!trimmed) {
@@ -463,8 +432,6 @@ async function fetchJson(fetchImpl, url, options = {}) {
 export async function runLiveLogin({
   origin,
   acceptTerms = false,
-  accountId = undefined,
-  remote = false,
   env = process.env,
   input = process.stdin,
   output = process.stderr,
@@ -577,10 +544,7 @@ export async function runLiveLogin({
       {
         method: "POST",
         headers: authHeaders(true),
-        body: JSON.stringify({
-          acceptTerms,
-          ...(accountId !== undefined ? { accountId } : {}),
-        }),
+        body: JSON.stringify({ acceptTerms }),
         timeoutMs: 15_000,
       },
     );
@@ -604,7 +568,6 @@ export async function runLiveLogin({
       output,
       signal,
       pollIntervalMs,
-      remote,
       pollFlow: async (id) => {
         const res = await fetchJson(
           fetchImpl,
@@ -656,8 +619,6 @@ export async function runLiveLogin({
 
 export async function runOfflineLogin({
   acceptTerms = false,
-  accountId = undefined,
-  remote = false,
   env = process.env,
   input = process.stdin,
   output = process.stderr,
@@ -667,7 +628,7 @@ export async function runOfflineLogin({
   accountsOptions = {},
 }) {
   const { callbackPort, callbackHost } = resolveCallbackBind(env);
-  const store = new StateStore({ createIfMissing: false, ...storeOptions });
+  const store = new StateStore({ ...storeOptions });
   store.lock();
   let accounts = null;
   try {
@@ -677,10 +638,7 @@ export async function runOfflineLogin({
       callbackHost,
       ...accountsOptions,
     });
-    const flow = await accounts.beginLogin(undefined, {
-      acceptTerms,
-      ...(accountId !== undefined ? { accountId } : {}),
-    });
+    const flow = await accounts.beginLogin(undefined, { acceptTerms });
     const outcome = await waitForOAuthFlow({
       flowId: flow.flowId,
       authorizationUrl: flow.authorizationUrl,
@@ -689,7 +647,6 @@ export async function runOfflineLogin({
       output,
       signal,
       pollIntervalMs,
-      remote,
       pollFlow: async (id) => accounts.flow(id),
       submitCallback: async (id, callbackUrl) =>
         accounts.completeLogin(id, callbackUrl),
@@ -723,21 +680,6 @@ export async function runCliLogin(
   } = {},
 ) {
   const options = parseLoginArgs(args);
-  if (options.offline) {
-    return runOfflineLogin({
-      acceptTerms: options.acceptTerms,
-      accountId: options.accountId,
-      remote: options.remote,
-      env,
-      input,
-      output,
-      signal,
-      pollIntervalMs: pollIntervalMs ?? 250,
-      storeOptions,
-      accountsOptions,
-    });
-  }
-
   const explicitUrl = options.url || (env.GEMINI_GATEWAY_URL || "").trim();
   const origin = parseGatewayOrigin(
     explicitUrl ||
@@ -752,8 +694,6 @@ export async function runCliLogin(
     try {
       return await runOfflineLogin({
         acceptTerms: options.acceptTerms,
-        accountId: options.accountId,
-        remote: options.remote,
         env,
         input,
         output,
@@ -771,8 +711,6 @@ export async function runCliLogin(
         return await runLiveLogin({
           origin,
           acceptTerms: options.acceptTerms,
-          accountId: options.accountId,
-          remote: options.remote,
           env,
           input,
           output,
@@ -795,8 +733,6 @@ export async function runCliLogin(
   return runLiveLogin({
     origin,
     acceptTerms: options.acceptTerms,
-    accountId: options.accountId,
-    remote: options.remote,
     env,
     input,
     output,
