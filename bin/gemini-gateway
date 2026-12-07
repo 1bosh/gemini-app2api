@@ -290,7 +290,7 @@ try {
     console.log(`Gemini App2API · Native Direct Gateway
 
   gemini-gateway init           Initialize private state; admin password comes from .env / environment
-  gemini-gateway login          Print Google OAuth URL; paste redirect URL (or complete on localhost)
+  gemini-gateway login          Print Google OAuth URL; paste redirect URL (use --url ORIGIN from another host or docker exec inside container)
   gemini-gateway import-profile Optional: override OAuth client profile JSON on stdin (server stopped)
   gemini-gateway start          Foreground server; Ctrl-C / SIGTERM for graceful shutdown
   gemini-gateway status         Readiness only; never invokes a model

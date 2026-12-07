@@ -8,6 +8,7 @@ import { StateStore, fault } from "./state.mjs";
 import { Accounts } from "./accounts.mjs";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const MAX_ADMIN_RESPONSE_BYTES = 64 * 1024;
 const RECOVERABLE_CALLBACK_CODES = new Set([
   "INVALID_CALLBACK_URL",
   "INVALID_LOGIN_STATE",
@@ -17,6 +18,65 @@ const ALREADY_HANDLED_CALLBACK_CODES = new Set([
   "LOGIN_ALREADY_USED",
   "OAUTH_FLOW_NOT_PENDING",
 ]);
+
+function safeErrorCode(raw, fallback = "REQUEST_FAILED") {
+  return typeof raw === "string" && /^[A-Z0-9_]{1,64}$/.test(raw)
+    ? raw
+    : fallback;
+}
+
+function resolveStoreOptions(env = process.env, storeOptions = {}) {
+  const dirFromEnv =
+    typeof env?.GATEWAY_DATA_DIR === "string" && env.GATEWAY_DATA_DIR.trim()
+      ? env.GATEWAY_DATA_DIR.trim()
+      : undefined;
+  return {
+    ...(dirFromEnv && !storeOptions?.directory ? { directory: dirFromEnv } : {}),
+    ...storeOptions,
+    createIfMissing: false,
+  };
+}
+
+function isRemotePublicOrigin(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return (
+      parsed.protocol === "https:" &&
+      !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolvePersistedOrigin(env = process.env, storeOptions = {}) {
+  const pub = (env.GATEWAY_PUBLIC_ORIGIN || "").trim();
+  if (pub) return parseGatewayOrigin(pub);
+  let host = "127.0.0.1";
+  let port = 18989;
+  try {
+    const ro = new StateStore(resolveStoreOptions(env, storeOptions));
+    const s = ro.settings();
+    if (typeof s.host === "string" && s.host.trim()) host = s.host.trim();
+    if (Number.isSafeInteger(s.port) && s.port >= 1 && s.port <= 65535) {
+      port = s.port;
+    }
+  } catch {}
+  if (env.GATEWAY_HOST !== undefined && String(env.GATEWAY_HOST).trim()) {
+    host = String(env.GATEWAY_HOST).trim();
+  }
+  if (env.PORT !== undefined && String(env.PORT).trim()) {
+    port = Number(env.PORT);
+  }
+  const connectHost =
+    host === "0.0.0.0"
+      ? "127.0.0.1"
+      : host === "::" || host === "::1"
+        ? "[::1]"
+        : host;
+  return parseGatewayOrigin(`http://${connectHost}:${port}`);
+}
 
 export function parseGatewayOrigin(raw) {
   if (typeof raw !== "string" || !raw.trim()) {
@@ -121,7 +181,7 @@ function assertGoogleAuthUrl(rawUrl) {
   return parsed.href;
 }
 
-function promptHiddenPassword(input, output, signal) {
+export function promptHiddenPassword(input, output, signal) {
   if (!input?.isTTY) {
     throw fault("ADMIN_PASSWORD_REQUIRED", 401);
   }
@@ -138,6 +198,7 @@ function promptHiddenPassword(input, output, signal) {
     }
     output.write("Gateway admin password: ");
     let value = "";
+    let escapeState = 0; // 0 = normal, 1 = saw ESC, 2 = inside CSI sequence
     let settled = false;
     const cleanup = () => {
       input.off?.("data", onData);
@@ -161,6 +222,19 @@ function promptHiddenPassword(input, output, signal) {
     const onData = (chunk) => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       for (const ch of text) {
+        if (escapeState === 1) {
+          escapeState = ch === "[" ? 2 : 0;
+          continue;
+        }
+        if (escapeState === 2) {
+          const code = ch.charCodeAt(0);
+          if (code >= 0x40 && code <= 0x7e) escapeState = 0;
+          continue;
+        }
+        if (ch === "\u001b") {
+          escapeState = 1;
+          continue;
+        }
         if (ch === "\u0003") {
           finish(fault("OAUTH_CANCELLED", 499));
           return;
@@ -191,14 +265,15 @@ function promptHiddenPassword(input, output, signal) {
   });
 }
 
-function callbackErrorHint(code) {
+function callbackErrorHint(rawCode) {
+  const code = safeErrorCode(rawCode, "REQUEST_FAILED");
   if (code === "INVALID_LOGIN_STATE") {
     return "Callback URL state does not match this sign-in flow. Copy the redirect URL from the latest Google sign-in tab and try again.\n";
   }
   if (code === "REQUEST_TOO_LARGE" || code === "INVALID_CALLBACK_URL") {
     return "Invalid callback URL. Paste the full http://localhost/... redirect URL (or ?state=...&code=...) and press Enter.\n";
   }
-  return `Callback submission returned ${code || "REQUEST_FAILED"}.\n`;
+  return `Callback submission returned ${code}.\n`;
 }
 
 async function waitForOAuthFlow({
@@ -303,7 +378,7 @@ async function waitForOAuthFlow({
         return;
       }
       if (state.status === "failed") {
-        finishError(fault(state.errorCode || "OAUTH_LOGIN_FAILED", 502));
+        finishError(fault(safeErrorCode(state.errorCode, "OAUTH_LOGIN_FAILED"), 502));
         return;
       }
       if (state.status === "cancelled") {
@@ -395,6 +470,28 @@ async function waitForOAuthFlow({
   return resultPromise;
 }
 
+async function readBoundedResponseText(res, maxBytes = MAX_ADMIN_RESPONSE_BYTES) {
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw fault("INVALID_RESPONSE", 502);
+    }
+    return text;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      try { await res.body.cancel?.(); } catch {}
+      throw fault("INVALID_RESPONSE", 502);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
 async function fetchJson(fetchImpl, url, options = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
@@ -410,7 +507,7 @@ async function fetchJson(fetchImpl, url, options = {}) {
       redirect: "error",
       signal,
     });
-    const text = await res.text();
+    const text = await readBoundedResponseText(res);
     let data = null;
     try {
       data = text.trim() ? JSON.parse(text) : null;
@@ -419,6 +516,7 @@ async function fetchJson(fetchImpl, url, options = {}) {
     }
     return { res, data };
   } catch (err) {
+    if (err?.code === "INVALID_RESPONSE") throw err;
     if (options.signal?.aborted) throw fault("OAUTH_CANCELLED", 499);
     const wrapped = fault("GATEWAY_UNREACHABLE", 503);
     wrapped.isConnectionError = true;
@@ -439,9 +537,13 @@ export async function runLiveLogin({
   fetchImpl = fetch,
   pollIntervalMs = 1000,
 }) {
+  output.write(`Target: live gateway (${origin})\n`);
   let cookie = "";
   let csrf = "";
 
+  if (signal?.aborted) throw fault("OAUTH_CANCELLED", 499);
+  // Keep initial passwordless session bootstrap bounded by timeout (not external abort)
+  // so if a session cookie is issued before Ctrl-C, we still capture it and log out cleanly.
   let sessionAttempt;
   try {
     sessionAttempt = await fetchJson(
@@ -450,7 +552,6 @@ export async function runLiveLogin({
       {
         method: "GET",
         headers: { Accept: "application/json", Origin: origin },
-        signal,
         timeoutMs: 5000,
       },
     );
@@ -467,6 +568,7 @@ export async function runLiveLogin({
     sessionAttempt.res.status === 401 &&
     sessionAttempt.data?.error?.code === "ADMIN_LOGIN_REQUIRED"
   ) {
+    if (signal?.aborted) throw fault("OAUTH_CANCELLED", 499);
     const password =
       (typeof env.GATEWAY_ADMIN_PASSWORD === "string" && env.GATEWAY_ADMIN_PASSWORD) ||
       (await promptHiddenPassword(input, output, signal));
@@ -489,7 +591,7 @@ export async function runLiveLogin({
     );
     if (!loginAttempt.res.ok) {
       throw fault(
-        loginAttempt.data?.error?.code || "INVALID_ADMIN_LOGIN",
+        safeErrorCode(loginAttempt.data?.error?.code, "INVALID_ADMIN_LOGIN"),
         loginAttempt.res.status,
       );
     }
@@ -498,7 +600,7 @@ export async function runLiveLogin({
     if (!cookie || !csrf) throw fault("INVALID_RESPONSE", 502);
   } else {
     throw fault(
-      sessionAttempt.data?.error?.code || "UNEXPECTED_GATEWAY_RESPONSE",
+      safeErrorCode(sessionAttempt.data?.error?.code, "UNEXPECTED_GATEWAY_RESPONSE"),
       sessionAttempt.res.status >= 400 ? sessionAttempt.res.status : 502,
     );
   }
@@ -515,8 +617,10 @@ export async function runLiveLogin({
       : {}),
   });
 
+  let flowCancelled = false;
   const cancelRemoteFlow = async (id) => {
-    if (!id) return;
+    if (!id || flowCancelled) return;
+    flowCancelled = true;
     await fetchJson(
       fetchImpl,
       `${origin}/admin/api/accounts/login/${encodeURIComponent(id)}`,
@@ -550,7 +654,7 @@ export async function runLiveLogin({
     );
     if (!startRes.res.ok) {
       throw fault(
-        startRes.data?.error?.code || "OAUTH_LOGIN_FAILED",
+        safeErrorCode(startRes.data?.error?.code, "OAUTH_LOGIN_FAILED"),
         startRes.res.status,
       );
     }
@@ -575,7 +679,10 @@ export async function runLiveLogin({
           { method: "GET", headers: authHeaders(false), signal, timeoutMs: 10_000 },
         );
         if (!res.res.ok) {
-          throw fault(res.data?.error?.code || "OAUTH_STATUS_FAILED", res.res.status);
+          throw fault(
+            safeErrorCode(res.data?.error?.code, "OAUTH_STATUS_FAILED"),
+            res.res.status,
+          );
         }
         return res.data || {};
       },
@@ -592,7 +699,10 @@ export async function runLiveLogin({
           },
         );
         if (!res.res.ok) {
-          throw fault(res.data?.error?.code || "OAUTH_LOGIN_FAILED", res.res.status);
+          throw fault(
+            safeErrorCode(res.data?.error?.code, "OAUTH_LOGIN_FAILED"),
+            res.res.status,
+          );
         }
         return res.data || {};
       },
@@ -628,11 +738,12 @@ export async function runOfflineLogin({
   accountsOptions = {},
 }) {
   const { callbackPort, callbackHost } = resolveCallbackBind(env);
-  const store = new StateStore({ ...storeOptions });
+  const store = new StateStore(resolveStoreOptions(env, storeOptions));
   store.lock();
   let accounts = null;
   try {
     store.reload();
+    output.write(`Target: local state (${store.directory})\n`);
     accounts = new Accounts(store, {
       callbackPort,
       callbackHost,
@@ -680,64 +791,66 @@ export async function runCliLogin(
   } = {},
 ) {
   const options = parseLoginArgs(args);
-  const explicitUrl = options.url || (env.GEMINI_GATEWAY_URL || "").trim();
-  const origin = parseGatewayOrigin(
-    explicitUrl ||
-      (env.GATEWAY_PUBLIC_ORIGIN || "").trim() ||
-      `http://127.0.0.1:${env.PORT || 18989}`,
-  );
+  const explicitUrl =
+    options.url ||
+    (env.GEMINI_GATEWAY_URL || "").trim() ||
+    (isRemotePublicOrigin(env.GATEWAY_PUBLIC_ORIGIN)
+      ? env.GATEWAY_PUBLIC_ORIGIN.trim()
+      : "");
 
-  // When no explicit live URL was requested, try acquiring the local StateStore lock FIRST.
-  // If we get the lock, the gateway is definitely stopped — run offline directly and never risk
-  // sending GATEWAY_ADMIN_PASSWORD to an unrelated service on the default loopback port.
-  if (!explicitUrl) {
+  if (explicitUrl) {
+    const origin = parseGatewayOrigin(explicitUrl);
+    return runLiveLogin({
+      origin,
+      acceptTerms: options.acceptTerms,
+      env,
+      input,
+      output,
+      signal,
+      fetchImpl,
+      pollIntervalMs: pollIntervalMs ?? 1000,
+    });
+  }
+
+  // When no explicit remote URL was requested, try acquiring the local StateStore lock FIRST
+  // (with createIfMissing: false so we never touch state.json before holding the lock).
+  // If we get the lock, the gateway is definitely stopped — run offline directly.
+  try {
+    return await runOfflineLogin({
+      acceptTerms: options.acceptTerms,
+      env,
+      input,
+      output,
+      signal,
+      pollIntervalMs: pollIntervalMs ?? 250,
+      storeOptions,
+      accountsOptions,
+    });
+  } catch (offlineErr) {
+    if (offlineErr?.code !== "STATE_IN_USE" && offlineErr?.code !== "STATE_LOCKED") {
+      throw offlineErr;
+    }
+    // StateStore is locked by a running gateway -> resolve persisted host/port + env overrides and switch to live mode.
+    const origin = resolvePersistedOrigin(env, storeOptions);
     try {
-      return await runOfflineLogin({
+      return await runLiveLogin({
+        origin,
         acceptTerms: options.acceptTerms,
         env,
         input,
         output,
         signal,
-        pollIntervalMs: pollIntervalMs ?? 250,
-        storeOptions,
-        accountsOptions,
+        fetchImpl,
+        pollIntervalMs: pollIntervalMs ?? 1000,
       });
-    } catch (offlineErr) {
-      if (offlineErr?.code !== "STATE_IN_USE" && offlineErr?.code !== "STATE_LOCKED") {
-        throw offlineErr;
+    } catch (liveErr) {
+      if (liveErr?.isInitialProbeFailure) {
+        output.write(
+          `Gateway state is locked by a running server, but ${origin} was unreachable. Pass --url <origin> or check PORT / GATEWAY_PUBLIC_ORIGIN.\n`,
+        );
+        throw fault("GATEWAY_UNREACHABLE_WHILE_LOCKED", 503);
       }
-      // StateStore is locked by a running gateway -> switch to live mode.
-      try {
-        return await runLiveLogin({
-          origin,
-          acceptTerms: options.acceptTerms,
-          env,
-          input,
-          output,
-          signal,
-          fetchImpl,
-          pollIntervalMs: pollIntervalMs ?? 1000,
-        });
-      } catch (liveErr) {
-        if (liveErr?.isInitialProbeFailure) {
-          output.write(
-            `Gateway state is locked by a running server, but ${origin} was unreachable. Pass --url <origin> or check PORT / GATEWAY_PUBLIC_ORIGIN.\n`,
-          );
-          throw fault("GATEWAY_UNREACHABLE_WHILE_LOCKED", 503);
-        }
-        throw liveErr;
-      }
+      throw liveErr;
     }
   }
-
-  return runLiveLogin({
-    origin,
-    acceptTerms: options.acceptTerms,
-    env,
-    input,
-    output,
-    signal,
-    fetchImpl,
-    pollIntervalMs: pollIntervalMs ?? 1000,
-  });
 }

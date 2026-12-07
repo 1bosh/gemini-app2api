@@ -2039,7 +2039,7 @@ function oauthWaiting(attempt) {
     autocomplete: 'off',
     spellcheck: 'false',
     disabled: true,
-    placeholder: 'http://localhost:.../oauth2callback?state=...&code=...',
+    placeholder: 'http://localhost:18765/?state=...&code=...',
     'aria-label': L('OAuth callback URL', 'OAuth 回呼網址', 'OAuth 回调网址'),
     onkeydown: event => { if (event.key === 'Enter') { event.preventDefault(); void submitOAuthCallback(attempt); } },
   });

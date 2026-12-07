@@ -12,6 +12,7 @@ import { StateStore } from "../src/gateway/state.mjs";
 import {
   parseLoginArgs,
   parseGatewayOrigin,
+  promptHiddenPassword,
   runCliLogin,
   runLiveLogin,
   runOfflineLogin,
@@ -389,7 +390,7 @@ test("CLI login refuses non-Gateway 401 without sending password, suppresses TTY
     (e) => e.code === "TTY_RAW_MODE_UNAVAILABLE",
   );
 
-  // 3. TTY callback paste must NOT echo callback URL/code to output
+  // 3. Redirected output (!output.isTTY) suppresses callback URL/code echo even when stdin is a TTY
   const f = await fixture({ accountCount: 0 });
   t.after(f.close);
   f.app.accounts.login = stubLoopbackLogin(async () =>
@@ -405,7 +406,7 @@ test("CLI login refuses non-Gateway 401 without sending password, suppresses TTY
   });
   const ttyInput = new PassThrough();
   ttyInput.isTTY = true;
-  const ioTty = makeIo();
+  const ioTty = makeIo(); // output.isTTY is undefined -> simulates redirected stderr/log file
   const ttyPromise = runLiveLogin({
     origin: f.base,
     env: { GATEWAY_ADMIN_PASSWORD: PASSWORD },
@@ -422,7 +423,7 @@ test("CLI login refuses non-Gateway 401 without sending password, suppresses TTY
   assert.equal(ttyRes.status, "completed");
   assert.doesNotMatch(ioTty.text, /SECRET_TTY_PASTE_CODE/);
 
-  // 4. Abort while POST /admin/api/accounts/login is in flight still deletes the created flow and logs out cleanly
+  // 4. Abort while POST /admin/api/accounts/login is in flight still deletes the created flow ONCE and logs out cleanly
   const fCancel = await fixture({ accountCount: 0 });
   t.after(fCancel.close);
   let releaseStart;
@@ -436,6 +437,13 @@ test("CLI login refuses non-Gateway 401 without sending password, suppresses TTY
     await startGate;
     return origBegin(...a);
   };
+  let deleteCount = 0;
+  const countingFetch = (url, opts) => {
+    if (opts?.method === "DELETE" && String(url).includes("/admin/api/accounts/login/")) {
+      deleteCount++;
+    }
+    return fetch(url, opts);
+  };
   const ac = new AbortController();
   const ioMid = makeIo();
   const midPromise = runLiveLogin({
@@ -444,6 +452,7 @@ test("CLI login refuses non-Gateway 401 without sending password, suppresses TTY
     input: ioMid.input,
     output: ioMid.output,
     signal: ac.signal,
+    fetchImpl: countingFetch,
     pollIntervalMs: 25,
   });
   await beginEntered;
@@ -452,5 +461,184 @@ test("CLI login refuses non-Gateway 401 without sending password, suppresses TTY
   await assert.rejects(midPromise, (e) => e.code === "OAUTH_CANCELLED");
   const createdFlow = [...fCancel.app.accounts.flows.values()][0];
   assert.equal(createdFlow.status, "cancelled");
+  assert.equal(deleteCount, 1, "DELETE must be sent at most once on abort");
   assert.equal(fCancel.app.security.sessions.size, 1);
+});
+
+test("fresh-dir lock contention and pre-completion cancel never create state.json on disk (P1-1)", async (t) => {
+  // 1. Fresh directory already locked by another process (no state.json yet) -> CLI must NOT write state.json
+  const lockedDir = makeTempDir(t, "cli-fresh-locked-");
+  const holder = new StateStore({ directory: lockedDir, createIfMissing: false });
+  holder.lock();
+  t.after(() => holder.unlock());
+  assert.equal(fs.existsSync(path.join(lockedDir, "state.json")), false);
+
+  const ioLocked = makeIo();
+  await assert.rejects(
+    runCliLogin([], {
+      env: { GATEWAY_DATA_DIR: lockedDir },
+      input: ioLocked.input,
+      output: ioLocked.output,
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed");
+      },
+    }),
+    (e) => e.code === "GATEWAY_UNREACHABLE_WHILE_LOCKED",
+  );
+  assert.equal(fs.existsSync(path.join(lockedDir, "state.json")), false);
+
+  // 2. Cancelled offline login on fresh directory leaves zero state.json and releases lock
+  const freshDir = makeTempDir(t, "cli-fresh-cancel-");
+  const ac = new AbortController();
+  const ioCancel = makeIo();
+  const p = runOfflineLogin({
+    env: { GATEWAY_DATA_DIR: freshDir, GATEWAY_CALLBACK_PORT: "18765" },
+    input: ioCancel.input,
+    output: ioCancel.output,
+    signal: ac.signal,
+    pollIntervalMs: 25,
+    accountsOptions: {
+      login: stubLoopbackLogin(async () => Response.json({})),
+    },
+  });
+  for (let i = 0; i < 40 && !ioCancel.text.includes("https://accounts.google.com/"); i++) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  ac.abort();
+  await assert.rejects(p, (e) => e.code === "OAUTH_CANCELLED");
+  assert.equal(fs.existsSync(path.join(freshDir, "state.json")), false);
+  assert.equal(fs.existsSync(path.join(freshDir, "runtime.lock")), false);
+});
+
+test("locked gateway resolves persisted custom settings.port and never posts password to default 18989 (P1-2)", async (t) => {
+  const f = await fixture({ accountCount: 0 });
+  t.after(f.close);
+  const realPort = Number(new URL(f.base).port);
+  f.store.data.settings.port = realPort;
+  f.store.save();
+  f.store.lock();
+  t.after(() => f.store.unlock());
+  f.app.accounts.login = stubLoopbackLogin(async () =>
+    Response.json({
+      access_token: "SYNTHETIC_PORT_ACCESS",
+      refresh_token: "SYNTHETIC_PORT_REFRESH",
+      expires_in: 3600,
+    }),
+  );
+  f.app.accounts.identify = async () => ({
+    email: "persisted-port@example.invalid",
+    subject: "sub-persisted-port",
+  });
+
+  let defaultPortCalls = 0;
+  const trackingFetch = (url, opts) => {
+    if (String(url).startsWith("http://127.0.0.1:18989")) defaultPortCalls++;
+    return fetch(url, opts);
+  };
+  const io = makeIo();
+  const p = runCliLogin([], {
+    env: { GATEWAY_DATA_DIR: f.store.directory, GATEWAY_ADMIN_PASSWORD: PASSWORD },
+    input: io.input,
+    output: io.output,
+    fetchImpl: trackingFetch,
+    pollIntervalMs: 25,
+  });
+  for (let i = 0; i < 40 && !io.text.includes("https://accounts.google.com/"); i++) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.match(io.text, new RegExp(`Target: live gateway \\(http://127\\.0\\.0\\.1:${realPort}\\)`));
+  const state = new URL(io.text.match(/https:\/\/accounts\.google\.com\/\S+/)[0]).searchParams.get("state");
+  io.input.write(`?state=${state}&code=port-ok\n`);
+  io.input.end();
+  const res = await p;
+  assert.equal(res.mode, "live");
+  assert.equal(res.status, "completed");
+  assert.equal(defaultPortCalls, 0);
+});
+
+test("CLI sanitizes untrusted error.code, bounds response size, logs out aborted passwordless bootstrap, and filters CSI escapes in hidden password prompt (P2-1..P2-4)", async (t) => {
+  // 1. Unsanitized remote error.code must NOT inject ANSI/arbitrary text to stderr
+  const ioAnsi = makeIo();
+  await assert.rejects(
+    runLiveLogin({
+      origin: "http://127.0.0.1:18989",
+      env: {},
+      input: ioAnsi.input,
+      output: ioAnsi.output,
+      fetchImpl: async () =>
+        Response.json(
+          { error: { code: "\u001b[31mINJECTED_EVIL\u001b[0m" } },
+          { status: 500 },
+        ),
+    }),
+    (e) => e.code === "UNEXPECTED_GATEWAY_RESPONSE",
+  );
+  assert.doesNotMatch(ioAnsi.text, /INJECTED_EVIL|\u001b/);
+
+  // 2. Oversized remote response (>64 KiB) rejected cleanly with INVALID_RESPONSE
+  const ioHuge = makeIo();
+  await assert.rejects(
+    runLiveLogin({
+      origin: "http://127.0.0.1:18989",
+      env: {},
+      input: ioHuge.input,
+      output: ioHuge.output,
+      fetchImpl: async () => new Response("x".repeat(70_000), { status: 200 }),
+    }),
+    (e) => e.code === "INVALID_RESPONSE",
+  );
+
+  // 3. Passwordless GET /admin/api/session aborted mid-flight still logs out cleanly
+  const fPwless = await fixture({ accountCount: 0, adminPassword: "" });
+  t.after(fPwless.close);
+  let releaseSession, notifySessionEntered;
+  const sessionEntered = new Promise((r) => { notifySessionEntered = r; });
+  const sessionGate = new Promise((r) => { releaseSession = r; });
+  const ac = new AbortController();
+  const ioPwless = makeIo();
+  const pwlessPromise = runLiveLogin({
+    origin: fPwless.base,
+    env: {},
+    input: ioPwless.input,
+    output: ioPwless.output,
+    signal: ac.signal,
+    fetchImpl: async (url, opts) => {
+      if (String(url).endsWith("/admin/api/session")) {
+        const res = await fetch(url, opts);
+        notifySessionEntered();
+        await sessionGate;
+        return res;
+      }
+      return fetch(url, opts);
+    },
+  });
+  await sessionEntered;
+  ac.abort();
+  releaseSession();
+  await assert.rejects(pwlessPromise, (e) => e.code === "OAUTH_CANCELLED");
+  assert.equal(fPwless.app.security.sessions.size, 0);
+
+  // 4. promptHiddenPassword filters arrow keys & bracketed paste markers, handles Backspace, and never echoes password
+  const tty = new PassThrough();
+  tty.isTTY = true;
+  tty.isRaw = false;
+  tty.setRawMode = (mode) => { tty.isRaw = mode; };
+  const ioPass = makeIo();
+  const passPromise = promptHiddenPassword(tty, ioPass.output);
+  tty.write("\u001b[200~my-secr");
+  tty.write("\u001b[A"); // Up arrow CSI sequence -> ignored
+  tty.write("x\u007fet-pass\u001b[201~\r"); // typo + Backspace + rest + bracketed paste end + Enter
+  const pass = await passPromise;
+  assert.equal(pass, "my-secret-pass");
+  assert.equal(tty.isRaw, false);
+  assert.doesNotMatch(ioPass.text, /my-secret-pass/);
+
+  // 5. promptHiddenPassword Ctrl-C aborts cleanly with OAUTH_CANCELLED
+  const ttyCtrlC = new PassThrough();
+  ttyCtrlC.isTTY = true;
+  ttyCtrlC.setRawMode = () => {};
+  const ioCtrlC = makeIo();
+  const ctrlCPromise = promptHiddenPassword(ttyCtrlC, ioCtrlC.output);
+  ttyCtrlC.write("abc\u0003");
+  await assert.rejects(ctrlCPromise, (e) => e.code === "OAUTH_CANCELLED");
 });
