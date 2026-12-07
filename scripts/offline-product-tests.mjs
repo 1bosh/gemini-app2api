@@ -4,6 +4,7 @@ export const productTests = Object.freeze([
   'test/gateway-automatic-recovery.test.mjs',
   'test/gateway-caller-tools.test.mjs',
   'test/gateway-caller-workflow.test.mjs',
+  'test/gateway-cli-login.test.mjs',
   'test/gateway-codex-compat.test.mjs',
   'test/gateway-context-compaction.test.mjs',
   'test/gateway-diagnostics.test.mjs',

@@ -112,6 +112,7 @@
     "test:live": "node scripts/live-acceptance.mjs",
     "release:source": "node scripts/export-release.mjs",
     "preview:admin": "node test/browser/server.mjs",
+    "login": "node bin/gemini-gateway login",
     "status": "node bin/gemini-gateway status"
   },
   "keywords": [

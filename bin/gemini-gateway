@@ -3,6 +3,7 @@
 import { StateStore, parseNativeYoutubeEnv, fault } from "../src/gateway/state.mjs";
 import { loadLocalEnvironment } from "../src/gateway/environment.mjs";
 import { jsonRpcError } from "../src/gateway/mcp-core.mjs";
+import { runCliLogin } from "../src/gateway/cli-login.mjs";
 const [command = "help", ...args] = process.argv.slice(2);
 async function input() {
   let bytes = 0,
@@ -84,6 +85,18 @@ try {
       } finally {
         store.unlock();
       }
+    }
+  } else if (command === "login") {
+    const controller = new AbortController();
+    const onSignal = () => controller.abort();
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    try {
+      const result = await runCliLogin(args, { signal: controller.signal });
+      console.log(JSON.stringify(result));
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
     }
   } else if (command === "reset-admin") {
     throw fault("ADMIN_PASSWORD_MANAGED_BY_ENV", 409);
@@ -277,6 +290,8 @@ try {
     console.log(`Gemini App2API · Native Direct Gateway
 
   gemini-gateway init           Initialize private state; admin password comes from .env / environment
+  gemini-gateway login [--remote] [--accept-terms] [--account ID] [--url ORIGIN] [--offline]
+                                Sign in a Google account via CLI (live gateway or offline state)
   gemini-gateway import-profile Optional: override OAuth client profile JSON on stdin (server stopped)
   gemini-gateway start          Foreground server; Ctrl-C / SIGTERM for graceful shutdown
   gemini-gateway status         Readiness only; never invokes a model
@@ -286,7 +301,7 @@ try {
   Admin password: edit untracked .env GATEWAY_ADMIN_PASSWORD and restart (no state-password reset)
 
 State: GATEWAY_DATA_DIR (default ~/.gemini-app2api), private and independent of legacy config.
-Google login: open /admin; enter the configured admin password, or skip it on local passwordless mode. You perform Google/MFA.
+Google login: open /admin or run \`gemini-gateway login\` (supports both localhost loopback and remote callback URL paste). You perform Google/MFA.
 No App, dylib, IPC or tool executor. Tools use an explicitly disclosed prompt protocol.`);
   else throw fault("UNKNOWN_COMMAND");
 } catch (error) {
