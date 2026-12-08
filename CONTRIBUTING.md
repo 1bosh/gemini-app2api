@@ -2,6 +2,25 @@
 
 Requires Node.js 22+ on Linux or macOS. Install development dependencies with `npm ci --ignore-scripts`; inspect their pinned metadata using `node scripts/audit-dev-dependencies.mjs`.
 
+## Maintaining this fork
+
+`origin` points to `1bosh/gemini-app2api`; `upstream` points to `ShawTim/gemini-app2api`. Keep `main` free of downstream patches and deploy from `deploy`. Keep each customization in a separate commit so upstream equivalents can replace patches independently.
+
+With a clean working tree, update the branches with:
+
+```sh
+git fetch upstream
+git switch main
+git merge --ff-only upstream/main
+git push origin main
+git switch deploy
+git rebase main
+```
+
+Resolve conflicts without discarding downstream behavior, run the affected files with `node scripts/run-offline-product.mjs --run --file=<test-file>`, then build and deploy with `docker compose up -d --build --wait`. Verify both `/health` and `/ready` through the HTTPS endpoint.
+
+After rebasing a previously published `deploy`, use `git push --force-with-lease origin deploy`, never an unconditional force push. Do not use GitHub's discard-changes fork synchronization on `deploy`. Local `.env`, `Caddyfile`, account state, diagnostic logs, and `.opencode` data are not source commits; configure a new machine from `.env.example` and `Caddyfile.example` as described in `docs/OPERATIONS.md`.
+
 ## Running the test suites
 
 Tests are explicitly separated into two groups:

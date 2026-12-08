@@ -2,6 +2,11 @@
 
 Release notes for Gemini App2API.
 
+## Unreleased
+
+### Downstream customizations
+- **Admin password minimum lowered from `12` to `8` characters** (`src/gateway/state.mjs`, `.env.example`, `docs/OPERATIONS.md`, trilingual READMEs): `ADMIN_PASSWORD_MIN_12_CHARS` is now `ADMIN_PASSWORD_MIN_8_CHARS` and the bound comes from `ADMIN_PASSWORD_MIN_CHARS`. Login throttling (8 attempts per minute per source address) is unchanged.
+
 ## 1.13.2 — 2026-12-08
 
 ### Graceful Shutdown & Outbound Proxy Teardown (Fixes #21), Unfinished URL Preview Hold (Fixes #23), Google AI Pro `gemini-carbon` Eligibility (Fixes #22), and OpenClaw Prefix-Cache `tool_call_id` Normalization (`pi-gemini-app@0.1.21`, `openclaw-gemini-app@0.1.17`, `opencode-gemini-app@0.1.13`, `mcp-gemini-app@0.1.12`, `gemini-app-cli@0.1.6`)
