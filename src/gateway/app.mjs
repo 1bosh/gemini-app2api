@@ -1,9 +1,11 @@
 import http from "node:http";
 import fs from "node:fs";
+import path from "node:path";
 import crypto from "node:crypto";
 import net from "node:net";
 import { TextDecoder } from "node:util";
 import * as protocol from "../native-provider.mjs";
+import { TOOL_ERRORS } from "./automatic-recovery.mjs";
 import { CANONICAL_BUILT, CANONICAL_PROMPT_CHARS, CANONICAL_IMAGE_COUNT } from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { Security } from "./security.mjs";
@@ -447,6 +449,41 @@ export function createGateway({
   const security = new Security(store, { secureCookies });
   const resumption = new RequestResumption({ maxEntries: Math.min(64, store.settings().maxSessions) });
   const nativeDiagnostic = new NativeDiagnostic(store.directory);
+  const debugToolLoggingEnabled =
+    process.env.NODE_ENV === "production" || process.env.GATEWAY_DEBUG_TOOL_JSON === "1";
+  const recordDebugToolError = (payload) => {
+    if (!debugToolLoggingEnabled) return;
+    try {
+      const compact = {
+        at: payload.at,
+        stage: payload.stage,
+        requestId: payload.requestId,
+        attempt: payload.attempt,
+        model: payload.model,
+        accountId: payload.accountId,
+        status: payload.status,
+        code: payload.code,
+        reason: payload.reason,
+        durationMs: payload.durationMs,
+        responseStarted: payload.responseStarted,
+        publishedBytes: payload.debugToolInfo?.publishedBytes ?? null,
+        rawTextBytes: payload.debugToolInfo?.rawTextBytes ?? null,
+        jsonPos: payload.debugJson?.pos ?? payload.debugToolInfo?.debugJson?.pos ?? null,
+        jsonLength: payload.debugJson?.length ?? payload.debugToolInfo?.debugJson?.length ?? null,
+      };
+      console.error("[DEBUG_TOOL_PROTOCOL]", JSON.stringify(compact));
+      if (store?.directory) {
+        const logPath = path.join(store.directory, "debug-tool-errors.jsonl");
+        try {
+          const st = fs.statSync(logPath);
+          if (st.size > 5 * 1024 * 1024) {
+            fs.renameSync(logPath, logPath + ".old");
+          }
+        } catch {}
+        fs.appendFileSync(logPath, JSON.stringify(payload) + "\n", { mode: 0o600 });
+      }
+    } catch {}
+  };
   const effectiveSettings = () => ({
     ...store.settings(),
     queueWaitMs: liveQueueWaitMs(),
@@ -807,6 +844,26 @@ export function createGateway({
           const failure = { accountId: acc, status: Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 502,
             code: errorPayload(error).error.code, ...(evidence ? { nativeEvidence: evidence } : {}) };
           providerFailures.push(failure);
+          if (TOOL_ERRORS.has(failure.code)) {
+            recordDebugToolError({
+              at: new Date().toISOString(),
+              stage: "attempt",
+              requestId: id,
+              attempt: providerAttempts,
+              model: canonical.model,
+              accountId: acc,
+              status: failure.status,
+              code: failure.code,
+              reason: error?.toolProtocolReason ?? evidence?.toolProtocolReason ?? null,
+              durationMs: Date.now() - at,
+              responseStarted: error.responseStarted ?? false,
+              shortOutput: error.shortOutput ?? false,
+              declaredTools: description?.toolCount ?? null,
+              promptBytes: description?.promptBytes ?? null,
+              debugJson: error?.debugJson ?? null,
+              debugToolInfo: error?.debugToolInfo ?? null,
+            });
+          }
           if (evidence) try {
             accounts.recordUpstreamError(acc, { at: Date.now(), status: failure.status, code: failure.code,
               model: canonical.model, nativeEvidence: evidence });
@@ -956,6 +1013,25 @@ export function createGateway({
       res.off("close", disconnect);
       delivery.close();
       const timings = requestTimings.snapshot();
+      if (errorCode && TOOL_ERRORS.has(errorCode)) {
+        recordDebugToolError({
+          at: new Date().toISOString(),
+          stage: "final",
+          requestId: id,
+          attempt: providerAttempts,
+          model: canonical.model ?? "gemini-neon",
+          accountId,
+          status,
+          code: errorCode,
+          reason: nativeEvidence?.toolProtocolReason ?? null,
+          durationMs: timings.totalMs,
+          toolCalls,
+          outputIncomplete,
+          providerFailuresCount: providerFailures.length,
+          declaredTools: description?.toolCount ?? null,
+          promptBytes: description?.promptBytes ?? null,
+        });
+      }
       requests.unshift({
         id,
         at,

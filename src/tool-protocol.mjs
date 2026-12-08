@@ -43,6 +43,17 @@ export function parseBoundedJson(text, { status = 400 } = {}) {
   const bad = (reason = 'invalid_syntax') => {
     const error = protocolError('INVALID_TOOL_JSON', status);
     error.toolProtocolReason = reason;
+    if (typeof text === 'string') {
+      error.debugJson = {
+        reason,
+        pos,
+        length: text.length,
+        bytes: Buffer.byteLength(text),
+        nodes,
+        contextBefore: text.slice(Math.max(0, pos - 240), pos),
+        contextAfter: text.slice(pos, Math.min(text.length, pos + 240)),
+      };
+    }
     throw error;
   };
   if (typeof text !== 'string') bad('invalid_syntax');
@@ -391,9 +402,22 @@ export function createToolCallSplitter({ newId = () => 'call_' + crypto.randomBy
     suppressed = true;
   };
   const emitCall = events => {
-    const parsed = parseBoundedJson(toolBody.trim(), { status: 502 });
-    if (!plainObject(parsed) || Object.keys(parsed).some(k => !['name', 'arguments'].includes(k)) || typeof parsed.name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(parsed.name) || !plainObject(parsed.arguments)) fail('INVALID_TOOL_CALL', 502);
-    validateToolCall(parsed.name, parsed.arguments, policy);
+    let parsed;
+    try {
+      parsed = parseBoundedJson(toolBody.trim(), { status: 502 });
+      if (!plainObject(parsed) || Object.keys(parsed).some(k => !['name', 'arguments'].includes(k)) || typeof parsed.name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(parsed.name) || !plainObject(parsed.arguments)) fail('INVALID_TOOL_CALL', 502);
+      validateToolCall(parsed.name, parsed.arguments, policy);
+    } catch (err) {
+      if (err && typeof err === 'object') {
+        err.debugToolBody = {
+          bytes: Buffer.byteLength(toolBody),
+          length: toolBody.length,
+          head: toolBody.slice(0, 600),
+          tail: toolBody.length > 600 ? toolBody.slice(-600) : '',
+        };
+      }
+      throw err;
+    }
     if (++seen > TOOL_LIMITS.calls) fail('TOOL_SIZE_LIMIT', 502);
     const id = newId();
     if (typeof id !== 'string' || !/^call_[A-Za-z0-9_-]{1,200}$/.test(id) || ids.has(id)) fail('INVALID_TOOL_CALL_ID', 502);
@@ -546,8 +570,9 @@ export function createToolCallSplitter({ newId = () => 'call_' + crypto.randomBy
     const runLine = (raw, isFinal, lineStartOffset, isInterrupted = false) => {
       try { line(raw, isFinal, events, lineStartOffset, isInterrupted); }
       catch (err) {
-        if (err && typeof err === 'object' && err.postFenceOffset === undefined) {
-          err.postFenceOffset = lineStartOffset + raw.length;
+        if (err && typeof err === 'object') {
+          if (err.postFenceOffset === undefined) err.postFenceOffset = lineStartOffset + raw.length;
+          if (err.debugLine === undefined) err.debugLine = raw.slice(0, 400);
         }
         throw err;
       }

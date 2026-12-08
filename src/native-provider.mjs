@@ -1206,6 +1206,25 @@ export class NativeDirectProvider {
       }
       const safe = safeFailure(error);
       if (!modeVerified) safe.unverifiedOutput = true;
+      if (TOOL_ERRORS.has(safe.code) && !safe.debugToolInfo) {
+        safe.debugToolInfo = {
+          phase,
+          readExit,
+          rawTextBytes: Buffer.byteLength(rawText),
+          rawTextLength: rawText.length,
+          rawTextTail: rawText.slice(-1500),
+          ...(Number.isInteger(error?.postFenceOffset) ? {
+            postFenceOffset: error.postFenceOffset,
+            rawTextAroundError: rawText.slice(Math.max(0, error.postFenceOffset - 800), error.postFenceOffset + 400),
+          } : {}),
+          publishedBytes: Buffer.byteLength(publishedContent),
+          publishedCalls,
+          liveCallsCount: liveCalls.length,
+          ...(error?.debugJson ? { debugJson: error.debugJson } : {}),
+          ...(error?.debugToolBody ? { debugToolBody: error.debugToolBody } : {}),
+          ...(error?.debugLine ? { debugLine: error.debugLine } : {}),
+        };
+      }
       note('provider_failure', { code: safe.code });
       let transport = {};
       try { transport = turn?.getSafeStatus?.() ?? {}; } catch {}
