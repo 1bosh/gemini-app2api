@@ -106,7 +106,7 @@ it("invalid port, public HTTP, short password and passwordless remote bind fail 
       },
       "TLS_REQUIRED",
     ],
-    [{ GATEWAY_ADMIN_PASSWORD: "short" }, "ADMIN_PASSWORD_MIN_12_CHARS"],
+    [{ GATEWAY_ADMIN_PASSWORD: "short" }, "ADMIN_PASSWORD_MIN_8_CHARS"],
     [
       {
         GATEWAY_ADMIN_PASSWORD: "",
