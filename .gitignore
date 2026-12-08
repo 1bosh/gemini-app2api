@@ -12,6 +12,9 @@ research/
 .env
 .env.*
 !.env.example
+.opencode/
+Caddyfile
+debug-tool-errors.jsonl*
 *.pem
 *.key
 *.p12

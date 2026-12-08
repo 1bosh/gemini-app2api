@@ -1,0 +1,15 @@
+{
+	admin off
+	auto_https disable_redirects
+	# IP-literal clients may send no SNI; select the configured certificate.
+	default_sni {$GATEWAY_TLS_SERVER_NAME:localhost}
+}
+
+# This server name must match the host in GATEWAY_PUBLIC_ORIGIN.
+https://{$GATEWAY_TLS_SERVER_NAME:localhost} {
+	tls internal
+	encode zstd gzip
+	reverse_proxy gateway:18989 {
+		flush_interval -1
+	}
+}

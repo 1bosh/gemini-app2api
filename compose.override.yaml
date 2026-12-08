@@ -1,0 +1,25 @@
+# LAN deployment overlay (auto-merged by `docker compose up -d`).
+# The gateway refuses plaintext HTTP on a non-loopback origin, so LAN traffic
+# terminates TLS here and is proxied to the gateway over the Compose network.
+services:
+  gateway:
+    environment:
+      GATEWAY_AUTOMATIC_RECOVERY: "${GATEWAY_AUTOMATIC_RECOVERY:-1}"
+  tls:
+    image: caddy:2-alpine
+    init: true
+    restart: unless-stopped
+    environment:
+      GATEWAY_TLS_SERVER_NAME: "${GATEWAY_TLS_SERVER_NAME:-${GATEWAY_LAN_BIND:-localhost}}"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "${GATEWAY_LAN_BIND:-0.0.0.0}:${GATEWAY_LAN_TLS_PORT:-443}:443"
+      - "${GATEWAY_LAN_BIND:-0.0.0.0}:${GATEWAY_LAN_TLS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  caddy-data:
