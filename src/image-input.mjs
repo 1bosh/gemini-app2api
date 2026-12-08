@@ -207,7 +207,7 @@ export function decodeImageBytes(data, mimeType) {
   return { mimeType, data, width, height };
 }
 export function normalizeImageUrl(url, detail, decodedCache) {
-  if (detail !== undefined && detail !== 'auto') fail('UNSUPPORTED_IMAGE_DETAIL');
+  if (detail !== undefined && detail !== null && detail !== 'auto' && detail !== 'low' && detail !== 'high' && detail !== 'original') fail('UNSUPPORTED_IMAGE_DETAIL');
   if (typeof url === 'string' && /^https?:/i.test(url)) return parseRemoteImageUrl(url).href;
   const cached = lookupValidatedCache(decodedCache, url);
   if (cached) return cached.url;

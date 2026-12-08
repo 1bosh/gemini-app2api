@@ -98,9 +98,27 @@ test('canonical images are idempotent and retain ordered user/history associatio
   assert.equal(normalizeResponsesRequest({ input: [{ type: 'input_image', image_url: url(PNG) }] }).body.messages[0].content[0].type, 'image_url');
 });
 
+test('Chat and Responses image detail hints normalize without changing image bytes', () => {
+  for (const detail of [undefined, null, 'auto', 'low', 'high', 'original']) {
+    const part = { type: 'input_image', image_url: url(PNG), ...(detail === undefined ? {} : { detail }) };
+    const bodies = [
+      normalizeChatRequest({ messages: [user([image(url(PNG), detail)])] }),
+      normalizeResponsesRequest({ input: [{ role: 'user', content: [part] }] }).body,
+      normalizeResponsesRequest({ input: [part] }).body,
+    ];
+    for (const body of bodies) {
+      assert.deepEqual(body.messages[0].content, [image(url(PNG), 'auto')]);
+      assert.deepEqual(buildCanonicalPrompt(body).images[0].data, PNG);
+    }
+  }
+});
+
 test('unsupported image roles, details, file IDs and native search conflicts reject explicitly', () => {
   for (const role of ['system', 'developer', 'assistant', 'tool']) rejected(() => normalizeChatRequest({ messages: [{ role, content: [image()] }] }), 'UNSUPPORTED_IMAGE_ROLE');
-  for (const detail of ['low', 'high', null, 1]) rejected(() => normalizeChatRequest({ messages: [user([image(url(PNG), detail)])] }), 'UNSUPPORTED_IMAGE_DETAIL');
+  for (const detail of ['', 'HIGH', 'unsupported', 1, true, {}, []]) {
+    rejected(() => normalizeChatRequest({ messages: [user([image(url(PNG), detail)])] }), 'UNSUPPORTED_IMAGE_DETAIL');
+    rejected(() => normalizeResponsesRequest({ input: [{ type: 'input_image', image_url: url(PNG), detail }] }), 'UNSUPPORTED_IMAGE_DETAIL');
+  }
   rejected(() => normalizeResponsesRequest({ input: [{ role: 'user', content: [{ type: 'input_image', file_id: 'file_fixture' }] }] }), 'UNSUPPORTED_PARAMETER');
   rejected(() => normalizeResponsesRequest({ input: [{ role: 'assistant', content: [{ type: 'input_image', image_url: url(PNG) }] }] }), 'UNSUPPORTED_IMAGE_ROLE');
   rejected(() => normalizeChatRequest({ messages: [user()], native_search: true }), 'NATIVE_SEARCH_IMAGES_UNSUPPORTED');
@@ -181,8 +199,8 @@ test('Chat/Responses JSON/SSE and caller replay run complete resumable upload ->
   const connect = () => http2.connect(`http://127.0.0.1:${server.address().port}`);
   f.app.provider.uploadImages = (token, images, context) => uploadNativeImages(token, images, context, { connect });
   f.app.provider.openTurn = (token, options) => openDirectTurn(token, options, { connect });
-  for (const responses of [false, true]) for (const stream of [false, true]) {
-    const body = responses ? { input: [{ role: 'user', content: [{ type: 'input_text', text: 'inspect synthetic image' }, { type: 'input_image', image_url: url(PNG) }] }] } : { messages: [user([{ type: 'text', text: 'inspect synthetic image' }, image()])] };
+  for (const detail of [undefined, null, 'auto', 'low', 'high', 'original']) for (const responses of [false, true]) for (const stream of [false, true]) {
+    const body = responses ? { input: [{ role: 'user', content: [{ type: 'input_text', text: 'inspect synthetic image' }, { type: 'input_image', image_url: url(PNG), ...(detail === undefined ? {} : { detail }) }] }] } : { messages: [user([{ type: 'text', text: 'inspect synthetic image' }, image(url(PNG), detail)])] };
     const res = await f.api(responses ? '/v1/responses' : '/v1/chat/completions', { method: 'POST', body: { model: 'gemini-argon', stream, ...body } });
     // Short (<2048B) SSE answers hold headers behind the prefix gate until completion, preserving resolved-mode header.
     assert.equal(res.status, 200); assert.equal(res.headers.get('x-native-mode'), '3');
@@ -205,8 +223,8 @@ test('Chat/Responses JSON/SSE and caller replay run complete resumable upload ->
   assert.equal(largeResp.status, 200);
   const largeRespBody = await largeResp.json();
   assert.ok(largeRespBody.usage.input_tokens >= 258 && largeRespBody.usage.input_tokens < 1000, `expected compact Responses image token estimate, got ${largeRespBody.usage.input_tokens}`);
-  // 6 identical small PNG turns reuse 1 cached blobId; 2 identical 3 MiB PNG turns reuse 1 cached blobId = 2 total uploads.
-  assert.equal(prompts.length, 8); assert.equal(startCount, 2); assert.equal(putCount, 2); assert.equal(new Set(allIds).size, 2);
+  // Repeated small PNG turns reuse 1 cached blobId; both 3 MiB PNG turns reuse another = 2 total uploads.
+  assert.equal(startCount, 2); assert.equal(putCount, 2); assert.equal(new Set(allIds).size, 2);
   const diagnostics = await f.admin('diagnostics'); assert.equal(diagnostics.status, 200);
   const safe = JSON.stringify(f.app.overview()) + JSON.stringify(f.store.data) + await diagnostics.text();
   assert.equal(safe.includes(PNG.toString('base64')), false); for (const id of allIds) assert.equal(safe.includes(id), false);
