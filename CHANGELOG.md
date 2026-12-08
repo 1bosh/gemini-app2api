@@ -2,6 +2,11 @@
 
 Release notes for Gemini App2API.
 
+## Unreleased
+
+### Downstream customizations
+- **Admin password minimum lowered from `12` to `8` characters** (`src/gateway/state.mjs`, `.env.example`, `docs/OPERATIONS.md`, trilingual READMEs): `ADMIN_PASSWORD_MIN_12_CHARS` is now `ADMIN_PASSWORD_MIN_8_CHARS` and the bound comes from `ADMIN_PASSWORD_MIN_CHARS`. Login throttling (8 attempts per minute per source address) is unchanged.
+
 ## 1.19.1 — 2026-12-21
 
 ### Veo Async Polling & Multi-Account Paid Pool Failover, Implicit Read-Only Google Grounding (#60), OAuth Diagnostics & Granted Scopes (#59), Deterministic Quota Row Order, and Multimodal 1014 Continuation Grace (`pi-gemini-app@0.1.35`, `openclaw-gemini-app@0.1.31`, `opencode-gemini-app@0.1.27`, `mcp-gemini-app@0.2.1`, `gemini-app-cli@0.1.20`, `agy-gemini-app@0.3.1`)
