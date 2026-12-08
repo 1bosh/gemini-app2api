@@ -592,9 +592,9 @@ export function normalizeDocumentFile(file, decodedCache) {
   }
   return { file_data: decoded.url, ...(filename ? { filename } : {}) };
 }
-const SUPPORTED_IMAGE_DETAIL_SET = new Set(['auto', 'high', 'low']);
+const SUPPORTED_IMAGE_DETAIL_SET = new Set(['auto', 'high', 'low', 'original']);
 export function isSupportedImageDetail(detail) {
-  return detail === undefined || SUPPORTED_IMAGE_DETAIL_SET.has(detail);
+  return detail === undefined || detail === null || SUPPORTED_IMAGE_DETAIL_SET.has(detail);
 }
 export function normalizeImageUrl(url, detail, decodedCache) {
   if (!isSupportedImageDetail(detail)) fail('UNSUPPORTED_IMAGE_DETAIL');

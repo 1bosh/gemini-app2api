@@ -72,8 +72,8 @@ test('canonical images are idempotent and retain ordered user/history associatio
 
 test('unsupported image roles, details, file IDs and native search conflicts reject explicitly', () => {
   for (const role of ['system', 'developer', 'assistant', 'tool']) rejected(() => normalizeChatRequest({ messages: [{ role, content: [image()] }] }), 'UNSUPPORTED_IMAGE_ROLE');
-  for (const detail of ['original', 'medium', '', null, 1, {}]) rejected(() => normalizeChatRequest({ messages: [user([image(url(PNG), detail)])] }), 'UNSUPPORTED_IMAGE_DETAIL');
-  for (const detail of ['auto', 'high', 'low']) {
+  for (const detail of ['medium', '', 'HIGH', 1, {}]) rejected(() => normalizeChatRequest({ messages: [user([image(url(PNG), detail)])] }), 'UNSUPPORTED_IMAGE_DETAIL');
+  for (const detail of ['auto', 'high', 'low', 'original', null]) {
     const chatBody = normalizeChatRequest({ messages: [user([image(url(PNG), detail)])] });
     assert.equal(chatBody.messages[0].content[0].image_url.detail, 'auto');
     assert.deepEqual(buildCanonicalPrompt(chatBody).images.map(x => x.data), [PNG]);

@@ -222,11 +222,11 @@ test('OpenCode media normalization: uploads 5-modality mixed attachments in orde
   }
 
   const pdfDataUrl = `data:application/pdf;base64,${pdf}`;
-  for (const detail of ['high', 'low']) {
+  for (const detail of ['high', 'low', 'original', null]) {
     const wrappedRes = await send([{ type: 'image_url', image_url: { url: pdfDataUrl, detail } }]);
     assert.equal(wrappedRes.status, 200, `image_url PDF wrapper with detail=${detail} must succeed`);
   }
-  assert.equal((await send([{ type: 'image_url', image_url: { url: pdfDataUrl, detail: 'original' } }])).status, 400);
+  assert.equal((await send([{ type: 'image_url', image_url: { url: pdfDataUrl, detail: 'medium' } }])).status, 400);
 
   for (const bad of [
     { type: 'audio_url', audio_url: { url: 'https://example.invalid/audio.wav' } },
