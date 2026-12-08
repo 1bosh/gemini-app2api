@@ -172,13 +172,14 @@ export function validateSettings(input, { partial = false } = {}) {
   }
   return input;
 }
+const ADMIN_PASSWORD_MIN_CHARS = 8;
 function passwordRecord(password) {
   if (
     typeof password !== "string" ||
-    password.length < 12 ||
+    password.length < ADMIN_PASSWORD_MIN_CHARS ||
     password.length > 256
   )
-    throw fault("ADMIN_PASSWORD_MIN_12_CHARS");
+    throw fault("ADMIN_PASSWORD_MIN_8_CHARS");
   const salt = crypto.randomBytes(24).toString("hex");
   return { salt, hash: crypto.scryptSync(password, salt, 64).toString("hex") };
 }
@@ -520,7 +521,7 @@ export class StateStore {
     this._fallbackProfile = fallbackProfile;
     this.directory = path.resolve(directory);
     const configuredPassword = adminPassword === "" ? undefined : adminPassword;
-    if (typeof configuredPassword === "string" && !configuredPassword.trim()) throw fault("ADMIN_PASSWORD_MIN_12_CHARS");
+    if (typeof configuredPassword === "string" && !configuredPassword.trim()) throw fault("ADMIN_PASSWORD_MIN_8_CHARS");
     this.runtimeAdmin = configuredPassword === undefined
       ? null
       : passwordRecord(configuredPassword);

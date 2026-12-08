@@ -78,7 +78,7 @@ npm start
 
 Both the server and CLI load `.env` from the working directory when present (or from `GATEWAY_ENV_FILE`, failing closed if an explicit path is missing; process environment variables take precedence). Dotenv files must be regular files owned by the current user with mode `0600`, non-symlink/non-hardlink, and at most `64 KiB`. Never commit real `.env` files.
 
-Set `GATEWAY_ADMIN_PASSWORD` to a unique `12–256` character password to require sign-in. Leaving it empty skips the password prompt **only when bound to loopback with a loopback public origin** (still enforcing `HttpOnly`/`SameSite` session cookies, `Origin`, and CSRF checks on mutations, and still requiring Bearer API keys on `/v1/*`). Do not use passwordless admin mode on shared multi-user hosts; non-loopback binds or remote origins without a password fail startup with `ADMIN_PASSWORD_REQUIRED_FOR_REMOTE`.
+Set `GATEWAY_ADMIN_PASSWORD` to a unique `8–256` character password to require sign-in. Leaving it empty skips the password prompt **only when bound to loopback with a loopback public origin** (still enforcing `HttpOnly`/`SameSite` session cookies, `Origin`, and CSRF checks on mutations, and still requiring Bearer API keys on `/v1/*`). Do not use passwordless admin mode on shared multi-user hosts; non-loopback binds or remote origins without a password fail startup with `ADMIN_PASSWORD_REQUIRED_FOR_REMOTE`.
 
 ### Optional: overriding the default OAuth client profile
 
@@ -109,7 +109,7 @@ Open `/admin/` → sign in → **Accounts** → **Google sign-in**, and complete
 | Setting | Default / behavior |
 |---|---|
 | `GATEWAY_DATA_DIR` | Private state directory (default `~/.gemini-app2api`, mode `0700`) |
-| `GATEWAY_ADMIN_PASSWORD` | Runtime admin password (`12–256` chars); empty skips password prompt on loopback only, mandatory for remote origins |
+| `GATEWAY_ADMIN_PASSWORD` | Runtime admin password (`8–256` chars); empty skips password prompt on loopback only, mandatory for remote origins |
 | `GATEWAY_ENV_FILE` | Optional explicit dotenv path (`0600`, `<= 64 KiB`); process environment overrides file values |
 | `GATEWAY_HOST` / `PORT` | `127.0.0.1` / `18989` |
 | `GATEWAY_PUBLIC_ORIGIN` | Exact external browser origin (`https://...` or loopback `http://...`, no path/query/credentials) |
@@ -145,7 +145,7 @@ Client retries remain caller-controlled: the gateway never records a local repla
 
 ```sh
 # Read admin password privately without saving it in shell history:
-read -r -s -p 'Runtime admin password (>= 12 chars): ' GATEWAY_ADMIN_PASSWORD; echo
+read -r -s -p 'Runtime admin password (>= 8 chars): ' GATEWAY_ADMIN_PASSWORD; echo
 export GATEWAY_ADMIN_PASSWORD
 
 docker compose build
@@ -192,7 +192,7 @@ Disable response buffering on reverse proxies (for example `proxy_buffering off`
 | Code / symptom | Action / 處理方式 |
 |---|---|
 | `/ready` `503` `ACCOUNT_OR_PROFILE_REQUIRED` | Open `/admin/`, complete Google sign-in, and enable at least one eligible account (or import a custom OAuth profile before signing in if using explicit overrides). / 前往 `/admin/` 完成 Google 登入並啟用至少一個合資格帳戶。 |
-| `ADMIN_PASSWORD_REQUIRED_FOR_REMOTE` | Set `GATEWAY_ADMIN_PASSWORD` (`12–256` chars) in private `.env` or environment before non-loopback or HTTPS proxy use. |
+| `ADMIN_PASSWORD_REQUIRED_FOR_REMOTE` | Set `GATEWAY_ADMIN_PASSWORD` (`8–256` chars) in private `.env` or environment before non-loopback or HTTPS proxy use. |
 | `UNSAFE_ENV_FILE` | Ensure `.env` is owned by the current user, mode `0600`, regular file (no symlink/hardlink), and `<= 64 KiB`. |
 | `UNSAFE_STATE_PERMISSIONS` | Verify `GATEWAY_DATA_DIR` is mode `0700` and state files are mode `0600` owned by the current user. / 檢查專用資料目錄與檔案權限。 |
 | `STATE_IN_USE` | Another live gateway process holds the exclusive kernel lock (or a live pre-`v1.3.4` same-host PID lock) on this `GATEWAY_DATA_DIR`, or `runtime.lock` is an unsafe/malformed filesystem object (symlink, hardlink, FIFO, non-PID content, wrong owner/mode). Stop the other running instance or inspect/remove an unsafe lock object. Dead `0600` PID `runtime.lock` files from `SIGKILL` or restarted `v1.3.4+` containers are reclaimed automatically on startup; when upgrading from `<= v1.3.3` across separate container PID namespaces sharing one volume, stop the older container first. |

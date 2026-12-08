@@ -63,7 +63,7 @@ npm start
 
 ```sh
 git clone https://github.com/ShawTim/gemini-app2api.git && cd gemini-app2api
-read -r -s -p 'Admin password (>= 12 chars): ' GATEWAY_ADMIN_PASSWORD; echo
+read -r -s -p 'Admin password (>= 8 chars): ' GATEWAY_ADMIN_PASSWORD; echo
 export GATEWAY_ADMIN_PASSWORD && docker compose up -d --build
 ```
 
@@ -71,7 +71,7 @@ export GATEWAY_ADMIN_PASSWORD && docker compose up -d --build
 <summary><strong>Or run pre-built GHCR image directly (<code>linux/amd64</code> &amp; <code>linux/arm64</code>)</strong></summary>
 
 ```sh
-read -r -s -p 'Admin password (>= 12 chars): ' GATEWAY_ADMIN_PASSWORD; echo
+read -r -s -p 'Admin password (>= 8 chars): ' GATEWAY_ADMIN_PASSWORD; echo
 docker run -d --name gemini-app2api --init --restart unless-stopped \
   -p 127.0.0.1:18989:18989 -p 127.0.0.1:18765:18765 \
   -v gemini-gateway-state:/data \
