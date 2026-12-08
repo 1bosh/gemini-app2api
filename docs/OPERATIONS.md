@@ -171,6 +171,22 @@ GATEWAY_PUBLISHED_PORT=28989
 
 如需更改對外連接埠，可在私密 `.env` 設定 `GATEWAY_PUBLISHED_PORT=28989`，Compose 會自動同步對映（`127.0.0.1:28989:18989`，預設僅發佈 IPv4 loopback）與 `GATEWAY_PUBLIC_ORIGIN`（容器內部仍監聽 `18989`）。共用同一個 Docker Compose 網路的其他容器可直接連內部埠 `http://gateway:18989/v1`（或 `http://<service-name>:18989/v1`）與 `/health`、`/ready`；於支援主機 loopback 路由的 Docker Desktop 上，獨立容器應連向對外發布埠 `http://host.docker.internal:28989/v1`（原生 Linux 引擎預設不提供 `host.docker.internal` 亦未必能經 `host-gateway` 存取 `127.0.0.1` 綁定埠）。跨 namespace（如 `gateway.default`）、自訂叢集網域或全域 IPv6 Pod IP 的 `/health` / `/ready` 探針，請於 Kubernetes probe 設定 `Host: localhost` header 或設定 `GATEWAY_ALLOWED_PROBE_HOSTS`。`/admin/*` 的 `Host`/`Origin` 白名單僅針對 `GATEWAY_PUBLIC_ORIGIN`（且僅當其為 `http://` loopback 時包含同埠之 `127.0.0.1` / `localhost` / `[::1]`），旨在提供瀏覽器防 DNS rebinding 與 CSRF 保護，並非取代密碼驗證或網路防火牆的邊界。OAuth callback 固定為本機 `18765`，遠端主機請透過 SSH port forwarding 完成登入，切勿公開曝露 `18765`。容器以 `uid 1000`、唯讀根目錄、獨立 `/data` volume 與 `16 MiB` `noexec,nosuid` `/tmp` 運行；停止服務請用 `docker compose stop`，避免誤用 `down -v` 刪除持久化憑證。
 
+## LAN HTTPS Compose overlay
+
+The downstream `deploy` branch includes `compose.override.yaml`, automatically merged by Docker Compose to add a Caddy TLS proxy and enable automatic recovery. For a fresh checkout, copy `Caddyfile.example` to the ignored local `Caddyfile` and configure the following in your private `.env`:
+
+```dotenv
+GATEWAY_LAN_BIND=192.0.2.10
+GATEWAY_TLS_SERVER_NAME=192.0.2.10
+GATEWAY_PUBLIC_ORIGIN=https://192.0.2.10
+```
+
+Replace the documentation IP with your server's address and set a strong `GATEWAY_ADMIN_PASSWORD`. `GATEWAY_TLS_SERVER_NAME` is the certificate hostname or IP; it defaults to `GATEWAY_LAN_BIND`, then `localhost`. If binding to `0.0.0.0` or using a DNS name, set the server name explicitly. `GATEWAY_LAN_TLS_PORT` defaults to `443`; include a non-default external port in `GATEWAY_PUBLIC_ORIGIN`.
+
+The example uses Caddy's internal CA. Trust its public root certificate on clients; never export the CA private key. The `default_sni` setting supports clients connecting to IP literals without SNI. Existing local `Caddyfile` customizations remain local and are not overwritten by Git updates.
+
+Run `docker compose up -d --build --wait` after configuring the files. To use only the upstream loopback deployment without the LAN overlay, explicitly use `docker compose -f compose.yaml up -d --build --wait`. Never run `docker compose down -v` during updates: account state and the local CA are in persistent volumes.
+
 ## Remote access with TLS / 遠端 TLS
 
 Run the gateway bound to `127.0.0.1:18989` behind a same-host TLS reverse proxy, and set `GATEWAY_PUBLIC_ORIGIN=https://gateway.example.test` plus a strong `GATEWAY_ADMIN_PASSWORD`. Public plaintext HTTP origins are rejected. Never add permissive CORS headers, trust unverified forwarded `Host` headers, cache `/admin/*`, or expose OAuth port `18765` to the internet.
