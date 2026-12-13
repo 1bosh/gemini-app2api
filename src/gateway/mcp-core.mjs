@@ -1,6 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { MODEL_SPECS, canonicalModel, isNativeYoutubeModeAllowed, extractPublicYouTubeVideoId } from '../openai-contract.mjs';
 import { decodeImageDataUrl } from '../image-input.mjs';
+import {
+  IMAGE_GEN_ASPECT_RATIOS,
+  MAX_IMAGE_GEN_REFERENCE_IMAGES,
+  normalizeImageGenerationRequest,
+} from './native-image-generation.mjs';
 
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze([
   '2025-06-18',
@@ -20,7 +25,7 @@ export const MCP_THINKING_LEVEL_MAP = Object.freeze({
   xhigh: 2,
 });
 
-export function buildMcpToolDefinitions({ allowLocalImagePaths = false, models = Object.keys(MODEL_SPECS), includeYoutube = false } = {}) {
+export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOutputPath = false, models = Object.keys(MODEL_SPECS), includeYoutube = false } = {}) {
   const imageItemProperties = {
     url: {
       type: 'string',
@@ -143,6 +148,48 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, models =
           },
         ]
       : []),
+    {
+      name: 'gemini_generate_image',
+      description:
+        'Generate or edit a high-resolution image using Gemini App native Nano Banana (Imagen) with temporaryChat: true (leaves no conversation history). Supports optional reference images for editing and aspect ratios.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['prompt'],
+        properties: {
+          prompt: {
+            type: 'string',
+            description: 'Description of the image to generate, or editing instructions when reference `images` are provided.',
+          },
+          aspect_ratio: {
+            type: 'string',
+            enum: [...IMAGE_GEN_ASPECT_RATIOS],
+            description: 'Optional output aspect ratio (e.g. "1:1", "16:9", "9:16", "4:3", "3:4").',
+          },
+          images: {
+            type: 'array',
+            maxItems: MAX_IMAGE_GEN_REFERENCE_IMAGES,
+            description: allowLocalImagePaths
+              ? `Optional reference images (up to ${MAX_IMAGE_GEN_REFERENCE_IMAGES} PNG/JPEG/WebP/GIF files or data:image/... URLs) for image editing or style reference.`
+              : `Optional reference images (up to ${MAX_IMAGE_GEN_REFERENCE_IMAGES} inline PNG/JPEG/WebP/GIF data:image/... URLs) for image editing or style reference.`,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: imageItemProperties,
+            },
+          },
+          ...(allowOutputPath
+            ? {
+                output_path: {
+                  type: 'string',
+                  description:
+                    'Optional local file path where the generated image should be saved (defaults to a temporary file in the system temp directory).',
+                },
+              }
+            : {}),
+        },
+      },
+    },
     {
       name: 'gemini_quota',
       description:
@@ -293,6 +340,58 @@ export function normalizeGeminiYoutubeArgs(args) {
   };
 }
 
+export function normalizeGeminiGenerateImageArgs(
+  args,
+  { allowOutputPath = false, allowAutoModel = false, maxPromptBytes, defaultModel = 'nano-banana', loadReferenceImages } = {},
+) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
+  }
+  const outputPath = args.output_path === undefined || args.output_path === null
+    ? null
+    : typeof args.output_path === 'string' && args.output_path.trim()
+      ? args.output_path.trim()
+      : (() => {
+          throw Object.assign(new Error('`output_path` must be a non-empty string'), { code: 'INVALID_ARGUMENTS' });
+        })();
+  if (outputPath && !allowOutputPath) {
+    throw Object.assign(
+      new Error('`output_path` is only supported in local stdio MCP mode, not on HTTP /mcp.'),
+      { code: 'OUTPUT_PATH_DISABLED' },
+    );
+  }
+  let rawImages;
+  if (args.images !== undefined) {
+    if (!Array.isArray(args.images)) {
+      throw Object.assign(new Error('`images` must be an array'), { code: 'INVALID_ARGUMENTS' });
+    }
+    if (args.images.length > MAX_IMAGE_GEN_REFERENCE_IMAGES) {
+      throw Object.assign(
+        new Error(`Too many reference images (max ${MAX_IMAGE_GEN_REFERENCE_IMAGES})`),
+        { code: 'IMAGE_COUNT_EXCEEDED' },
+      );
+    }
+    rawImages = loadReferenceImages
+      ? loadReferenceImages(args.images)
+      : loadInlineOnlyImageParts(args.images).map((part) => part.image_url.url);
+  }
+  const normalized = normalizeImageGenerationRequest(
+    {
+      prompt: args.prompt,
+      model: defaultModel,
+      ...(args.aspect_ratio !== undefined ? { aspect_ratio: args.aspect_ratio } : {}),
+      ...(rawImages !== undefined ? { images: rawImages } : {}),
+    },
+    {
+      maxReferenceImages: MAX_IMAGE_GEN_REFERENCE_IMAGES,
+      defaultModel,
+      allowAutoModel,
+      ...(maxPromptBytes !== undefined ? { maxPromptBytes } : {}),
+    },
+  );
+  return { ...normalized, outputPath };
+}
+
 export function loadInlineOnlyImageParts(images) {
   if (images === undefined) return [];
   if (!Array.isArray(images)) {
@@ -346,7 +445,9 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
     const exp = caps.experimental && typeof caps.experimental === 'object' ? caps.experimental : null;
     return Boolean(
       (ext && Object.hasOwn(ext, 'io.modelcontextprotocol/ui') && ext['io.modelcontextprotocol/ui']) ||
-      (exp && Object.hasOwn(exp, 'io.modelcontextprotocol/ui') && exp['io.modelcontextprotocol/ui']),
+      (exp && Object.hasOwn(exp, 'io.modelcontextprotocol/ui') && exp['io.modelcontextprotocol/ui']) ||
+      (ext && Object.hasOwn(ext, 'com.google.antigravity/ui') && ext['com.google.antigravity/ui']) ||
+      (exp && Object.hasOwn(exp, 'com.google.antigravity/ui') && exp['com.google.antigravity/ui']),
     );
   }
 

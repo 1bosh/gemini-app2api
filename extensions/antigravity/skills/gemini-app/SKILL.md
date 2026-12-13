@@ -1,6 +1,6 @@
 ---
 name: gemini-app
-description: Use your separate Google Gemini App subscription quota (Gemini 4 Neon, Carbon, Hydrogen, Google Search, and image/GIF inspection) from Antigravity App or CLI via mcp-gemini-app with one-click UI OAuth sign-in and live quota panels.
+description: Use your separate Google Gemini App subscription quota (Gemini 4 Neon, Carbon, Hydrogen, Google Search, image/GIF inspection, and Nano Banana image generation/editing) from Antigravity App or CLI via mcp-gemini-app with one-click UI OAuth sign-in, live quota panels, and a bundled worker subagent.
 ---
 
 # Gemini App (Antigravity Plugin)
@@ -22,11 +22,12 @@ Use this skill when the user wants to:
 |---|---|
 | Second-opinion code review, architecture audit, long-context analysis, multimodal PNG/JPEG/WebP/GIF inspection | `ask_gemini` (`model: "gemini-neon"` or `"gemini-carbon"` for eligible Pro/Ultra accounts; `"gemini-hydrogen"` for fast turns / Plus accounts; `"thinking_level": 2` for deep work) |
 | Live public web search with verified citations | `gemini_search` (automatically routes through `gemini-hydrogen` at `thinking_level: 1`) |
+| Native image generation & reference-image editing (Nano Banana) | `gemini_generate_image` (`prompt`, optional `aspect_ratio`, up to 4 reference `images`, optional `output_path`; runs with `temporaryChat: true` so no chat history is left behind) |
 | Check subscription tier & rolling quota windows | `gemini_quota` or `gemini_account` |
 
 ### Subagent Offload Pattern (Save Primary Antigravity Quota)
 
-For large reviews or research tasks, keep the main conversation lean by delegating to a lightweight `flash` subagent with MCP tools enabled that calls `ask_gemini` / `gemini_search` and returns a concise synthesis.
+This plugin bundles a dedicated **`gemini-app-worker`** subagent (`agents/gemini-app-worker.md`). For large code reviews, research tasks, or image generation, delegate to `gemini-app-worker` (with `Model: "flash"`) so the main conversation stays lean while heavy work runs on your Gemini App subscription quota.
 
 ## 3. Tier & Feature Boundaries
 

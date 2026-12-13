@@ -92,7 +92,7 @@ test('MCP stdio server handles initialize, ping, tools/list, invalid JSON, unkno
   assert.deepEqual(lines.find((l) => l.id === 2).result, {});
   assert.deepEqual(
     lines.find((l) => l.id === 3).result.tools.map((t) => t.name),
-    ['ask_gemini', 'gemini_search', 'gemini_quota', 'gemini_account'],
+    ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account'],
   );
   assert.equal(lines.find((l) => l.id === 4).error.code, -32601);
   assert.equal(lines.find((l) => l.id === null).error.code, -32700);
@@ -853,7 +853,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   const initPlain = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
   assert.deepEqual(initPlain.result.capabilities, { tools: {}, resources: {} });
   const plainTools = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.deepEqual(plainTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_quota', 'gemini_account']);
+  assert.deepEqual(plainTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account']);
   const blockedUiCall = await serverPlain.handleMessage({
     jsonrpc: '2.0',
     id: 3,
@@ -875,7 +875,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   });
   assert.deepEqual(initApp.result.capabilities, { tools: {}, resources: {} });
   const appTools = await server.handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
-  assert.deepEqual(appTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action']);
+  assert.deepEqual(appTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action']);
 
   const listRes = await server.handleMessage({ jsonrpc: '2.0', id: 12, method: 'resources/list' });
   assert.equal(listRes.result.resources.length, 1);

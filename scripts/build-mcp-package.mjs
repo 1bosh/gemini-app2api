@@ -48,6 +48,7 @@ export const ALLOWED_MCP_RUNTIME_FILES = Object.freeze([
   'src/gateway/mcp-core.mjs',
   'src/gateway/native-diagnostic.mjs',
   'src/gateway/native-evidence.mjs',
+  'src/gateway/native-image-generation.mjs',
   'src/gateway/native-response-limits.mjs',
   'src/gateway/native-search-citations.mjs',
   'src/gateway/native-search-diagnostic.mjs',

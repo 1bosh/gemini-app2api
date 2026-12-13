@@ -1,8 +1,15 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { NativeDirectProvider } from '../../src/native-provider.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from '../../src/gateway/native-transport.mjs';
 import { runNativeToolTurn } from '../../src/gateway/native-search-diagnostic.mjs';
+import {
+  runNativeImageGeneration,
+  downloadGeneratedImage as defaultDownloadGeneratedImage,
+} from '../../src/gateway/native-image-generation.mjs';
+import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
 import { createValidatedImageCache, decodeImageBytes, decodeImageDataUrl, MAX_IMAGE_BYTES } from '../../src/image-input.mjs';
@@ -21,6 +28,7 @@ import {
   normalizeAskGeminiArgs,
   normalizeGeminiSearchArgs,
   normalizeGeminiYoutubeArgs,
+  normalizeGeminiGenerateImageArgs,
   formatMcpCitationsMarkdown,
   MAX_MCP_TOOL_IMAGES,
 } from '../../src/gateway/mcp-core.mjs';
@@ -52,6 +60,7 @@ const ACCOUNT_ENTRYPOINT_META = Object.freeze({
 function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
   const base = buildMcpToolDefinitions({
     allowLocalImagePaths: true,
+    allowOutputPath: true,
     includeYoutube,
     models: ALLOWED_DIRECT_MODELS,
   }).map((tool) =>
@@ -391,9 +400,61 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
     const detail = upstreamMessage ? ` (upstream: ${upstreamMessage})` : '';
     return `Google rejected the request (${code})${detail}. Try \`gemini-auto\` or reconnect with \`${loginCommand} --accept-terms\` if native Gemini Terms of Service have not been accepted.`;
   }
-  const msg = err?.message || String(err || 'Unknown error');
+  const msg = err?.publicMessage || err?.message || String(err || 'Unknown error');
   const base = code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
   return upstreamMessage ? `${base} (upstream: ${upstreamMessage})` : base;
+}
+
+const MAX_INLINE_MCP_IMAGE_BYTES = 512 * 1024;
+
+async function saveGeneratedImageFile(bytes, mimeType, requestedPath, defaultDir) {
+  const ext = NATIVE_ATTACHMENT_EXTENSIONS[mimeType] || 'jpg';
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  const nonBlock = fs.constants.O_NONBLOCK || 0;
+  // Create-only semantics (O_EXCL) prevent truncating or overwriting existing files,
+  // hard-linked files, symlinks, or blocking on special files like FIFOs.
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow | nonBlock;
+  let targetPath;
+  if (requestedPath) {
+    if (requestedPath.includes('\0')) {
+      throw Object.assign(new Error('Invalid `output_path`: contains NUL byte'), { code: 'INVALID_OUTPUT_PATH' });
+    }
+    targetPath = path.resolve(requestedPath);
+    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+  } else {
+    await fs.promises.mkdir(defaultDir, { recursive: true, mode: 0o700 });
+    const stamp = Date.now();
+    const rand = crypto.randomBytes(4).toString('hex');
+    targetPath = path.join(defaultDir, `gemini-img-${stamp}-${rand}.${ext}`);
+  }
+  let handle;
+  try {
+    handle = await fs.promises.open(targetPath, flags, 0o600);
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw Object.assign(new Error(`Output path is not a regular file: ${targetPath}`), {
+        code: 'INVALID_OUTPUT_PATH',
+      });
+    }
+    await handle.writeFile(bytes);
+    return targetPath;
+  } catch (err) {
+    if (err?.code === 'INVALID_OUTPUT_PATH') throw err;
+    if (err?.code === 'EEXIST') {
+      throw Object.assign(
+        new Error(`Refusing to overwrite existing file at ${targetPath}; choose a new output_path.`),
+        { code: 'OUTPUT_FILE_EXISTS', cause: err },
+      );
+    }
+    throw Object.assign(new Error(`Failed to save generated image to ${targetPath}: ${err?.message || err}`), {
+      code: 'IMAGE_SAVE_FAILED',
+      cause: err,
+    });
+  } finally {
+    try {
+      await handle?.close();
+    } catch {}
+  }
 }
 
 export function createMcpToolHandlers({
@@ -402,6 +463,8 @@ export function createMcpToolHandlers({
   loginCommand = 'npx mcp-gemini-app login',
   openTurn = defaultOpenDirectTurn,
   uploadImages,
+  downloadGeneratedImage = defaultDownloadGeneratedImage,
+  defaultOutputDir = path.join(os.tmpdir(), 'gemini-app-images'),
   deleteConversation,
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
@@ -819,6 +882,115 @@ export function createMcpToolHandlers({
     };
   }
 
+  async function handleGeminiGenerateImage(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Image generation was cancelled.'), { code: 'REQUEST_CANCELLED', status: 499 });
+    }
+    const effectiveTimeout = reqTimeoutMs ?? timeoutMs;
+    const deadlineAt = Date.now() + effectiveTimeout;
+    const rawImages = Array.isArray(args?.images) ? args.images : undefined;
+    let loadedImages;
+    if (rawImages !== undefined) {
+      const list = validateImageEntryList(rawImages);
+      loadedImages = [];
+      for (const item of list) {
+        const entry = parseImageEntry(item);
+        if (entry.kind === 'url') {
+          loadedImages.push(entry.value);
+        } else {
+          const bytes = await readLocalImageBoundedAsync(entry.value);
+          const mimeType = detectImageMime(bytes, entry.value);
+          loadedImages.push({ data: bytes, mimeType });
+        }
+      }
+    }
+    const cred = await authManager.getValidCredential({ signal });
+    const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
+    const defaultModel = confirmedTier === 'free' ? 'gemini-auto' : 'nano-banana';
+    const normalized = normalizeGeminiGenerateImageArgs(
+      { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
+      {
+        allowOutputPath: true,
+        allowAutoModel: true,
+        defaultModel,
+        loadReferenceImages: (items) => items,
+      },
+    );
+
+    const refreshSameAccount = async () => {
+      const refreshed = await authManager.getValidCredential({
+        signal,
+        forceRefresh: true,
+        expectedAccountEpoch: cred.accountEpoch,
+      });
+      return refreshed.access;
+    };
+
+    const runOnce = (accessToken, allowDownloadRefresh) =>
+      runNativeImageGeneration(accessToken, normalized, {
+        signal,
+        deadlineAt,
+        timeoutMs: Math.max(1, deadlineAt - Date.now()),
+        ...(allowDownloadRefresh ? { refreshAccessToken: refreshSameAccount } : {}),
+        ...(uploadImages ? { uploadImages } : {}),
+        openTurn,
+        downloadImage: downloadGeneratedImage,
+      });
+
+    let result;
+    try {
+      result = await runOnce(cred.access, true);
+    } catch (err) {
+      // Only retry full generation on pre-generation auth failures; never replay a committed generation.
+      if (!err?.generationCommitted && err?.code === 'NATIVE_PERMISSION_OR_AUTH' && !signal?.aborted && Date.now() < deadlineAt) {
+        const freshAccess = await refreshSameAccount();
+        result = await runOnce(freshAccess, false);
+      } else {
+        throw err;
+      }
+    }
+
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Image generation was cancelled before saving file.'), {
+        code: 'REQUEST_CANCELLED',
+        status: 499,
+      });
+    }
+
+    const first = result.images[0];
+    const savedPath = await saveGeneratedImageFile(
+      first.data,
+      first.mimeType,
+      normalized.outputPath,
+      defaultOutputDir,
+    );
+    const lines = [
+      `Generated image saved to: ${savedPath}`,
+      `Dimensions: ${first.width}x${first.height} (${first.mimeType}, ${first.data.length} bytes)`,
+      ...(result.attribution ? [`Model: ${result.attribution}`] : []),
+    ];
+    const content = [{ type: 'text', text: lines.join('\n') }];
+    if (first.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
+      content.push({
+        type: 'image',
+        data: first.data.toString('base64'),
+        mimeType: first.mimeType,
+      });
+    }
+    return {
+      content,
+      _meta: {
+        path: savedPath,
+        mimeType: first.mimeType,
+        width: first.width,
+        height: first.height,
+        bytes: first.data.length,
+        model: result.model,
+        ...(result.attribution ? { attribution: result.attribution } : {}),
+      },
+    };
+  }
+
   async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const quota = await fetchLiveQuotaSnapshot({ signal, timeoutMs: reqTimeoutMs });
     const tierLabel = SUBSCRIPTION_LABELS[quota.subscriptionInfo?.tier] || quota.subscriptionInfo?.tier || 'Unknown';
@@ -1014,6 +1186,7 @@ export function createMcpToolHandlers({
         }
         return await handleGeminiYoutube(args, { signal });
       }
+      if (name === 'gemini_generate_image') return await handleGeminiGenerateImage(args, { signal });
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
       if (name === 'gemini_account') return await handleGeminiAccount(args, { signal });
       if (name === 'gemini_account_ui_action') {
@@ -1054,6 +1227,7 @@ export function createMcpToolHandlers({
     handleAskGemini,
     handleGeminiSearch,
     handleGeminiYoutube,
+    handleGeminiGenerateImage,
     handleGeminiQuota,
     handleGeminiAccount,
     handleGeminiAccountUiAction,
