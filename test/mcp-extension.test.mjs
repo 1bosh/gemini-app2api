@@ -1083,49 +1083,58 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
     image: true,
     search: true,
     youtube: false,
-    worker: true,
   });
+  assert.equal(agyStore.readState().defaultModel, 'auto');
 
   agyStore.setFeature('image', false);
   agyStore.setFeature('youtube', true);
+  agyStore.setDefaultModel('gemini-hydrogen');
   assert.equal(fs.statSync(settingsPath).mode & 0o777, 0o600);
   // Separate profile stays at defaults
   assert.deepEqual(defaultStore.readState().features, {
     image: true,
     search: true,
     youtube: false,
-    worker: true,
   });
+  assert.equal(defaultStore.readState().defaultModel, 'auto');
   // Fresh store instance reloads persisted profile
   const agyReloaded = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
   assert.deepEqual(agyReloaded.readState().features, {
     image: false,
     search: true,
     youtube: true,
-    worker: true,
   });
+  assert.equal(agyReloaded.readState().defaultModel, 'gemini-hydrogen');
+  // Invalid defaultModel rejects cleanly
+  assert.throws(() => agyStore.setDefaultModel('not-a-model'), { code: 'INVALID_MODEL' });
 
-  // 2. Profile-level corrupt flag fails closed and blocks setFeature until resetFeatures()
+  // 2. Legacy unknown key (e.g. removed `worker` toggle) is ignored safely; corrupt flag fails closed
   const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-  raw.profiles.default = { features: { image: false, search: true, youtube: false, worker: true } };
+  raw.profiles.default = { features: { image: false, search: true, youtube: false, worker: false } };
+  fs.writeFileSync(settingsPath, JSON.stringify(raw, null, 2), { mode: 0o600 });
+  assert.equal(defaultStore.readState().corrupt, false);
+  assert.equal(defaultStore.readState().features.image, false);
+
   raw.profiles.antigravity.features.image = 'not-a-boolean';
   fs.writeFileSync(settingsPath, JSON.stringify(raw, null, 2), { mode: 0o600 });
 
   const corruptProfileState = agyStore.readState();
   assert.equal(corruptProfileState.corrupt, true);
-  assert.deepEqual(corruptProfileState.features, { image: false, search: false, youtube: false, worker: false });
+  assert.deepEqual(corruptProfileState.features, { image: false, search: false, youtube: false });
   assert.throws(() => agyStore.setFeature('search', true), { code: 'SETTINGS_CORRUPT' });
-  // resetFeatures recovers antigravity while preserving valid sibling profile "default"
+  assert.throws(() => agyStore.setDefaultModel('gemini-neon'), { code: 'SETTINGS_CORRUPT' });
+  // resetFeatures recovers antigravity (including defaultModel) while preserving valid sibling profile "default"
   const recovered = agyStore.resetFeatures();
   assert.equal(recovered.corrupt, false);
-  assert.deepEqual(recovered.features, { image: true, search: true, youtube: false, worker: true });
+  assert.deepEqual(recovered.features, { image: true, search: true, youtube: false });
+  assert.equal(recovered.defaultModel, 'auto');
   assert.equal(defaultStore.readState().features.image, false);
 
   // 3. Top-level corrupt JSON fails closed, reset preserves a 0600 backup, unsupported version refuses reset, and symlinked path is refused
   const corruptPayload = '{corrupt json payload';
   fs.writeFileSync(settingsPath, corruptPayload, { mode: 0o600 });
   assert.equal(agyStore.readState().corrupt, true);
-  assert.deepEqual(agyStore.readState().features, { image: false, search: false, youtube: false, worker: false });
+  assert.deepEqual(agyStore.readState().features, { image: false, search: false, youtube: false });
   assert.throws(() => agyStore.setFeature('image', true), { code: 'SETTINGS_CORRUPT' });
   const resetAfterCorrupt = agyStore.resetFeatures();
   assert.equal(resetAfterCorrupt.corrupt, false);
@@ -1170,13 +1179,13 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
     });
   await Promise.all([
     runChildToggle('antigravity', 'image', false),
-    runChildToggle('antigravity', 'worker', false),
+    runChildToggle('antigravity', 'youtube', true),
     runChildToggle('default', 'search', false),
   ]);
   const afterConcurrentAgy = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' }).readState();
   const afterConcurrentDef = createMcpFeatureSettingsStore({ settingsPath, profile: 'default' }).readState();
   assert.equal(afterConcurrentAgy.features.image, false);
-  assert.equal(afterConcurrentAgy.features.worker, false);
+  assert.equal(afterConcurrentAgy.features.youtube, true);
   assert.equal(afterConcurrentAgy.features.search, true);
   assert.equal(afterConcurrentDef.features.search, false);
   assert.equal(afterConcurrentDef.features.image, true);
@@ -1297,17 +1306,90 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   const listChangedCount = messages.filter((msg) => msg.method === 'notifications/tools/list_changed').length;
   assert.equal(listChangedCount, 3, 'Expected 3 notifications/tools/list_changed events (image off, youtube on, reset)');
 
-  // 5. Settings HTML includes pure Settings/Admin features card without unsafe DOM patterns
+  // 5. Settings HTML includes Tool Routing + Worker Subagent defaultModel selector, no Switch Account, no unsafe DOM patterns
   const html = (await server.handleMessage({ jsonrpc: '2.0', id: 99, method: 'resources/read', params: { uri: 'ui://gemini-app/account.html' } }))
     .result.contents[0].text;
   assert.match(html, /featuresCard/);
+  assert.match(html, /workerCard/);
   assert.match(html, /set_feature/);
+  assert.match(html, /set_default_model/);
+  assert.match(html, /worker-default-model/);
   assert.match(html, /reset_features/);
   assert.match(html, /accept_terms/);
   assert.match(html, /Accept Gemini Terms/);
   assert.match(html, /account-email/);
   assert.match(html, /role/);
+  assert.doesNotMatch(html, /Switch Account/);
   assert.doesNotMatch(html, /innerHTML/);
+
+  // 6. Worker defaultModel controls ask_gemini when model is omitted, with tier-safe fallback on Plus and Free
+  let activeTier = 'pro';
+  const seenModes = [];
+  const defaultModelStore = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  defaultModelStore.resetFeatures();
+  const dmHandlers = createMcpToolHandlers({
+    authManager: {
+      getValidCredential: async () => ({
+        access: 'tok-dm',
+        subscriptionTier: activeTier,
+        subscriptionRpc: 'GetUserStatus',
+        accountEpoch: 1,
+      }),
+      status: () => ({
+        signedIn: true,
+        subscriptionTier: activeTier,
+        subscriptionRpc: 'GetUserStatus',
+        accountEpoch: 1,
+      }),
+    },
+    featureSettings: defaultModelStore,
+    env: {},
+    openTurn: (_tok, opts) => {
+      seenModes.push({ modeCategory: opts.modeCategory, smartModelSelection: opts.smartModelSelection });
+      return {
+        cancel() {},
+        getSafeStatus: () => ({ httpStatus: 200, grpcStatus: 0, ended: true }),
+        events: (async function* () {
+          yield {
+            type: 'frame',
+            bytes: m(1003, m(1, Buffer.concat([
+              m(1, Buffer.concat([m(1, Buffer.from('resp_dm')), m(2, m(1, Buffer.from('ok')))])),
+              m(30, Buffer.from('Used model')),
+              v(9, 1), v(41, opts.modeCategory || 1), v(42, 2),
+            ]))),
+          };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  t.after(() => dmHandlers.dispose());
+
+  // Set defaultModel = gemini-hydrogen on Pro -> omitted model routes to Hydrogen (mode 1)
+  const setDmRes = await dmHandlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_default_model', model: 'gemini-hydrogen' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(setDmRes.isError, undefined);
+  assert.equal(setDmRes.structuredContent.features.defaultModel, 'gemini-hydrogen');
+  await dmHandlers.callTool('ask_gemini', { prompt: 'hello' });
+  assert.equal(seenModes.at(-1).modeCategory, 1);
+
+  // Set defaultModel = gemini-neon, then switch tier to Plus -> safely falls back to Hydrogen (mode 1)
+  await dmHandlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_default_model', model: 'gemini-neon' },
+    { clientSupportsMcpApps: true },
+  );
+  activeTier = 'plus';
+  await dmHandlers.callTool('ask_gemini', { prompt: 'hello on plus' });
+  assert.equal(seenModes.at(-1).modeCategory, 1);
+
+  // Switch tier to Free -> safely falls back to gemini-auto (smartModelSelection: true)
+  activeTier = 'free';
+  await dmHandlers.callTool('ask_gemini', { prompt: 'hello on free' });
+  assert.equal(seenModes.at(-1).smartModelSelection, true);
 });
 
 test('MCP lazily backfills signed-in accountEmail for pre-existing owned and read-only external auth files without touching external disk', async (t) => {

@@ -40,6 +40,8 @@ import {
   renderAccountAppHtml,
 } from './account-app.js';
 import {
+  ALLOWED_WORKER_DEFAULT_MODELS,
+  DEFAULT_WORKER_MODEL_AUTO,
   FEATURE_BY_TOOL,
   FEATURE_DEFINITIONS,
   createMcpFeatureSettingsStore,
@@ -103,7 +105,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
     }),
     Object.freeze({
       name: 'gemini_account_ui_action',
-      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout, feature toggles). App UI only.',
+      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout, terms acceptance, feature toggles, worker default model). App UI only.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -111,7 +113,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
         properties: {
           action: {
             type: 'string',
-            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'accept_terms', 'set_feature', 'reset_features'],
+            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'accept_terms', 'set_feature', 'set_default_model', 'reset_features'],
           },
           accept_terms: { type: 'boolean' },
           confirmed: { type: 'boolean' },
@@ -123,6 +125,10 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
             enum: FEATURE_DEFINITIONS.map((f) => f.id),
           },
           enabled: { type: 'boolean' },
+          model: {
+            type: 'string',
+            enum: ALLOWED_WORKER_DEFAULT_MODELS,
+          },
         },
       },
       _meta: {
@@ -560,14 +566,21 @@ export function createMcpToolHandlers({
   async function callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit = true } = {}) {
     const cred = await authManager.getValidCredential({ signal });
     const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
-    const requestedModel = payload.model;
+    const configuredDefault =
+      !modelExplicit && typeof settingsStore?.readState === 'function'
+        ? settingsStore.readState().defaultModel
+        : DEFAULT_WORKER_MODEL_AUTO;
+    const baseModel =
+      !modelExplicit && configuredDefault && configuredDefault !== DEFAULT_WORKER_MODEL_AUTO
+        ? configuredDefault
+        : payload.model;
     const effectiveModel = !payload.native_search && !payload.native_youtube
       ? confirmedTier === 'free'
         ? 'gemini-auto'
-        : !modelExplicit && isNeonExcludedTier(confirmedTier) && requestedModel === 'gemini-neon'
+        : !modelExplicit && isModelExcludedForTier(baseModel, confirmedTier)
           ? 'gemini-hydrogen'
-          : requestedModel
-      : requestedModel;
+          : baseModel
+      : payload.model;
     const effectivePayload = {
       ...payload,
       model: effectiveModel,
@@ -1202,8 +1215,22 @@ export function createMcpToolHandlers({
 
   async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
     const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : '';
-    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'accept_terms', 'set_feature', 'reset_features'].includes(action)) {
+    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'accept_terms', 'set_feature', 'set_default_model', 'reset_features'].includes(action)) {
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
+    }
+    if (action === 'set_default_model') {
+      const modelId = typeof args?.model === 'string' ? args.model.trim() : '';
+      const next = settingsStore.setDefaultModel(modelId);
+      const label = next.defaultModel === DEFAULT_WORKER_MODEL_AUTO ? 'Auto (by plan)' : next.defaultModel;
+      const structuredContent = buildAccountStructuredState({
+        notice: `Worker default model set to ${label}.`,
+        noticeKind: 'ok',
+        includeLoginUrl: true,
+      });
+      return {
+        content: [{ type: 'text', text: `Worker default model is now ${label}.` }],
+        structuredContent,
+      };
     }
     if (action === 'accept_terms') {
       if (args?.confirmed !== true) {

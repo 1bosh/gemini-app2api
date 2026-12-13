@@ -1,4 +1,4 @@
-/** Profile-scoped feature toggle settings for mcp-gemini-app & Antigravity plugin.
+/** Profile-scoped feature toggle & Worker default model settings for mcp-gemini-app & Antigravity plugin.
  * Single source of truth for feature metadata, defaults, cross-process locked
  * read-modify-write transactions, atomic 0600 persistence, explicit-override
  * storage, and fail-closed corrupt/unsupported-version handling.
@@ -7,10 +7,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { MODEL_SPECS } from '../../src/openai-contract.mjs';
 import { DEFAULT_MCP_HOME_DIRNAME } from './auth.js';
 
 export const DEFAULT_SETTINGS_FILENAME = 'settings.json';
 export const DEFAULT_SETTINGS_PROFILE = 'default';
+export const DEFAULT_WORKER_MODEL_AUTO = 'auto';
+export const ALLOWED_WORKER_DEFAULT_MODELS = Object.freeze([
+  DEFAULT_WORKER_MODEL_AUTO,
+  ...Object.keys(MODEL_SPECS),
+]);
+const ALLOWED_WORKER_DEFAULT_MODEL_SET = new Set(ALLOWED_WORKER_DEFAULT_MODELS);
 const MAX_SETTINGS_BYTES = 64 * 1024;
 const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const LOCK_TIMEOUT_MS = 3_000;
@@ -41,13 +48,6 @@ export const FEATURE_DEFINITIONS = Object.freeze([
     description: 'Use Gemini App for public YouTube video summaries (temporarily creates & auto-deletes a chat).',
     defaultEnabled: false,
   }),
-  Object.freeze({
-    id: 'worker',
-    toolName: 'ask_gemini',
-    label: 'Gemini App Worker (Subagent)',
-    description: 'Enable gemini-app-worker subagent & ask_gemini to offload heavy reviews and 512k analysis.',
-    defaultEnabled: true,
-  }),
 ]);
 
 export const FEATURE_BY_ID = Object.freeze(
@@ -67,6 +67,21 @@ export function normalizeSettingsProfile(raw) {
     throw Object.assign(
       new Error('Invalid settings profile name; expected 1-32 alphanumeric, hyphen, or underscore characters.'),
       { code: 'INVALID_SETTINGS_PROFILE' },
+    );
+  }
+  return trimmed;
+}
+
+export function normalizeWorkerDefaultModel(raw) {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_WORKER_MODEL_AUTO;
+  if (typeof raw !== 'string') {
+    throw Object.assign(new Error('`model` must be a string.'), { code: 'INVALID_MODEL' });
+  }
+  const trimmed = raw.trim();
+  if (!ALLOWED_WORKER_DEFAULT_MODEL_SET.has(trimmed)) {
+    throw Object.assign(
+      new Error(`Unsupported default model "${trimmed}". Allowed: ${ALLOWED_WORKER_DEFAULT_MODELS.join(', ')}`),
+      { code: 'INVALID_MODEL' },
     );
   }
   return trimmed;
@@ -364,6 +379,7 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
       profile: normalizedProfile,
       features: defaults,
       overrides: {},
+      defaultModel: DEFAULT_WORKER_MODEL_AUTO,
       corrupt: false,
       corruptKind: null,
       errorMessage: null,
@@ -379,6 +395,7 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
       profile: normalizedProfile,
       features: allFeaturesOff(),
       overrides: {},
+      defaultModel: DEFAULT_WORKER_MODEL_AUTO,
       corrupt: true,
       corruptKind: res.kind,
       errorMessage,
@@ -390,6 +407,7 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
       profile: normalizedProfile,
       features: defaults,
       overrides: {},
+      defaultModel: DEFAULT_WORKER_MODEL_AUTO,
       corrupt: false,
       corruptKind: null,
       errorMessage: null,
@@ -400,10 +418,26 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
       profile: normalizedProfile,
       features: allFeaturesOff(),
       overrides: {},
+      defaultModel: DEFAULT_WORKER_MODEL_AUTO,
       corrupt: true,
       corruptKind: 'corrupt_profile',
       errorMessage: 'Settings profile entry is invalid; optional features are paused until you reset settings.',
     };
+  }
+  let defaultModel = DEFAULT_WORKER_MODEL_AUTO;
+  if (Object.hasOwn(profileEntry, 'defaultModel') && profileEntry.defaultModel !== undefined) {
+    if (typeof profileEntry.defaultModel !== 'string' || !ALLOWED_WORKER_DEFAULT_MODEL_SET.has(profileEntry.defaultModel)) {
+      return {
+        profile: normalizedProfile,
+        features: allFeaturesOff(),
+        overrides: {},
+        defaultModel: DEFAULT_WORKER_MODEL_AUTO,
+        corrupt: true,
+        corruptKind: 'corrupt_profile',
+        errorMessage: 'Invalid defaultModel in settings; optional features are paused until you reset settings.',
+      };
+    }
+    defaultModel = profileEntry.defaultModel;
   }
   const merged = { ...defaults };
   const overrides = {};
@@ -414,6 +448,7 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
           profile: normalizedProfile,
           features: allFeaturesOff(),
           overrides: {},
+          defaultModel: DEFAULT_WORKER_MODEL_AUTO,
           corrupt: true,
           corruptKind: 'corrupt_profile',
           errorMessage: `Invalid feature flag "${def.id}" in settings; optional features are paused until you reset settings.`,
@@ -427,9 +462,17 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
     profile: normalizedProfile,
     features: merged,
     overrides,
+    defaultModel,
     corrupt: false,
     corruptKind: null,
     errorMessage: null,
+  };
+}
+
+function buildProfileRecord(overrides, defaultModel) {
+  return {
+    features: { ...overrides },
+    ...(defaultModel && defaultModel !== DEFAULT_WORKER_MODEL_AUTO ? { defaultModel } : {}),
   };
 }
 
@@ -452,6 +495,7 @@ export function createMcpFeatureSettingsStore({
   const normalizedProfile = normalizeSettingsProfile(profile);
   const filePath = persist ? resolveSettingsFilePath({ env, homedir, explicitPath: settingsPath }) : null;
   let memoryOverrides = {};
+  let memoryDefaultModel = DEFAULT_WORKER_MODEL_AUTO;
 
   function readMemoryState() {
     const defaults = defaultFeatures({ youtubeDefault });
@@ -459,6 +503,7 @@ export function createMcpFeatureSettingsStore({
       profile: normalizedProfile,
       features: { ...defaults, ...memoryOverrides },
       overrides: { ...memoryOverrides },
+      defaultModel: memoryDefaultModel,
       corrupt: false,
       corruptKind: null,
       errorMessage: null,
@@ -478,6 +523,19 @@ export function createMcpFeatureSettingsStore({
     return Boolean(state.features[def.id]);
   }
 
+  function assertWritableState(prev) {
+    if (!prev.corrupt) return;
+    const code = prev.corruptKind === 'unsupported_version' ? 'SETTINGS_UNSUPPORTED_VERSION' : 'SETTINGS_CORRUPT';
+    throw Object.assign(
+      new Error(
+        prev.corruptKind === 'unsupported_version'
+          ? 'Settings file uses an unsupported version; refusing to overwrite.'
+          : 'Settings file is corrupt; reset settings before changing individual toggles.',
+      ),
+      { code },
+    );
+  }
+
   function setFeature(featureId, enabled) {
     if (typeof featureId !== 'string' || !Object.hasOwn(FEATURE_BY_ID, featureId)) {
       throw Object.assign(new Error(`Unknown feature: ${featureId}`), { code: 'INVALID_FEATURE' });
@@ -495,24 +553,14 @@ export function createMcpFeatureSettingsStore({
     const { prevState, nextState } = withSettingsLock(filePath, () => {
       const currentFile = readSettingsFileBounded(filePath);
       const prev = deriveStateFromFileResult(currentFile, normalizedProfile, youtubeDefault);
-      if (prev.corrupt) {
-        const code = prev.corruptKind === 'unsupported_version' ? 'SETTINGS_UNSUPPORTED_VERSION' : 'SETTINGS_CORRUPT';
-        throw Object.assign(
-          new Error(
-            prev.corruptKind === 'unsupported_version'
-              ? 'Settings file uses an unsupported version; refusing to overwrite.'
-              : 'Settings file is corrupt; reset settings before changing individual toggles.',
-          ),
-          { code },
-        );
-      }
+      assertWritableState(prev);
       const existingProfiles = currentFile.kind === 'ok' && isPlainObject(currentFile.data?.profiles)
         ? { ...currentFile.data.profiles }
         : {};
       // Persist only explicit overrides so transient CLI/env defaults (e.g. --enable-youtube)
       // are never accidentally crystallized into settings.json when toggling another switch.
       const nextOverrides = { ...prev.overrides, [featureId]: enabled };
-      existingProfiles[normalizedProfile] = { features: nextOverrides };
+      existingProfiles[normalizedProfile] = buildProfileRecord(nextOverrides, prev.defaultModel);
       const payload = { version: 1, profiles: existingProfiles };
       writeSettingsFileAtomic(filePath, payload);
       const next = deriveStateFromFileResult(
@@ -528,12 +576,47 @@ export function createMcpFeatureSettingsStore({
     return nextState;
   }
 
+  function setDefaultModel(modelId) {
+    const normalizedModel = normalizeWorkerDefaultModel(modelId);
+    if (!persist) {
+      const prev = readMemoryState();
+      memoryDefaultModel = normalizedModel;
+      const next = readMemoryState();
+      if (prev.defaultModel !== next.defaultModel) onChange?.(next);
+      return next;
+    }
+    const { prevState, nextState } = withSettingsLock(filePath, () => {
+      const currentFile = readSettingsFileBounded(filePath);
+      const prev = deriveStateFromFileResult(currentFile, normalizedProfile, youtubeDefault);
+      assertWritableState(prev);
+      const existingProfiles = currentFile.kind === 'ok' && isPlainObject(currentFile.data?.profiles)
+        ? { ...currentFile.data.profiles }
+        : {};
+      existingProfiles[normalizedProfile] = buildProfileRecord(prev.overrides, normalizedModel);
+      const payload = { version: 1, profiles: existingProfiles };
+      writeSettingsFileAtomic(filePath, payload);
+      const next = deriveStateFromFileResult(
+        { kind: 'ok', exists: true, data: payload, corrupt: false, rawText: null },
+        normalizedProfile,
+        youtubeDefault,
+      );
+      return { prevState: prev, nextState: next };
+    });
+    if (prevState.defaultModel !== nextState.defaultModel) {
+      onChange?.(nextState);
+    }
+    return nextState;
+  }
+
   function resetFeatures() {
     if (!persist) {
       const prev = readMemoryState();
       memoryOverrides = {};
+      memoryDefaultModel = DEFAULT_WORKER_MODEL_AUTO;
       const next = readMemoryState();
-      if (!featuresEqual(prev.features, next.features)) onChange?.(next);
+      if (!featuresEqual(prev.features, next.features) || prev.defaultModel !== next.defaultModel) {
+        onChange?.(next);
+      }
       return next;
     }
     const { prevState, nextState } = withSettingsLock(filePath, () => {
@@ -564,7 +647,7 @@ export function createMcpFeatureSettingsStore({
       }
 
       // Clearing this profile's explicit overrides restores built-in/CLI defaults while preserving all sibling profiles.
-      existingProfiles[normalizedProfile] = { features: {} };
+      existingProfiles[normalizedProfile] = buildProfileRecord({}, DEFAULT_WORKER_MODEL_AUTO);
       const payload = { version: 1, profiles: existingProfiles };
       writeSettingsFileAtomic(filePath, payload);
       const next = deriveStateFromFileResult(
@@ -575,7 +658,7 @@ export function createMcpFeatureSettingsStore({
       if (backupPath) next.backupPath = backupPath;
       return { prevState: prev, nextState: next };
     });
-    if (!featuresEqual(prevState.features, nextState.features) || prevState.corrupt) {
+    if (!featuresEqual(prevState.features, nextState.features) || prevState.defaultModel !== nextState.defaultModel || prevState.corrupt) {
       onChange?.(nextState);
     }
     return nextState;
@@ -587,6 +670,7 @@ export function createMcpFeatureSettingsStore({
       profile: state.profile,
       corrupt: state.corrupt,
       errorMessage: state.errorMessage,
+      defaultModel: state.defaultModel,
       items: FEATURE_DEFINITIONS.map((def) => ({
         id: def.id,
         toolName: def.toolName,
@@ -603,6 +687,7 @@ export function createMcpFeatureSettingsStore({
     readState,
     isToolEnabled,
     setFeature,
+    setDefaultModel,
     resetFeatures,
     snapshotForUi,
   };

@@ -327,6 +327,42 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     user-select: none;
   }
   .models-details .chips { margin-top: 8px; }
+  select {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    border-radius: 8px;
+    padding: 6px 26px 6px 10px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    background-image: linear-gradient(45deg, transparent 50%, var(--fg-muted) 50%), linear-gradient(135deg, var(--fg-muted) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  select:hover:not(:disabled) { border-color: var(--accent); }
+  select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  select:disabled { opacity: 0.55; cursor: not-allowed; }
+  .usage-hint {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 7px 10px;
+    line-height: 1.4;
+  }
+  .usage-hint code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    background: var(--bg-subtle);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--fg);
+  }
 </style>
 </head>
 <body>
@@ -380,7 +416,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     pendingLogin: null,
     features: null,
     acceptTerms: false,
-    switchPromptOpen: false,
     callbackInput: '',
     confirmLogout: false,
     banner: null,
@@ -546,14 +581,12 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (!nextPending || nextFlowId !== prevFlowId) {
       state.callbackInput = '';
       state.acceptTerms = false;
-      state.switchPromptOpen = false;
     }
     if (!state.signedIn) {
       state.accountEmail = null;
       state.termsAccepted = false;
       state.termsVersion = null;
       state.confirmLogout = false;
-      state.switchPromptOpen = false;
     }
 
     if (data.errorMessage) {
@@ -648,9 +681,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   async function onSignIn() {
     const acceptTerms = state.acceptTerms === true;
-    // Reset per-attempt consent immediately so Switch Account never carries consent across accounts.
     state.acceptTerms = false;
-    state.switchPromptOpen = false;
     const res = await callTool('gemini_account_ui_action', { action: 'login', accept_terms: acceptTerms });
     const authUrl = res && res.structuredContent && res.structuredContent.pendingLogin && res.structuredContent.pendingLogin.authorizationUrl;
     if (authUrl) {
@@ -708,9 +739,84 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     });
   }
 
+  async function onSetDefaultModel(modelId) {
+    if (state.busy || !modelId) return;
+    await callTool('gemini_account_ui_action', {
+      action: 'set_default_model',
+      model: String(modelId),
+    });
+  }
+
   async function onResetFeatures() {
     if (state.busy) return;
     await callTool('gemini_account_ui_action', { action: 'reset_features' });
+  }
+
+  const ALL_MODEL_OPTIONS = ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto'];
+
+  function tierAutoDefaultModel() {
+    if (!state.signedIn || !state.tierConfirmed) return null;
+    if (state.subscriptionTier === 'free') return 'gemini-auto';
+    if (state.subscriptionTier === 'plus') return 'gemini-hydrogen';
+    return 'gemini-neon';
+  }
+
+  function renderWorkerCard() {
+    const features = state.features;
+    if (!features) return null;
+    const savedDefault = typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto';
+    const eligible = state.signedIn && state.tierConfirmed && state.eligibleModels.length
+      ? state.eligibleModels
+      : ALL_MODEL_OPTIONS;
+    const autoResolved = tierAutoDefaultModel();
+    const autoLabel = autoResolved ? 'Auto (by plan: ' + autoResolved + ')' : 'Auto (by plan)';
+    const savedUnavailable = savedDefault !== 'auto' && eligible.indexOf(savedDefault) === -1;
+
+    const optionSpecs = [{ value: 'auto', label: autoLabel }];
+    if (savedUnavailable) {
+      optionSpecs.push({ value: savedDefault, label: savedDefault + ' (unavailable on this plan)' });
+    }
+    for (const id of eligible) {
+      optionSpecs.push({ value: id, label: id });
+    }
+
+    const selectEl = el(
+      'select',
+      {
+        'aria-label': 'Worker subagent default model',
+        'data-role': 'worker-default-model',
+        disabled: state.busy || Boolean(features.corrupt),
+        onchange: (e) => onSetDefaultModel(e.target.value),
+      },
+      ...optionSpecs.map((opt) =>
+        el('option', { value: opt.value, selected: opt.value === savedDefault }, opt.label),
+      ),
+    );
+    selectEl.value = savedDefault;
+
+    return el('div', { class: 'card' },
+      el('div', { class: 'section-head' },
+        el('span', { class: 'section-title' }, 'Worker Subagent'),
+        el('span', { class: 'subtitle' }, 'gemini-app-worker'),
+      ),
+      el('div', { class: 'feature-row' },
+        el('div', { class: 'feature-info' },
+          el('div', { class: 'feature-name' }, 'Default model'),
+          el('div', { class: 'feature-desc' }, 'Used when gemini-app-worker or ask_gemini runs without an explicit model.'),
+        ),
+        selectEl,
+      ),
+      savedUnavailable && autoResolved
+        ? el('div', { class: 'subtitle' }, 'Saved model "' + savedDefault + '" is unavailable on ' + (state.tierLabel || 'this plan') + '; currently falling back to ' + autoResolved + '.')
+        : null,
+      el('div', { class: 'usage-hint' },
+        'How to use: ask Antigravity to ',
+        el('code', null, 'use gemini-app-worker to review this diff'),
+        ' or ',
+        el('code', null, 'analyze this repo'),
+        '.',
+      ),
+    );
   }
 
   function renderFeaturesCard() {
@@ -737,7 +843,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     });
     return el('div', { class: 'card' },
       el('div', { class: 'section-head' },
-        el('span', { class: 'section-title' }, 'Features'),
+        el('span', { class: 'section-title' }, 'Tool Routing'),
         features.profile && features.profile !== 'default'
           ? el('span', { class: 'subtitle' }, 'profile: ' + String(features.profile))
           : null,
@@ -751,7 +857,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           )
         : null,
       el('div', { class: 'feature-list' }, ...rows),
-      el('div', { class: 'subtitle' }, 'Enabled features route through your Gemini App quota. Disabled features stay off so Antigravity uses its built-in tools.'),
+      el('div', { class: 'subtitle' }, 'When ON, ask Antigravity normally to generate images, search the web, or summarize YouTube links; it routes through your Gemini App quota automatically. Turn OFF to use built-in tools.'),
     );
   }
 
@@ -906,6 +1012,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       );
       const featuresCard = renderFeaturesCard();
       if (featuresCard) root.appendChild(featuresCard);
+      const workerCard = renderWorkerCard();
+      if (workerCard) root.appendChild(workerCard);
     } else {
       const modelsSection = state.eligibleModels.length
         ? el('details', { class: 'models-details' },
@@ -928,19 +1036,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         : el('div', { class: 'btn-row' },
             !state.termsAccepted
               ? el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onAcceptTerms }, 'Accept Gemini Terms')
-              : null,
-            !state.switchPromptOpen
-              ? el('button', {
-                  type: 'button',
-                  class: 'sm',
-                  disabled: state.busy,
-                  onclick: () => {
-                    state.acceptTerms = false;
-                    state.confirmLogout = false;
-                    state.switchPromptOpen = true;
-                    render();
-                  },
-                }, 'Switch Account')
               : null,
             el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, state.confirmLogout ? 'Confirm Sign Out' : 'Sign Out'),
             state.confirmLogout
@@ -974,28 +1069,13 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           identityRow,
           termsHint,
           accountActions,
-          state.switchPromptOpen && !state.readOnlyExternal
-            ? el('div', { class: 'card' },
-                el('div', { class: 'section-title' }, 'Switch Google Account'),
-                el('label', { class: 'check-row' },
-                  el('input', {
-                    type: 'checkbox',
-                    checked: state.acceptTerms,
-                    onchange: (e) => { state.acceptTerms = Boolean(e.target.checked); },
-                  }),
-                  el('span', null, 'Also submit Gemini main-service terms acceptance for the new account (explicit opt-in).'),
-                ),
-                el('div', { class: 'btn-row' },
-                  el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onSignIn }, 'Continue to Google Sign-In'),
-                  el('button', { type: 'button', class: 'sm', onclick: () => { state.switchPromptOpen = false; state.acceptTerms = false; render(); } }, 'Cancel'),
-                ),
-              )
-            : null,
         ),
       );
 
       const featuresCard = renderFeaturesCard();
       if (featuresCard) root.appendChild(featuresCard);
+      const workerCard = renderWorkerCard();
+      if (workerCard) root.appendChild(workerCard);
 
       root.appendChild(
         el('div', { class: 'card' },

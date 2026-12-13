@@ -11,8 +11,7 @@ Route capabilities to the `gemini-app_gemini-app` MCP server strictly according 
 3. **YouTube Summary (`gemini_youtube`)**:
    - When `gemini_youtube` is available under `gemini-app_gemini-app`, use it to watch, summarize, or analyze public YouTube video URLs.
    - When `gemini_youtube` is not available, or returns `[FEATURE_DISABLED]`, do not call it; fall back to normal behavior (or tell the user to enable **YouTube Summary** in the Gemini App panel if they explicitly asked to use Gemini App).
-4. **Gemini App Worker Subagent (`ask_gemini` / `gemini-app-worker`)**:
-   - When `ask_gemini` is available under `gemini-app_gemini-app`, `gemini-app-worker` is enabled for delegating heavy code reviews, architecture audits, or long-context analysis to the user's Gemini App quota.
-   - When `ask_gemini` is not available, or returns `[FEATURE_DISABLED]`, do NOT invoke `gemini-app-worker` for reasoning/review tasks.
+4. **Gemini App Worker Subagent (`gemini-app-worker` / `ask_gemini`)**:
+   - `gemini-app-worker` is always available for delegating heavy code reviews, architecture audits, or long-context analysis to the user's Gemini App quota. It uses the default model configured in the **Gemini App** settings panel (omit `model` unless the user asks for a specific Gemini model).
 5. **Auth & Explicit Requests**:
    - Never silently fall back to Antigravity's built-in quota if the user explicitly asked to use Gemini App and a feature is disabled or returns `[MCP_AUTH_REQUIRED]`; instead tell them to sign in or toggle the feature in the **Gemini App** panel.
