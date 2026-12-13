@@ -1,0 +1,23 @@
+{
+  "name": "gemini-app",
+  "displayName": "Gemini App",
+  "version": "0.1.0",
+  "description": "Use your Google Gemini App subscription quota (Gemini 4 Neon, Carbon, Hydrogen, Google Search, and vision/GIF) inside Antigravity via zero-dependency OAuth HTTP/2 and an interactive account & quota panel.",
+  "author": {
+    "name": "ShawTim",
+    "url": "https://github.com/ShawTim"
+  },
+  "homepage": "https://github.com/ShawTim/gemini-app2api",
+  "repository": "https://github.com/ShawTim/gemini-app2api",
+  "license": "MIT",
+  "keywords": [
+    "gemini",
+    "mcp",
+    "mcp-app",
+    "oauth",
+    "quota",
+    "search",
+    "vision"
+  ],
+  "logo": "assets/logo.svg"
+}

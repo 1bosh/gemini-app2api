@@ -337,6 +337,23 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
   }
 
   const inflight = new Map();
+  let clientSupportsMcpApps = false;
+
+  function detectMcpAppsCapability(params) {
+    const caps = params?.capabilities;
+    if (!caps || typeof caps !== 'object') return false;
+    const ext = caps.extensions && typeof caps.extensions === 'object' ? caps.extensions : null;
+    const exp = caps.experimental && typeof caps.experimental === 'object' ? caps.experimental : null;
+    return Boolean(
+      (ext && Object.hasOwn(ext, 'io.modelcontextprotocol/ui') && ext['io.modelcontextprotocol/ui']) ||
+      (exp && Object.hasOwn(exp, 'io.modelcontextprotocol/ui') && exp['io.modelcontextprotocol/ui']),
+    );
+  }
+
+  function isAppOnlyTool(tool) {
+    const vis = tool?._meta?.ui?.visibility;
+    return Array.isArray(vis) && vis.length > 0 && !vis.includes('model') && vis.includes('app');
+  }
 
   async function handleMessage(message, { signal: outerSignal } = {}) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) {
@@ -362,24 +379,63 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
     }
     if (!hasId) return null;
 
+    const hasResources =
+      Array.isArray(toolHandlers?.resources) &&
+      toolHandlers.resources.length > 0 &&
+      typeof toolHandlers?.readResource === 'function';
+
     if (method === 'initialize') {
       const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion.trim() : '';
       const protocolVersion = SUPPORTED_MCP_PROTOCOL_VERSIONS.includes(requested)
         ? requested
         : DEFAULT_MCP_PROTOCOL_VERSION;
+      clientSupportsMcpApps = detectMcpAppsCapability(params);
       return jsonRpcResult(id, {
         protocolVersion,
-        capabilities: { tools: {} },
+        capabilities: {
+          tools: {},
+          ...(hasResources ? { resources: {} } : {}),
+        },
         serverInfo: { name, version },
       });
     }
 
     if (method === 'ping') return jsonRpcResult(id, {});
-    if (method === 'tools/list') return jsonRpcResult(id, { tools: toolHandlers.tools });
+    if (method === 'tools/list') {
+      const list = Array.isArray(toolHandlers.tools)
+        ? toolHandlers.tools.filter((tool) => clientSupportsMcpApps || !isAppOnlyTool(tool))
+        : [];
+      return jsonRpcResult(id, { tools: list });
+    }
+
+    if (hasResources && method === 'resources/list') {
+      return jsonRpcResult(id, { resources: toolHandlers.resources });
+    }
+
+    if (hasResources && method === 'resources/read') {
+      const uri = typeof params?.uri === 'string' ? params.uri : '';
+      if (!uri) return jsonRpcError(id, -32602, 'Invalid params: resource `uri` is required');
+      try {
+        const result = await toolHandlers.readResource(uri);
+        if (!result) return jsonRpcError(id, -32002, `Resource not found: ${uri}`);
+        return jsonRpcResult(id, result);
+      } catch (err) {
+        return jsonRpcError(id, -32002, err?.message || `Resource not found: ${uri}`);
+      }
+    }
 
     if (method === 'tools/call') {
       const toolName = typeof params?.name === 'string' ? params.name : '';
       if (!toolName) return jsonRpcError(id, -32602, 'Invalid params: tool `name` is required');
+      const toolDef = Array.isArray(toolHandlers.tools)
+        ? toolHandlers.tools.find((t) => t.name === toolName)
+        : null;
+      if (toolDef && isAppOnlyTool(toolDef) && !clientSupportsMcpApps) {
+        return jsonRpcResult(id, {
+          isError: true,
+          content: [{ type: 'text', text: `Tool \`${toolName}\` is only available from an interactive MCP App UI.` }],
+        });
+      }
       const toolArgs = params?.arguments === undefined ? {} : params.arguments;
       if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
         return jsonRpcError(id, -32602, 'Invalid params: `arguments` must be an object');
@@ -392,7 +448,10 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
       }
       inflight.set(id, controller);
       try {
-        const result = await toolHandlers.callTool(toolName, toolArgs, { signal: controller.signal });
+        const result = await toolHandlers.callTool(toolName, toolArgs, {
+          signal: controller.signal,
+          clientSupportsMcpApps,
+        });
         if (controller.signal.aborted) return null;
         return jsonRpcResult(id, result);
       } catch (err) {

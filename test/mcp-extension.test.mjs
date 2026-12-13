@@ -90,7 +90,10 @@ test('MCP stdio server handles initialize, ping, tools/list, invalid JSON, unkno
   assert.equal(aborted, true);
   assert.equal(lines.find((l) => l.id === 1).result.protocolVersion, '2025-03-26');
   assert.deepEqual(lines.find((l) => l.id === 2).result, {});
-  assert.deepEqual(lines.find((l) => l.id === 3).result.tools.map((t) => t.name), ['ask_gemini', 'gemini_search', 'gemini_quota']);
+  assert.deepEqual(
+    lines.find((l) => l.id === 3).result.tools.map((t) => t.name),
+    ['ask_gemini', 'gemini_search', 'gemini_quota', 'gemini_account'],
+  );
   assert.equal(lines.find((l) => l.id === 4).error.code, -32601);
   assert.equal(lines.find((l) => l.id === null).error.code, -32700);
   // Cancelled request id=5 must not emit a response.
@@ -797,4 +800,256 @@ test('MCP/CLI surfaces sanitized nativeEvidence.upstreamMessage on NATIVE_PRECON
   assert.match(msg, /upstream: BardStatusException: TOS_NOT_ACCEPTED for \[email redacted\] \[credential redacted\]/);
   assert.match(msg, /npx gemini-app-cli login --accept-terms/);
   assert.doesNotMatch(msg, /bob@example\.com|ya29\.secret456/);
+});
+
+test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logout, and Antigravity plugin bundle work end-to-end', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-account-app-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const authPath = path.join(tmpDir, 'auth.json');
+
+  const syntheticFetch = async (_url, init) => {
+    const bodyText = String(init?.body ?? '');
+    if (bodyText.includes('grant_type=authorization_code')) {
+      return new Response(
+        JSON.stringify({ access_token: 'initial-flex', refresh_token: 'refresh-ui-1', expires_in: 3600 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (bodyText.includes('grant_type=refresh_token')) {
+      return new Response(
+        JSON.stringify({ access_token: 'scoped-ui-tok', expires_in: 3600 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${bodyText}`);
+  };
+
+  let termsAccepted = 0;
+  const auth = createMcpAuthManager({
+    authPath,
+    env: {},
+    startLoopbackLogin: (cfg, opts) => realStartLoopbackLogin(cfg, { ...opts, fetchImpl: syntheticFetch }),
+    refreshNativeCredential: (cfg, token, opts) => realRefreshNativeCredential(cfg, token, { ...opts, fetchImpl: syntheticFetch }),
+    acceptGoogleMainTerms: async () => { termsAccepted++; },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-sub') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => auth.dispose());
+
+  const handlers = createMcpToolHandlers({
+    authManager: auth,
+    env: {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock-usage') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-sub') }),
+    decodeUsageInfo: () => ({
+      usageRows: [{ label: 'Gemini Neon (5h)', providerPercent: 30, percentMeaning: 'used', providerTimestamp: '2026-12-13T20:00:00Z' }],
+    }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => handlers.dispose());
+
+  // 1. Server declares resources capability, serves SEP-1865 MCP App HTML, and gates app-only tools by io.modelcontextprotocol/ui capability
+  const serverPlain = createMcpServer({ toolHandlers: handlers, version: '0.1.16' });
+  const initPlain = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+  assert.deepEqual(initPlain.result.capabilities, { tools: {}, resources: {} });
+  const plainTools = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  assert.deepEqual(plainTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_quota', 'gemini_account']);
+  const blockedUiCall = await serverPlain.handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'logout' } },
+  });
+  assert.equal(blockedUiCall.result.isError, true);
+  assert.match(blockedUiCall.result.content[0].text, /interactive MCP App UI/);
+
+  const server = createMcpServer({ toolHandlers: handlers, version: '0.1.16' });
+  const initApp = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  });
+  assert.deepEqual(initApp.result.capabilities, { tools: {}, resources: {} });
+  const appTools = await server.handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
+  assert.deepEqual(appTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action']);
+
+  const listRes = await server.handleMessage({ jsonrpc: '2.0', id: 12, method: 'resources/list' });
+  assert.equal(listRes.result.resources.length, 1);
+  assert.equal(listRes.result.resources[0].uri, 'ui://gemini-app/account.html');
+  assert.equal(listRes.result.resources[0].mimeType, 'text/html;profile=mcp-app');
+
+  const readRes = await server.handleMessage({ jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: 'ui://gemini-app/account.html' } });
+  const html = readRes.result.contents[0].text;
+  assert.equal(readRes.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+  assert.match(html, /ui\/initialize/);
+  assert.match(html, /ui\/notifications\/initialized/);
+  assert.match(html, /ui\/open-link/);
+  assert.match(html, /ui\/notifications\/size-changed/);
+  assert.match(html, /event\.source !== window\.parent/);
+  assert.match(html, /isTrustedGoogleAuthUrl/);
+  assert.match(html, /pollInFlight/);
+  assert.doesNotMatch(html, /innerHTML/);
+  assert.doesNotMatch(html, /<form[\s>]/i);
+  assert.doesNotMatch(html, /<script[^>]+src=/i);
+
+  const missingRes = await server.handleMessage({ jsonrpc: '2.0', id: 14, method: 'resources/read', params: { uri: 'ui://gemini-app/nope.html' } });
+  assert.equal(missingRes.error.code, -32002);
+
+  // 2. Tool metadata: gemini_account exposes aux_pane + global entrypoints (no accept_terms); gemini_account_ui_action is app-only
+  const accountTool = handlers.tools.find((tool) => tool.name === 'gemini_account');
+  const uiActionTool = handlers.tools.find((tool) => tool.name === 'gemini_account_ui_action');
+  assert.equal(accountTool._meta.ui.resourceUri, 'ui://gemini-app/account.html');
+  assert.equal(Object.hasOwn(accountTool.inputSchema.properties, 'accept_terms'), false);
+  assert.deepEqual(accountTool._meta['com.google.antigravity/ui'].entrypoints.map((e) => e.type), ['aux_pane', 'global']);
+  assert.deepEqual(uiActionTool._meta.ui.visibility, ['app']);
+
+  // 3. Initial signed-out status + [MCP_AUTH_REQUIRED] machine-readable prefix on ask_gemini
+  const status0 = await handlers.callTool('gemini_account', {});
+  assert.equal(status0.isError, undefined);
+  assert.equal(status0.structuredContent.signedIn, false);
+  assert.deepEqual(status0.structuredContent.eligibleModels, []);
+  const unauthAsk = await handlers.callTool('ask_gemini', { prompt: 'hi' });
+  assert.equal(unauthAsk.isError, true);
+  assert.match(unauthAsk.content[0].text, /^\[MCP_AUTH_REQUIRED\]/);
+
+  // 4. Model-visible login starts OAuth (acceptTerms always false), cancel works, and idle status omits auth URL
+  const login1 = await handlers.callTool('gemini_account', { action: 'login' });
+  assert.equal(login1.isError, undefined);
+  assert.equal(login1.structuredContent.pendingLogin.state, 'pending');
+  assert.equal(login1.structuredContent.pendingLogin.acceptTerms, false);
+  assert.match(login1.structuredContent.pendingLogin.authorizationUrl, /^https:\/\/accounts\.google\.com\//);
+  const statusPending = await handlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(statusPending.structuredContent.pendingLogin.authorizationUrl, undefined);
+
+  const cancelled = await handlers.callTool('gemini_account', { action: 'cancel_login', flow_id: login1.structuredContent.pendingLogin.flowId });
+  assert.equal(cancelled.structuredContent.pendingLogin, null);
+  assert.equal(cancelled.structuredContent.lastLoginOutcome.state, 'cancelled');
+
+  // 5. App-only UI action login (with explicit accept_terms: true) + complete_callback persists 0600 credential
+  const login2 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 20,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'login', accept_terms: true } },
+  });
+  const authUrl = new URL(login2.result.structuredContent.pendingLogin.authorizationUrl);
+  const stateParam = authUrl.searchParams.get('state');
+  const redirectUri = authUrl.searchParams.get('redirect_uri');
+  const callbackUrl = `${redirectUri}?state=${encodeURIComponent(stateParam)}&code=synthetic-auth-code`;
+
+  const completed = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 21,
+    method: 'tools/call',
+    params: {
+      name: 'gemini_account_ui_action',
+      arguments: {
+        action: 'complete_callback',
+        flow_id: login2.result.structuredContent.pendingLogin.flowId,
+        callback_url: callbackUrl,
+      },
+    },
+  });
+  assert.equal(completed.result.isError, undefined, completed.result.content?.[0]?.text);
+  assert.equal(completed.result.structuredContent.signedIn, true);
+  assert.equal(completed.result.structuredContent.subscriptionTier, 'pro');
+  assert.equal(completed.result.structuredContent.tierLabel, 'AI Pro');
+  assert.deepEqual(completed.result.structuredContent.eligibleModels, ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto']);
+  assert.equal(completed.result.structuredContent.quotaRows.length, 1);
+  assert.equal(completed.result.structuredContent.quotaRows[0].remainingPercent, 70);
+  assert.equal(termsAccepted, 1);
+  assert.equal(fs.statSync(authPath).mode & 0o777, 0o600);
+
+  // 6. App-only logout clears stored credential cleanly
+  const loggedOut = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 22,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'logout' } },
+  });
+  assert.equal(loggedOut.result.isError, undefined);
+  assert.equal(loggedOut.result.structuredContent.signedIn, false);
+  assert.equal(fs.existsSync(authPath), false);
+
+  // 7. Antigravity plugin directory contains valid manifest, MCP config, logo, and skill
+  const pluginDir = path.resolve(import.meta.dirname, '..', 'extensions', 'antigravity');
+  const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
+  const mcpCfg = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp_config.json'), 'utf8'));
+  assert.equal(manifest.name, 'gemini-app');
+  assert.equal(mcpCfg.mcpServers['gemini-app'].command, 'npx');
+  assert.deepEqual(mcpCfg.mcpServers['gemini-app'].args, ['-y', 'mcp-gemini-app']);
+  assert.ok(fs.existsSync(path.join(pluginDir, 'assets', 'logo.svg')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'gemini-app', 'SKILL.md')));
+});
+
+test('MCP OAuth non-blocking flow guards against mid-finalize cancel/logout, concurrent startup leaks, and shutdown', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-oauth-races-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const authPath = path.join(tmpDir, 'auth.json');
+
+  // 1. Mid-finalize cancel/logout must NEVER commit stale credential
+  let releaseRefresh;
+  let resolveDone;
+  const auth1 = createMcpAuthManager({
+    authPath,
+    env: {},
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=s1',
+      done: new Promise((resolve) => { resolveDone = resolve; }),
+      completeCallbackUrl: async () => {},
+      close() {},
+    }),
+    refreshNativeCredential: async (_cfg, _tok, { signal }) => {
+      await new Promise((resolve, reject) => {
+        releaseRefresh = resolve;
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'LOGIN_CANCELLED' })), { once: true });
+      });
+      return { accessToken: 'stale-access', refreshToken: 'stale-refresh', expiresInSeconds: 3600 };
+    },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => auth1.dispose());
+
+  const f1 = await auth1.beginLogin({ acceptTerms: false });
+  assert.equal(f1.state, 'pending');
+  resolveDone({ refreshToken: 'raw-refresh-1', expiresInSeconds: 3600 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(auth1.getLoginFlow(f1.flowId).state, 'finalizing');
+  auth1.cancelLogin(f1.flowId);
+  releaseRefresh?.();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(auth1.getLoginFlow(f1.flowId).state, 'cancelled');
+  assert.equal(fs.existsSync(authPath), false, 'cancelled flow must never commit credentials');
+
+  // 2. Concurrent beginLogin() + dispose() during startup closes superseded listeners immediately
+  const closedReasons = [];
+  const startupResolvers = [];
+  const auth2 = createMcpAuthManager({
+    authPath,
+    env: {},
+    startLoopbackLogin: () => new Promise((resolve) => {
+      startupResolvers.push((idx) => resolve({
+        authorizationUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=s${idx}`,
+        done: new Promise(() => {}),
+        completeCallbackUrl: async () => {},
+        close(reason) { closedReasons.push({ idx, reason }); },
+      }));
+    }),
+  });
+  const pA = auth2.beginLogin();
+  const pB = auth2.beginLogin();
+  startupResolvers[0](1);
+  startupResolvers[1](2);
+  await assert.rejects(() => pA, { code: 'LOGIN_CANCELLED' });
+  const flowB = await pB;
+  assert.equal(flowB.state, 'pending');
+  assert.ok(closedReasons.some((e) => e.idx === 1), 'superseded listener #1 must be closed immediately');
+  auth2.dispose();
+  assert.ok(closedReasons.some((e) => e.idx === 2), 'dispose() must close active listener #2');
+  await assert.rejects(() => auth2.beginLogin(), { code: 'LOGIN_CANCELLED' });
 });

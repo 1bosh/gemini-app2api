@@ -152,6 +152,7 @@ export function createMcpServer({
       }
       closed = true;
       cancelAll();
+      toolHandlers?.dispose?.();
       maybeResolveDone();
     };
 
@@ -170,6 +171,7 @@ export function createMcpServer({
         input.off('end', onEnd);
         input.off('close', onEnd);
         cancelAll();
+        toolHandlers?.dispose?.();
         maybeResolveDone();
       },
     };

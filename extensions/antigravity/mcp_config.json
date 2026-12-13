@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gemini-app": {
+      "command": "npx",
+      "args": ["-y", "mcp-gemini-app"]
+    }
+  }
+}

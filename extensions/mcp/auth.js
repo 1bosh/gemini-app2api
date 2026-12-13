@@ -604,7 +604,9 @@ export function createMcpAuthManager({
     const stored = loadCredential();
     if (!stored) {
       throw Object.assign(
-        new Error(`Not signed in to Google Gemini. Run \`${loginCommand}\` in your terminal first.`),
+        new Error(
+          `Not signed in to Google Gemini. Open the Gemini App panel (or call \`gemini_account\` with \`action: "login"\`), or run \`${loginCommand}\` in your terminal.`,
+        ),
         { code: expectedAccountEpoch !== undefined ? 'OAUTH_LOGGED_OUT' : 'MCP_AUTH_REQUIRED' },
       );
     }
@@ -619,9 +621,278 @@ export function createMcpAuthManager({
     return refreshCredential(stored, { signal });
   }
 
+  const PENDING_LOGIN_TTL_MS = 5 * 60 * 1000;
+  let activeLoginFlow = null;
+  let disposed = false;
+
+  const SAFE_LOGIN_ERROR_MESSAGES = Object.freeze({
+    LOGIN_DECLINED: 'Google sign-in was declined.',
+    LOGIN_CANCELLED: 'Google sign-in was cancelled.',
+    OAUTH_FLOW_EXPIRED: 'Sign-in link expired after 5 minutes. Start a new sign-in to continue.',
+    OAUTH_FLOW_NOT_PENDING: 'No active sign-in flow matches that request. Start a new sign-in first.',
+    INVALID_CALLBACK_URL: 'Invalid localhost redirect URL. Paste the full redirect URL containing code and state.',
+    INVALID_LOGIN_STATE: 'Redirect URL state did not match this sign-in session.',
+    LOGIN_ALREADY_USED: 'This sign-in flow has already been completed.',
+    OAUTH_LISTENER_UNAVAILABLE: 'Could not bind localhost OAuth callback listener.',
+    OAUTH_REFRESH_FAILED: 'Could not exchange a scoped Gemini access token. Try signing in again.',
+    UNSAFE_AUTH_OVERWRITE: 'Cannot overwrite an external or read-only credential file.',
+    OAUTH_LOGIN_FAILED: 'Google OAuth sign-in failed. Try signing in again.',
+  });
+
+  function sanitizeLoginError(err, fallbackCode = 'OAUTH_LOGIN_FAILED') {
+    const rawCode = typeof err?.code === 'string' && err.code ? err.code : '';
+    const code = Object.hasOwn(SAFE_LOGIN_ERROR_MESSAGES, rawCode) ? rawCode : fallbackCode;
+    return { code, message: SAFE_LOGIN_ERROR_MESSAGES[code] || SAFE_LOGIN_ERROR_MESSAGES.OAUTH_LOGIN_FAILED };
+  }
+
+  async function finalizeOAuthTokens(tokens, { config, acceptTerms = false, signal, output = null, assertStillActive = null } = {}) {
+    assertStillActive?.();
+    if (!tokens || typeof tokens.refreshToken !== 'string' || !tokens.refreshToken) {
+      throw Object.assign(new Error('Google OAuth login did not return a refresh token'), {
+        code: 'OAUTH_LOGIN_FAILED',
+      });
+    }
+    output?.write('Exchanging scoped Gemini access token…\n');
+    const scoped = await refreshNativeCredential(config, tokens.refreshToken, { signal });
+    assertStillActive?.();
+    if (!scoped?.accessToken) {
+      throw Object.assign(new Error('OAuth scoped token exchange did not return an access token'), {
+        code: 'OAUTH_REFRESH_FAILED',
+      });
+    }
+    if (acceptTerms === true) {
+      output?.write('Submitting explicit Gemini terms acceptance…\n');
+      try {
+        await acceptGoogleMainTerms(scoped.accessToken, { signal, timeoutMs: 15_000 });
+      } catch {
+        // Non-fatal: accounts with already-accepted terms continue normally.
+      }
+      assertStillActive?.();
+    }
+    output?.write('Checking subscription tier…\n');
+    const subscriptionTier = await detectSubscriptionTier(scoped.accessToken, { signal });
+    assertStillActive?.();
+    const credential = {
+      type: 'oauth',
+      refresh: scoped.refreshToken || tokens.refreshToken,
+      access: scoped.accessToken,
+      expires: computeExpiresAtMs(scoped.expiresInSeconds ?? tokens.expiresInSeconds),
+      subscriptionTier,
+      ...(subscriptionTier !== 'unknown' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+    };
+    authGeneration++;
+    accountEpoch++;
+    memoryExternalState = null;
+    writeStoredCredential(resolvedAuthPath, credential, ownerOpts);
+    lastSeenDiskRefresh = credential.refresh;
+    return {
+      authPath: resolvedAuthPath,
+      subscriptionTier,
+      expires: credential.expires,
+    };
+  }
+
+  function snapshotLoginFlow(flow, { includeUrl = false } = {}) {
+    if (!flow) return null;
+    return {
+      flowId: flow.flowId,
+      state: flow.state,
+      ...(includeUrl && flow.state === 'pending' && flow.authorizationUrl ? { authorizationUrl: flow.authorizationUrl } : {}),
+      acceptTerms: flow.acceptTerms,
+      startedAt: new Date(flow.startedAt).toISOString(),
+      expiresAt: new Date(flow.expiresAt).toISOString(),
+      ...(flow.subscriptionTier ? { subscriptionTier: flow.subscriptionTier } : {}),
+      ...(flow.errorCode ? { errorCode: flow.errorCode } : {}),
+      ...(flow.errorMessage ? { errorMessage: flow.errorMessage } : {}),
+    };
+  }
+
+  function terminateLoginFlow(flow, nextState, reason = 'LOGIN_CANCELLED', errorInfo = null) {
+    if (!flow) return null;
+    if (flow.timer) {
+      clearTimeout(flow.timer);
+      flow.timer = null;
+    }
+    const isActive = flow.state === 'starting' || flow.state === 'pending' || flow.state === 'finalizing';
+    if (isActive) {
+      flow.state = nextState;
+      flow.authorizationUrl = null;
+      if (errorInfo) {
+        flow.errorCode = errorInfo.code;
+        flow.errorMessage = errorInfo.message;
+      } else if (nextState === 'expired') {
+        flow.errorCode = 'OAUTH_FLOW_EXPIRED';
+        flow.errorMessage = SAFE_LOGIN_ERROR_MESSAGES.OAUTH_FLOW_EXPIRED;
+      }
+      try { flow.abortController.abort(Object.assign(new Error(reason), { code: reason })); } catch {}
+      try { flow.session?.close(reason); } catch {}
+    }
+    flow.session = null;
+    return snapshotLoginFlow(flow);
+  }
+
+  function closePendingLoginFlow(reason = 'LOGIN_CANCELLED') {
+    const flow = activeLoginFlow;
+    if (!flow) return null;
+    const targetState = reason === 'OAUTH_FLOW_EXPIRED' ? 'expired' : 'cancelled';
+    return terminateLoginFlow(flow, targetState, reason);
+  }
+
+  async function beginLogin({ acceptTerms = false } = {}) {
+    if (disposed) {
+      throw Object.assign(new Error('Auth manager is shutting down.'), { code: 'LOGIN_CANCELLED' });
+    }
+    assertWritableManagedAuthFile(resolvedAuthPath, 'UNSAFE_AUTH_OVERWRITE', 'overwrite', ownerOpts);
+    closePendingLoginFlow('LOGIN_SUPERSEDED');
+
+    const config = resolveOAuthConfig({ defaultProfile, env });
+    const startedAt = now();
+    const startGen = authGeneration;
+    const flow = {
+      flowId: crypto.randomBytes(12).toString('hex'),
+      state: 'starting',
+      authorizationUrl: null,
+      acceptTerms: acceptTerms === true,
+      startedAt,
+      expiresAt: startedAt + PENDING_LOGIN_TTL_MS,
+      startGen,
+      subscriptionTier: null,
+      errorCode: null,
+      errorMessage: null,
+      abortController: new AbortController(),
+      session: null,
+      timer: null,
+      completion: null,
+    };
+    // Synchronously reserve ownership BEFORE awaiting listener startup so concurrent calls or dispose() never leak a listener.
+    activeLoginFlow = flow;
+
+    let session;
+    try {
+      session = await startLoopbackLogin(config, { signal: flow.abortController.signal });
+    } catch (err) {
+      const safe = sanitizeLoginError(err, 'OAUTH_LISTENER_UNAVAILABLE');
+      terminateLoginFlow(flow, 'failed', safe.code, safe);
+      throw Object.assign(new Error(safe.message), { code: safe.code });
+    }
+
+    // Re-check ownership after async startup: dispose(), logout(), cancelLogin(), or a newer beginLogin() may have superseded us.
+    if (disposed || activeLoginFlow !== flow || flow.state !== 'starting' || flow.abortController.signal.aborted) {
+      try { session?.close('LOGIN_SUPERSEDED'); } catch {}
+      throw Object.assign(new Error(SAFE_LOGIN_ERROR_MESSAGES.LOGIN_CANCELLED), { code: 'LOGIN_CANCELLED' });
+    }
+
+    const authUrl = typeof session?.authorizationUrl === 'string' && session.authorizationUrl.trim()
+      ? session.authorizationUrl.trim()
+      : '';
+    if (!authUrl) {
+      try { session?.close('INVALID_LOGIN_URL'); } catch {}
+      const safe = sanitizeLoginError(null, 'OAUTH_LOGIN_FAILED');
+      terminateLoginFlow(flow, 'failed', safe.code, safe);
+      throw Object.assign(new Error(safe.message), { code: safe.code });
+    }
+
+    flow.session = session;
+    flow.authorizationUrl = authUrl;
+    flow.state = 'pending';
+
+    flow.timer = setTimeout(() => {
+      if (activeLoginFlow === flow && (flow.state === 'pending' || flow.state === 'finalizing')) {
+        terminateLoginFlow(flow, 'expired', 'OAUTH_FLOW_EXPIRED');
+      }
+    }, PENDING_LOGIN_TTL_MS);
+    flow.timer.unref?.();
+
+    const assertStillActive = () => {
+      if (
+        disposed ||
+        activeLoginFlow !== flow ||
+        flow.abortController.signal.aborted ||
+        (flow.state !== 'pending' && flow.state !== 'finalizing') ||
+        authGeneration !== startGen ||
+        now() >= flow.expiresAt
+      ) {
+        throw Object.assign(new Error(SAFE_LOGIN_ERROR_MESSAGES.LOGIN_CANCELLED), { code: 'LOGIN_CANCELLED' });
+      }
+    };
+
+    flow.completion = Promise.resolve()
+      .then(() => session.done)
+      .then(async (tokens) => {
+        assertStillActive();
+        flow.state = 'finalizing';
+        flow.authorizationUrl = null;
+        const result = await finalizeOAuthTokens(tokens, {
+          config,
+          acceptTerms: flow.acceptTerms,
+          signal: flow.abortController.signal,
+          assertStillActive,
+        });
+        if (activeLoginFlow === flow && flow.state === 'finalizing' && !flow.abortController.signal.aborted) {
+          flow.state = 'completed';
+          flow.subscriptionTier = result.subscriptionTier;
+        }
+      })
+      .catch((err) => {
+        if (flow.state !== 'pending' && flow.state !== 'finalizing') return;
+        const safe = sanitizeLoginError(err, 'OAUTH_LOGIN_FAILED');
+        terminateLoginFlow(flow, safe.code === 'LOGIN_CANCELLED' ? 'cancelled' : 'failed', safe.code, safe);
+      })
+      .finally(() => {
+        if (flow.timer) {
+          clearTimeout(flow.timer);
+          flow.timer = null;
+        }
+        try { flow.session?.close('LOGIN_CLEANUP'); } catch {}
+        flow.session = null;
+      });
+
+    return snapshotLoginFlow(flow, { includeUrl: true });
+  }
+
+  function getLoginFlow(flowId, { includeUrl = false } = {}) {
+    if (!activeLoginFlow) return null;
+    if (flowId && activeLoginFlow.flowId !== flowId) return null;
+    return snapshotLoginFlow(activeLoginFlow, { includeUrl });
+  }
+
+  async function completeLoginCallback(flowId, callbackUrl) {
+    const flow = activeLoginFlow;
+    if (!flow || (flowId && flow.flowId !== flowId)) {
+      throw Object.assign(new Error(SAFE_LOGIN_ERROR_MESSAGES.OAUTH_FLOW_NOT_PENDING), {
+        code: 'OAUTH_FLOW_NOT_PENDING',
+      });
+    }
+    if (flow.state !== 'pending' || !flow.session) {
+      const code = flow.state === 'expired' ? 'OAUTH_FLOW_EXPIRED' : 'OAUTH_FLOW_NOT_PENDING';
+      throw Object.assign(new Error(SAFE_LOGIN_ERROR_MESSAGES[code]), { code });
+    }
+    const raw = typeof callbackUrl === 'string' ? callbackUrl.trim() : '';
+    if (!raw || raw.length > 8192) {
+      throw Object.assign(new Error(SAFE_LOGIN_ERROR_MESSAGES.INVALID_CALLBACK_URL), {
+        code: 'INVALID_CALLBACK_URL',
+      });
+    }
+    try {
+      await flow.session.completeCallbackUrl(raw);
+    } catch (err) {
+      const safe = sanitizeLoginError(err, 'INVALID_CALLBACK_URL');
+      throw Object.assign(new Error(safe.message), { code: safe.code });
+    }
+    await flow.completion;
+    return snapshotLoginFlow(flow);
+  }
+
+  function cancelLogin(flowId) {
+    if (!activeLoginFlow) return null;
+    if (flowId && activeLoginFlow.flowId !== flowId) return null;
+    return closePendingLoginFlow('LOGIN_CANCELLED');
+  }
+
   async function login({ remote = false, acceptTerms = false, signal, output = process.stderr, input = process.stdin } = {}) {
     // Fail fast before browser login if authPath points to an unmanaged or external file.
     assertWritableManagedAuthFile(resolvedAuthPath, 'UNSAFE_AUTH_OVERWRITE', 'overwrite', ownerOpts);
+    closePendingLoginFlow('LOGIN_SUPERSEDED');
 
     const config = resolveOAuthConfig({ defaultProfile, env });
     const session = await startLoopbackLogin(config, { signal });
@@ -664,42 +935,7 @@ export function createMcpAuthManager({
       }
 
       const tokens = await session.done;
-      if (!tokens || typeof tokens.refreshToken !== 'string' || !tokens.refreshToken) {
-        throw new Error('Google OAuth login did not return a refresh token');
-      }
-      output.write('Exchanging scoped Gemini access token…\n');
-      const scoped = await refreshNativeCredential(config, tokens.refreshToken, { signal });
-      if (!scoped?.accessToken) {
-        throw new Error('OAuth scoped token exchange did not return an access token');
-      }
-      if (acceptTerms === true) {
-        output.write('Submitting explicit Gemini terms acceptance…\n');
-        try {
-          await acceptGoogleMainTerms(scoped.accessToken, { signal, timeoutMs: 15_000 });
-        } catch {
-          // Non-fatal: accounts with already-accepted terms continue normally.
-        }
-      }
-      output.write('Checking subscription tier…\n');
-      const subscriptionTier = await detectSubscriptionTier(scoped.accessToken, { signal });
-      const credential = {
-        type: 'oauth',
-        refresh: scoped.refreshToken || tokens.refreshToken,
-        access: scoped.accessToken,
-        expires: computeExpiresAtMs(scoped.expiresInSeconds ?? tokens.expiresInSeconds),
-        subscriptionTier,
-        ...(subscriptionTier !== 'unknown' ? { subscriptionRpc: 'GetUserStatus' } : {}),
-      };
-      authGeneration++;
-      accountEpoch++;
-      memoryExternalState = null;
-      writeStoredCredential(resolvedAuthPath, credential, ownerOpts);
-      lastSeenDiskRefresh = credential.refresh;
-      return {
-        authPath: resolvedAuthPath,
-        subscriptionTier,
-        expires: credential.expires,
-      };
+      return await finalizeOAuthTokens(tokens, { config, acceptTerms, signal, output });
     } finally {
       rl?.close();
       signal?.removeEventListener('abort', onAbort);
@@ -708,6 +944,8 @@ export function createMcpAuthManager({
   }
 
   function logout() {
+    closePendingLoginFlow('LOGIN_CANCELLED');
+    activeLoginFlow = null;
     authGeneration++;
     accountEpoch++;
     lastSeenDiskRefresh = null;
@@ -715,16 +953,31 @@ export function createMcpAuthManager({
     return clearStoredCredential(resolvedAuthPath, ownerOpts);
   }
 
-  function status() {
+  function dispose() {
+    disposed = true;
+    closePendingLoginFlow('SERVER_SHUTDOWN');
+  }
+
+  function status({ includeLoginUrl = false } = {}) {
     const stored = loadCredential();
+    const pending = activeLoginFlow && (activeLoginFlow.state === 'pending' || activeLoginFlow.state === 'finalizing')
+      ? snapshotLoginFlow(activeLoginFlow, { includeUrl: includeLoginUrl })
+      : null;
+    const lastOutcome = activeLoginFlow && (activeLoginFlow.state === 'failed' || activeLoginFlow.state === 'expired' || activeLoginFlow.state === 'cancelled')
+      ? snapshotLoginFlow(activeLoginFlow, { includeUrl: false })
+      : null;
     return {
       mode: 'oauth',
       authPath: resolvedAuthPath,
       signedIn: Boolean(stored),
       readOnlyExternal: Boolean(stored?.readOnlyExternal),
+      accountEpoch,
       subscriptionTier: stored?.subscriptionTier ?? 'unknown',
+      subscriptionRpc: stored?.subscriptionRpc ?? null,
       accessTokenValid: Boolean(stored?.access && stored.expires > now() + 60_000),
       expiresAt: stored?.expires ? new Date(stored.expires).toISOString() : null,
+      pendingLogin: pending,
+      lastLoginOutcome: lastOutcome,
     };
   }
 
@@ -734,7 +987,12 @@ export function createMcpAuthManager({
     refreshCredential,
     getValidCredential,
     login,
+    beginLogin,
+    getLoginFlow,
+    completeLoginCallback,
+    cancelLogin,
     logout,
+    dispose,
     status,
   };
 }

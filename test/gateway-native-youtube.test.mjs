@@ -651,7 +651,7 @@ test("standalone MCP gemini_youtube and CLI youtube run native_youtube with clea
     openTurn,
     deleteConversation,
   });
-  assert.deepEqual(defaultHandlers.tools.map((x) => x.name), ["ask_gemini", "gemini_search", "gemini_quota"]);
+  assert.deepEqual(defaultHandlers.tools.map((x) => x.name), ["ask_gemini", "gemini_search", "gemini_quota", "gemini_account", "gemini_account_ui_action"]);
   const disabledMcpRes = await defaultHandlers.callTool("gemini_youtube", { url: "https://youtu.be/f2bpv9mFUeE" });
   assert.equal(disabledMcpRes.isError, true);
   assert.match(disabledMcpRes.content[0].text, /NATIVE_YOUTUBE_DISABLED/);
@@ -664,7 +664,7 @@ test("standalone MCP gemini_youtube and CLI youtube run native_youtube with clea
     deleteConversation,
     enableYoutube: true,
   });
-  assert.deepEqual(handlers.tools.map((x) => x.name), ["ask_gemini", "gemini_search", "gemini_youtube", "gemini_quota"]);
+  assert.deepEqual(handlers.tools.map((x) => x.name), ["ask_gemini", "gemini_search", "gemini_youtube", "gemini_quota", "gemini_account", "gemini_account_ui_action"]);
 
   const mcpRes = await handlers.callTool("gemini_youtube", { url: "https://youtu.be/f2bpv9mFUeE" });
   assert.equal(mcpRes.isError, undefined);

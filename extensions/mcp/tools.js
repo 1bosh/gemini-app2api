@@ -10,7 +10,11 @@ import { createImageBlobCache } from '../../src/gateway/image-upload.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
 import { decodeUsageInfo as defaultDecodeUsageInfo } from '../../src/gateway/quota.mjs';
-import { decodeSubscription as defaultDecodeSubscription, isNeonExcludedTier } from '../../src/gateway/subscription.mjs';
+import {
+  decodeSubscription as defaultDecodeSubscription,
+  isNeonExcludedTier,
+  isModelExcludedForTier,
+} from '../../src/gateway/subscription.mjs';
 import { extractSafeUpstreamMessage } from '../../src/gateway/native-evidence.mjs';
 import {
   buildMcpToolDefinitions,
@@ -21,10 +25,114 @@ import {
   MAX_MCP_TOOL_IMAGES,
 } from '../../src/gateway/mcp-core.mjs';
 import { formatQuotaDisplay, SUBSCRIPTION_LABELS } from '../pi/provider.js';
+import {
+  ACCOUNT_APP_URI,
+  ACCOUNT_APP_MIME_TYPE,
+  ACCOUNT_APP_RESOURCE,
+  renderAccountAppHtml,
+} from './account-app.js';
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
+
+const ACCOUNT_UI_META = Object.freeze({
+  ui: { resourceUri: ACCOUNT_APP_URI },
+});
+const ACCOUNT_ENTRYPOINT_META = Object.freeze({
+  ui: { resourceUri: ACCOUNT_APP_URI },
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'Gemini App' },
+      { type: 'global', title: 'Gemini App' },
+    ],
+  },
+});
+
+function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
+  const base = buildMcpToolDefinitions({
+    allowLocalImagePaths: true,
+    includeYoutube,
+    models: ALLOWED_DIRECT_MODELS,
+  }).map((tool) =>
+    tool.name === 'gemini_quota'
+      ? Object.freeze({ ...tool, _meta: ACCOUNT_UI_META })
+      : tool,
+  );
+  return Object.freeze([
+    ...base,
+    Object.freeze({
+      name: 'gemini_account',
+      description:
+        'Open the interactive Gemini App account & quota panel, check sign-in status/quota, or start/cancel Google OAuth sign-in without CLI commands.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['status', 'refresh_quota', 'login', 'cancel_login'],
+            description:
+              'Optional action (default: status). Use "login" to start Google OAuth and get a browser sign-in URL, "refresh_quota" to fetch live quota windows, or "cancel_login" to cancel a pending sign-in.',
+          },
+          flow_id: {
+            type: 'string',
+            description: 'Optional sign-in flow ID returned by action="login".',
+          },
+          refresh_quota: {
+            type: 'boolean',
+            description: 'When action is omitted or "status", also fetch live Google quota windows if signed in.',
+          },
+        },
+      },
+      _meta: ACCOUNT_ENTRYPOINT_META,
+    }),
+    Object.freeze({
+      name: 'gemini_account_ui_action',
+      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout). App UI only.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout'],
+          },
+          accept_terms: { type: 'boolean' },
+          flow_id: { type: 'string' },
+          callback_url: { type: 'string' },
+        },
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    }),
+  ]);
+}
+
+function eligibleModelsForTier(tier, subscriptionRpc) {
+  const confirmed = subscriptionRpc === 'GetUserStatus' ? tier : 'unknown';
+  if (confirmed === 'free') return ['gemini-auto'];
+  if (confirmed === 'unknown') return [];
+  return ALLOWED_DIRECT_MODELS.filter((model) => !isModelExcludedForTier(model, confirmed));
+}
+
+function toStructuredQuotaRows(usageInfo) {
+  if (!Array.isArray(usageInfo?.usageRows)) return [];
+  return usageInfo.usageRows.slice(0, 32).map((row) => {
+    const hasPct = typeof row?.providerPercent === 'number' && Number.isFinite(row.providerPercent);
+    const usedPercent = hasPct ? Math.max(0, Math.min(100, Math.round(row.providerPercent))) : null;
+    const remainingPercent = usedPercent === null ? null : Math.max(0, Math.min(100, 100 - usedPercent));
+    return {
+      label: typeof row?.label === 'string' && row.label ? row.label : 'Usage window',
+      remainingPercent,
+      usedPercent,
+      resetText: typeof row?.providerTimestamp === 'string' && row.providerTimestamp ? row.providerTimestamp : null,
+      valueText: remainingPercent === null ? 'N/A' : null,
+    };
+  });
+}
 
 function splitCompleteCodePoints(str) {
   if (!str) return { ready: '', trailing: '' };
@@ -42,10 +150,8 @@ function splitCompleteCodePoints(str) {
   };
 }
 
-export const MCP_TOOL_DEFINITIONS = buildMcpToolDefinitions({
-  allowLocalImagePaths: true,
+export const MCP_TOOL_DEFINITIONS = buildStandaloneToolDefinitions({
   includeYoutube: false,
-  models: ALLOWED_DIRECT_MODELS,
 });
 
 export function parseMcpNativeYoutubeEnv(raw) {
@@ -266,7 +372,7 @@ async function loadLocalOrInlineImagePartsAsync(images, { imageCache } = {}) {
 function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') {
   const code = err?.code || '';
   if (code === 'MCP_AUTH_REQUIRED') {
-    return err.message;
+    return `[MCP_AUTH_REQUIRED] ${err.message}`;
   }
   if (
     code === 'NATIVE_PERMISSION_OR_AUTH' ||
@@ -308,11 +414,24 @@ export function createMcpToolHandlers({
   const usageFetch = fetchGoogleUsageInfo || defaultFetchGoogleUsageInfo;
   const subFetch = fetchGoogleSubscription || (fetchGoogleUsageInfo ? null : defaultFetchGoogleSubscription);
   const imageBlobCache = createImageBlobCache();
-  const tools = buildMcpToolDefinitions({
-    allowLocalImagePaths: true,
-    models: ALLOWED_DIRECT_MODELS,
+  const tools = buildStandaloneToolDefinitions({
     includeYoutube: youtubeEnabled,
   });
+  const resources = Object.freeze([ACCOUNT_APP_RESOURCE]);
+
+  function readResource(uri) {
+    if (uri !== ACCOUNT_APP_URI) return null;
+    return {
+      contents: [
+        {
+          uri: ACCOUNT_APP_URI,
+          mimeType: ACCOUNT_APP_MIME_TYPE,
+          text: renderAccountAppHtml(),
+          _meta: ACCOUNT_APP_RESOURCE._meta,
+        },
+      ],
+    };
+  }
 
   async function callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit = true } = {}) {
     const cred = await authManager.getValidCredential({ signal });
@@ -596,7 +715,7 @@ export function createMcpToolHandlers({
     };
   }
 
-  async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+  async function fetchLiveQuotaSnapshot({ signal, timeoutMs: reqTimeoutMs } = {}) {
     const quotaTimeoutMs = reqTimeoutMs ?? 10_000;
     const cred = await authManager.getValidCredential({ signal });
     const fetchSubOnly = async (accessToken) => {
@@ -633,21 +752,81 @@ export function createMcpToolHandlers({
     } catch (err) {
       if (err?.code === 'QUOTA_AUTH_REJECTED' && !signal?.aborted) {
         refreshedOnce = true;
-        const refreshed = await authManager.getValidCredential({ signal, forceRefresh: true });
+        const refreshed = await authManager.getValidCredential({
+          signal,
+          forceRefresh: true,
+          expectedAccountEpoch: cred.accountEpoch,
+        });
         quota = await fetchOnce(refreshed.access);
       } else {
         throw err;
       }
     }
     if (quota.subAuthRejected && !refreshedOnce && !signal?.aborted) {
-      const refreshed = await authManager.getValidCredential({ signal, forceRefresh: true });
+      const refreshed = await authManager.getValidCredential({
+        signal,
+        forceRefresh: true,
+        expectedAccountEpoch: cred.accountEpoch,
+      });
       const retrySub = await fetchSubOnly(refreshed.access);
       quota = { ...quota, subscriptionInfo: retrySub.subscriptionInfo };
     }
+    return { ...quota, accountEpoch: cred.accountEpoch };
+  }
+
+  function buildAccountStructuredState({
+    quota = null,
+    quotaError = null,
+    notice = null,
+    noticeKind = 'info',
+    errorMessage = null,
+    includeLoginUrl = false,
+  } = {}) {
+    const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl }) : { signedIn: false };
+    const quotaMatchesEpoch = Boolean(
+      quota &&
+      st.signedIn &&
+      (st.accountEpoch === undefined || quota.accountEpoch === undefined || quota.accountEpoch === st.accountEpoch),
+    );
+    const matchedQuota = quotaMatchesEpoch ? quota : null;
+    const tier = matchedQuota?.subscriptionInfo?.tier && matchedQuota.subscriptionInfo.tier !== 'unknown'
+      ? matchedQuota.subscriptionInfo.tier
+      : (st.subscriptionTier || 'unknown');
+    const subRpc = matchedQuota?.subscriptionInfo?.tier && matchedQuota.subscriptionInfo.tier !== 'unknown'
+      ? 'GetUserStatus'
+      : (st.subscriptionRpc || null);
+    const tierLabel = SUBSCRIPTION_LABELS[tier] || (tier === 'unknown' ? 'Unknown' : tier);
+    const derivedError =
+      errorMessage ||
+      (!st.pendingLogin && st.lastLoginOutcome && (st.lastLoginOutcome.state === 'failed' || st.lastLoginOutcome.state === 'expired')
+        ? st.lastLoginOutcome.errorMessage || 'Google OAuth sign-in did not complete.'
+        : null);
+    return {
+      signedIn: Boolean(st.signedIn),
+      readOnlyExternal: Boolean(st.readOnlyExternal),
+      accountEpoch: typeof st.accountEpoch === 'number' ? st.accountEpoch : 0,
+      subscriptionTier: tier,
+      tierLabel,
+      tierConfirmed: subRpc === 'GetUserStatus' && tier !== 'unknown',
+      eligibleModels: st.signedIn ? eligibleModelsForTier(tier, subRpc) : [],
+      quotaRows: matchedQuota ? toStructuredQuotaRows(matchedQuota.usageInfo) : [],
+      quotaError: quotaError || null,
+      quotaUpdatedAt: matchedQuota ? new Date().toISOString() : null,
+      pendingLogin: st.pendingLogin || null,
+      lastLoginOutcome: st.lastLoginOutcome || null,
+      ...(notice ? { notice, noticeKind } : {}),
+      ...(derivedError ? { errorMessage: derivedError } : {}),
+    };
+  }
+
+  async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+    const quota = await fetchLiveQuotaSnapshot({ signal, timeoutMs: reqTimeoutMs });
     const tierLabel = SUBSCRIPTION_LABELS[quota.subscriptionInfo?.tier] || quota.subscriptionInfo?.tier || 'Unknown';
     const text = formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo);
+    const structuredContent = buildAccountStructuredState({ quota, includeLoginUrl: false });
     return {
       content: [{ type: 'text', text }],
+      structuredContent,
       _meta: {
         subscriptionTier: quota.subscriptionInfo?.tier || 'unknown',
         tierLabel,
@@ -655,7 +834,169 @@ export function createMcpToolHandlers({
     };
   }
 
-  async function callTool(name, args, { signal } = {}) {
+  async function runAccountLogin({ acceptTerms = false } = {}) {
+    if (typeof authManager.beginLogin !== 'function') {
+      throw Object.assign(new Error(`Interactive OAuth login is unavailable. Run \`${loginCommand}\` in your terminal.`), {
+        code: 'OAUTH_LOGIN_FAILED',
+      });
+    }
+    const flow = await authManager.beginLogin({ acceptTerms: acceptTerms === true });
+    const structuredContent = buildAccountStructuredState({
+      notice: 'Google OAuth sign-in started. Finish sign-in in your browser.',
+      noticeKind: 'info',
+      includeLoginUrl: true,
+    });
+    structuredContent.pendingLogin = flow;
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Google Gemini OAuth Sign-In started.\nOpen this URL in your browser to sign in:\n${flow.authorizationUrl}\n\nFlow ID: ${flow.flowId}\n(For headless/SSH environments without a local browser, open the Gemini App UI panel to paste the redirect URL, or run \`${loginCommand} --remote\` in your terminal.)`,
+        },
+      ],
+      structuredContent,
+    };
+  }
+
+  async function handleGeminiAccount(args = {}, { signal } = {}) {
+    const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : 'status';
+    if (!['status', 'refresh_quota', 'login', 'cancel_login'].includes(action)) {
+      throw Object.assign(new Error(`Invalid gemini_account action: ${action}`), { code: 'INVALID_ARGUMENTS' });
+    }
+
+    if (action === 'login') {
+      // Model-visible login NEVER silently submits legal terms acceptance; terms opt-in is strictly UI/CLI only.
+      return await runAccountLogin({ acceptTerms: false });
+    }
+
+    if (action === 'cancel_login') {
+      const flowId = typeof args?.flow_id === 'string' && args.flow_id.trim() ? args.flow_id.trim() : undefined;
+      authManager.cancelLogin?.(flowId);
+      const structuredContent = buildAccountStructuredState({
+        notice: 'Pending Google sign-in cancelled.',
+        noticeKind: 'info',
+      });
+      return {
+        content: [{ type: 'text', text: 'Pending Google Gemini sign-in cancelled.' }],
+        structuredContent,
+      };
+    }
+
+    const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
+    const wantQuota = st.signedIn && (action === 'refresh_quota' || args?.refresh_quota === true || Object.keys(args || {}).length === 0);
+    let quota = null;
+    let quotaError = null;
+    if (wantQuota) {
+      try {
+        quota = await fetchLiveQuotaSnapshot({ signal, timeoutMs: 10_000 });
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        quotaError = formatFriendlyMcpError(err, loginCommand);
+      }
+    }
+    const structuredContent = buildAccountStructuredState({ quota, quotaError, includeLoginUrl: false });
+    const summaryText = structuredContent.pendingLogin?.state === 'pending'
+      ? `Google Gemini sign-in is pending (flow ${structuredContent.pendingLogin.flowId}). Complete sign-in in your browser or open the Gemini App panel.`
+      : structuredContent.signedIn
+        ? quota
+          ? formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo)
+          : `Signed in to Google Gemini (${structuredContent.tierLabel}).${structuredContent.eligibleModels.length ? ` Eligible models: ${structuredContent.eligibleModels.join(', ')}.` : ''}${quotaError ? `\nQuota refresh note: ${quotaError}` : ''}`
+        : `Not signed in to Google Gemini. Open the Gemini App panel to click "Sign in with Google", call gemini_account with action="login" to get a browser sign-in link, or run \`${loginCommand}\`.`;
+    return {
+      content: [{ type: 'text', text: summaryText }],
+      structuredContent,
+    };
+  }
+
+  async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
+    const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : '';
+    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout'].includes(action)) {
+      throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
+    }
+    if (action === 'login') {
+      return await runAccountLogin({ acceptTerms: args?.accept_terms === true });
+    }
+    if (action === 'cancel_login') {
+      const flowId = typeof args?.flow_id === 'string' && args.flow_id.trim() ? args.flow_id.trim() : undefined;
+      authManager.cancelLogin?.(flowId);
+      const structuredContent = buildAccountStructuredState({
+        notice: 'Pending Google sign-in cancelled.',
+        noticeKind: 'info',
+      });
+      return { content: [{ type: 'text', text: 'Pending Google Gemini sign-in cancelled.' }], structuredContent };
+    }
+    if (action === 'complete_callback') {
+      if (typeof authManager.completeLoginCallback !== 'function') {
+        throw Object.assign(new Error('Interactive OAuth callback completion is unavailable.'), {
+          code: 'OAUTH_LOGIN_FAILED',
+        });
+      }
+      const callbackUrl = typeof args?.callback_url === 'string' ? args.callback_url.trim() : '';
+      if (!callbackUrl) {
+        throw Object.assign(new Error('Invalid localhost redirect URL.'), { code: 'INVALID_CALLBACK_URL' });
+      }
+      const flowId = typeof args?.flow_id === 'string' && args.flow_id.trim() ? args.flow_id.trim() : undefined;
+      const flow = await authManager.completeLoginCallback(flowId, callbackUrl);
+      if (flow?.state === 'failed' || flow?.state === 'expired' || flow?.state === 'cancelled') {
+        const structuredContent = buildAccountStructuredState({
+          errorMessage: flow.errorMessage || 'Google OAuth sign-in did not complete.',
+        });
+        return {
+          isError: true,
+          content: [{ type: 'text', text: structuredContent.errorMessage }],
+          structuredContent,
+        };
+      }
+      let quota = null;
+      let quotaError = null;
+      try {
+        quota = await fetchLiveQuotaSnapshot({ signal, timeoutMs: 10_000 });
+      } catch (err) {
+        if (!signal?.aborted) quotaError = formatFriendlyMcpError(err, loginCommand);
+      }
+      const structuredContent = buildAccountStructuredState({
+        quota,
+        quotaError,
+        notice: 'Signed in to Google Gemini.',
+        noticeKind: 'ok',
+      });
+      return {
+        content: [{ type: 'text', text: `Signed in to Google Gemini (${structuredContent.tierLabel}).` }],
+        structuredContent,
+      };
+    }
+    if (action === 'logout') {
+      const st = typeof authManager.status === 'function' ? authManager.status() : { signedIn: false };
+      if (st.readOnlyExternal) {
+        const msg = 'Cannot sign out of a read-only external auth file (GEMINI_MCP_AUTH_PATH).';
+        return {
+          isError: true,
+          content: [{ type: 'text', text: msg }],
+          structuredContent: buildAccountStructuredState({ errorMessage: msg }),
+        };
+      }
+      authManager.logout?.();
+      const structuredContent = buildAccountStructuredState({
+        notice: 'Signed out of Google Gemini.',
+        noticeKind: 'info',
+      });
+      return {
+        content: [{ type: 'text', text: 'Signed out of Google Gemini.' }],
+        structuredContent,
+      };
+    }
+    if (action === 'refresh_quota') {
+      return await handleGeminiAccount({ action: 'refresh_quota' }, { signal });
+    }
+    // action === 'poll'
+    const structuredContent = buildAccountStructuredState({ includeLoginUrl: true });
+    return {
+      content: [{ type: 'text', text: structuredContent.signedIn ? 'Signed in.' : 'Not signed in.' }],
+      structuredContent,
+    };
+  }
+
+  async function callTool(name, args, { signal, clientSupportsMcpApps = false } = {}) {
     try {
       if (name === 'ask_gemini') return await handleAskGemini(args, { signal });
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
@@ -674,6 +1015,16 @@ export function createMcpToolHandlers({
         return await handleGeminiYoutube(args, { signal });
       }
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
+      if (name === 'gemini_account') return await handleGeminiAccount(args, { signal });
+      if (name === 'gemini_account_ui_action') {
+        if (!clientSupportsMcpApps) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'Tool `gemini_account_ui_action` is only available from an interactive MCP App UI.' }],
+          };
+        }
+        return await handleGeminiAccountUiAction(args, { signal });
+      }
       return {
         isError: true,
         content: [{ type: 'text', text: `Unknown tool: ${name}` }],
@@ -686,9 +1037,16 @@ export function createMcpToolHandlers({
     }
   }
 
+  function dispose() {
+    authManager.dispose?.();
+  }
+
   return {
     tools,
+    resources,
+    readResource,
     callTool,
+    dispose,
     runAskGemini,
     runChatTurn,
     runGeminiSearch,
@@ -697,6 +1055,8 @@ export function createMcpToolHandlers({
     handleGeminiSearch,
     handleGeminiYoutube,
     handleGeminiQuota,
+    handleGeminiAccount,
+    handleGeminiAccountUiAction,
     loadLocalOrInlineImageParts,
     loadLocalOrInlineImagePartsAsync,
     createImageCache: createValidatedImageCache,
