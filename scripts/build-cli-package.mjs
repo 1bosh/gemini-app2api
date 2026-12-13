@@ -43,6 +43,7 @@ export const ALLOWED_CLI_RUNTIME_FILES = Object.freeze([
   'src/image-input.mjs',
   'src/image-url.mjs',
   'src/gateway/oauth-client-defaults.mjs',
+  'src/gateway/oauth-identity.mjs',
   'src/gateway/automatic-recovery.mjs',
   'src/gateway/image-download.mjs',
   'src/gateway/image-upload.mjs',

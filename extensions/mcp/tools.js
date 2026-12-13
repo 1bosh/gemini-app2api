@@ -927,6 +927,7 @@ export function createMcpToolHandlers({
       signedIn: Boolean(st.signedIn),
       readOnlyExternal: Boolean(st.readOnlyExternal),
       accountEpoch: typeof st.accountEpoch === 'number' ? st.accountEpoch : 0,
+      accountEmail: st.signedIn && typeof st.accountEmail === 'string' && st.accountEmail ? st.accountEmail : null,
       subscriptionTier: tier,
       tierLabel,
       tierConfirmed: subRpc === 'GetUserStatus' && tier !== 'unknown',
@@ -1071,16 +1072,26 @@ export function createMcpToolHandlers({
   }
 
   async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
-    const quota = await fetchLiveQuotaSnapshot({ signal, timeoutMs: reqTimeoutMs });
+    const stBefore = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
+    const backfillEmail =
+      stBefore.signedIn && !stBefore.accountEmail && typeof authManager.ensureAccountEmail === 'function'
+        ? authManager.ensureAccountEmail({ signal }).catch(() => null)
+        : Promise.resolve(null);
+    const [quota] = await Promise.all([
+      fetchLiveQuotaSnapshot({ signal, timeoutMs: reqTimeoutMs }),
+      backfillEmail,
+    ]);
     const tierLabel = SUBSCRIPTION_LABELS[quota.subscriptionInfo?.tier] || quota.subscriptionInfo?.tier || 'Unknown';
-    const text = formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo);
     const structuredContent = buildAccountStructuredState({ quota, includeLoginUrl: false });
+    const quotaText = formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo);
+    const text = structuredContent.accountEmail ? `Account: ${structuredContent.accountEmail}\n${quotaText}` : quotaText;
     return {
       content: [{ type: 'text', text }],
       structuredContent,
       _meta: {
         subscriptionTier: quota.subscriptionInfo?.tier || 'unknown',
         tierLabel,
+        ...(structuredContent.accountEmail ? { accountEmail: structuredContent.accountEmail } : {}),
       },
     };
   }
@@ -1135,23 +1146,38 @@ export function createMcpToolHandlers({
 
     const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
     const wantQuota = st.signedIn && (action === 'refresh_quota' || args?.refresh_quota === true || Object.keys(args || {}).length === 0);
+    const backfillEmail =
+      st.signedIn && !st.accountEmail && typeof authManager.ensureAccountEmail === 'function'
+        ? authManager.ensureAccountEmail({ signal, force: action === 'refresh_quota' }).catch(() => null)
+        : Promise.resolve(null);
     let quota = null;
     let quotaError = null;
     if (wantQuota) {
-      try {
-        quota = await fetchLiveQuotaSnapshot({ signal, timeoutMs: 10_000 });
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        quotaError = formatFriendlyMcpError(err, loginCommand);
+      const [quotaRes] = await Promise.all([
+        fetchLiveQuotaSnapshot({ signal, timeoutMs: 10_000 }).then(
+          (val) => ({ ok: true, val }),
+          (err) => ({ ok: false, err }),
+        ),
+        backfillEmail,
+      ]);
+      if (quotaRes.ok) {
+        quota = quotaRes.val;
+      } else {
+        if (signal?.aborted) throw quotaRes.err;
+        quotaError = formatFriendlyMcpError(quotaRes.err, loginCommand);
       }
+    } else {
+      await backfillEmail;
     }
     const structuredContent = buildAccountStructuredState({ quota, quotaError, includeLoginUrl: false });
+    const emailPrefix = structuredContent.accountEmail ? `Account: ${structuredContent.accountEmail}\n` : '';
+    const emailClause = structuredContent.accountEmail ? ` as ${structuredContent.accountEmail}` : '';
     const summaryText = structuredContent.pendingLogin?.state === 'pending'
       ? `Google Gemini sign-in is pending (flow ${structuredContent.pendingLogin.flowId}). Complete sign-in in your browser or open the Gemini App panel.`
       : structuredContent.signedIn
         ? quota
-          ? formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo)
-          : `Signed in to Google Gemini (${structuredContent.tierLabel}).${structuredContent.eligibleModels.length ? ` Eligible models: ${structuredContent.eligibleModels.join(', ')}.` : ''}${quotaError ? `\nQuota refresh note: ${quotaError}` : ''}`
+          ? `${emailPrefix}${formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo)}`
+          : `Signed in to Google Gemini${emailClause} (${structuredContent.tierLabel}).${structuredContent.eligibleModels.length ? ` Eligible models: ${structuredContent.eligibleModels.join(', ')}.` : ''}${quotaError ? `\nQuota refresh note: ${quotaError}` : ''}`
         : `Not signed in to Google Gemini. Open the Gemini App panel to click "Sign in with Google", call gemini_account with action="login" to get a browser sign-in link, or run \`${loginCommand}\`.`;
     return {
       content: [{ type: 'text', text: summaryText }],
@@ -1237,14 +1263,18 @@ export function createMcpToolHandlers({
       } catch (err) {
         if (!signal?.aborted) quotaError = formatFriendlyMcpError(err, loginCommand);
       }
+      const stAfterLogin = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : {};
+      const signedInNotice = stAfterLogin.accountEmail
+        ? `Signed in to Google Gemini as ${stAfterLogin.accountEmail}.`
+        : 'Signed in to Google Gemini.';
       const structuredContent = buildAccountStructuredState({
         quota,
         quotaError,
-        notice: 'Signed in to Google Gemini.',
+        notice: signedInNotice,
         noticeKind: 'ok',
       });
       return {
-        content: [{ type: 'text', text: `Signed in to Google Gemini (${structuredContent.tierLabel}).` }],
+        content: [{ type: 'text', text: `${signedInNotice} (${structuredContent.tierLabel}).` }],
         structuredContent,
       };
     }

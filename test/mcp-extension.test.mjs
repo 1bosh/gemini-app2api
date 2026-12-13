@@ -835,6 +835,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
     acceptGoogleMainTerms: async () => { termsAccepted++; },
     fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-sub') }),
     decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: async () => ({ email: 'alice.test@example.com', subject: 'sub_ui_1' }),
   });
   t.after(() => auth.dispose());
 
@@ -958,13 +959,25 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   });
   assert.equal(completed.result.isError, undefined, completed.result.content?.[0]?.text);
   assert.equal(completed.result.structuredContent.signedIn, true);
+  assert.equal(completed.result.structuredContent.accountEmail, 'alice.test@example.com');
   assert.equal(completed.result.structuredContent.subscriptionTier, 'pro');
   assert.equal(completed.result.structuredContent.tierLabel, 'AI Pro');
+  assert.match(completed.result.content[0].text, /alice\.test@example\.com/);
   assert.deepEqual(completed.result.structuredContent.eligibleModels, ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto']);
   assert.equal(completed.result.structuredContent.quotaRows.length, 1);
   assert.equal(completed.result.structuredContent.quotaRows[0].remainingPercent, 70);
   assert.equal(termsAccepted, 1);
   assert.equal(fs.statSync(authPath).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).accountEmail, 'alice.test@example.com');
+
+  // Signed-in gemini_account & gemini_quota expose accountEmail in both text and structuredContent
+  const acctAfter = await handlers.callTool('gemini_account', {});
+  assert.equal(acctAfter.structuredContent.accountEmail, 'alice.test@example.com');
+  assert.match(acctAfter.content[0].text, /Account: alice\.test@example\.com/);
+  const quotaAfter = await handlers.callTool('gemini_quota', {});
+  assert.equal(quotaAfter.structuredContent.accountEmail, 'alice.test@example.com');
+  assert.equal(quotaAfter._meta.accountEmail, 'alice.test@example.com');
+  assert.match(quotaAfter.content[0].text, /Account: alice\.test@example\.com/);
 
   // 6. App-only logout clears stored credential cleanly
   const loggedOut = await server.handleMessage({
@@ -975,6 +988,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   });
   assert.equal(loggedOut.result.isError, undefined);
   assert.equal(loggedOut.result.structuredContent.signedIn, false);
+  assert.equal(loggedOut.result.structuredContent.accountEmail, null);
   assert.equal(fs.existsSync(authPath), false);
 
   // 7. Antigravity plugin directory contains valid manifest, MCP config, logo, and skill
@@ -1289,6 +1303,95 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   assert.match(html, /featuresCard/);
   assert.match(html, /set_feature/);
   assert.match(html, /reset_features/);
+  assert.match(html, /account-email/);
   assert.match(html, /role/);
   assert.doesNotMatch(html, /innerHTML/);
+});
+
+test('MCP lazily backfills signed-in accountEmail for pre-existing owned and read-only external auth files without touching external disk', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-email-backfill-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // 1. Owned auth.json without accountEmail: first gemini_account call backfills and persists once
+  const ownedPath = path.join(tmpDir, 'owned-auth.json');
+  writeStoredCredential(ownedPath, {
+    refresh: 'ref-owned-1',
+    access: 'tok-owned-valid',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'plus',
+    subscriptionRpc: 'GetUserStatus',
+  });
+  let ownedIdentifyCalls = 0;
+  const ownedAuth = createMcpAuthManager({
+    authPath: ownedPath,
+    env: {},
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'plus' }),
+    identifyGoogleAccount: async (tokens) => {
+      ownedIdentifyCalls += 1;
+      assert.equal(tokens.accessToken, 'tok-owned-valid');
+      return { email: 'plus.user@example.com', subject: 'sub_plus' };
+    },
+  });
+  t.after(() => ownedAuth.dispose());
+  const ownedHandlers = createMcpToolHandlers({
+    authManager: ownedAuth,
+    env: {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeUsageInfo: () => ({ usageRows: [] }),
+    decodeSubscription: () => ({ tier: 'plus' }),
+  });
+  t.after(() => ownedHandlers.dispose());
+
+  const first = await ownedHandlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(first.structuredContent.accountEmail, 'plus.user@example.com');
+  assert.match(first.content[0].text, /plus\.user@example\.com/);
+  assert.equal(ownedIdentifyCalls, 1);
+  assert.equal(JSON.parse(fs.readFileSync(ownedPath, 'utf8')).accountEmail, 'plus.user@example.com');
+
+  const second = await ownedHandlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(second.structuredContent.accountEmail, 'plus.user@example.com');
+  assert.equal(ownedIdentifyCalls, 1, 'cached accountEmail must not re-fetch userinfo');
+
+  // 2. External read-only Pi auth.json: backfills in memory ONLY without modifying file or creating .lock
+  const extPath = path.join(tmpDir, 'pi-auth.json');
+  const extOriginal = JSON.stringify({
+    'gemini-app': {
+      type: 'oauth',
+      refresh: 'ref-ext-1',
+      access: 'tok-ext-valid',
+      expires: Date.now() + 600_000,
+    },
+    otherProvider: { apiKey: 'keep-me' },
+  }, null, 2);
+  fs.writeFileSync(extPath, extOriginal, { mode: 0o600 });
+  let extIdentifyCalls = 0;
+  const extAuth = createMcpAuthManager({
+    authPath: extPath,
+    env: {},
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: async () => {
+      extIdentifyCalls += 1;
+      return { email: 'ext.user@example.com', subject: 'sub_ext' };
+    },
+  });
+  t.after(() => extAuth.dispose());
+  const extHandlers = createMcpToolHandlers({
+    authManager: extAuth,
+    env: {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeUsageInfo: () => ({ usageRows: [] }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => extHandlers.dispose());
+
+  const extRes = await extHandlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(extRes.structuredContent.readOnlyExternal, true);
+  assert.equal(extRes.structuredContent.accountEmail, 'ext.user@example.com');
+  assert.equal(extIdentifyCalls, 1);
+  assert.equal(fs.readFileSync(extPath, 'utf8'), extOriginal, 'external auth file must never be mutated');
+  assert.equal(fs.existsSync(`${extPath}.lock`), false, 'external auth file must never create a .lock file');
 });

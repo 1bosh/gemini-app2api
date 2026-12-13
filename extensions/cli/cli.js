@@ -797,7 +797,8 @@ export async function runGeminiCli(
         output: stderr,
       });
       const tierLabel = SUBSCRIPTION_LABELS[result.subscriptionTier] || result.subscriptionTier || 'Unknown';
-      stdout.write(`Signed in to Google Gemini (tier: ${tierLabel}). Credentials saved to ${result.authPath}\n`);
+      const who = result.accountEmail ? ` as ${result.accountEmail}` : '';
+      stdout.write(`Signed in to Google Gemini${who} (tier: ${tierLabel}). Credentials saved to ${result.authPath}\n`);
       return 0;
     }
 

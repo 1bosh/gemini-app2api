@@ -241,6 +241,29 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   }
   input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .foot { font-size: 11px; color: var(--fg-faint); line-height: 1.45; }
+  .account-identity {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+  }
+  .account-email {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .account-email.muted {
+    font-weight: 500;
+    color: var(--fg-muted);
+  }
   .spinner {
     width: 13px;
     height: 13px;
@@ -345,6 +368,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     signedIn: false,
     readOnlyExternal: false,
     accountEpoch: 0,
+    accountEmail: null,
     subscriptionTier: 'unknown',
     tierLabel: 'Unknown',
     tierConfirmed: false,
@@ -502,6 +526,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (typeof data.signedIn === 'boolean') state.signedIn = data.signedIn;
     if (typeof data.readOnlyExternal === 'boolean') state.readOnlyExternal = data.readOnlyExternal;
     if (typeof data.accountEpoch === 'number') state.accountEpoch = data.accountEpoch;
+    if ('accountEmail' in data) state.accountEmail = typeof data.accountEmail === 'string' && data.accountEmail ? data.accountEmail : null;
     if (typeof data.subscriptionTier === 'string') state.subscriptionTier = data.subscriptionTier;
     if (typeof data.tierLabel === 'string') state.tierLabel = data.tierLabel;
     if (typeof data.tierConfirmed === 'boolean') state.tierConfirmed = data.tierConfirmed;
@@ -520,6 +545,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.switchPromptOpen = false;
     }
     if (!state.signedIn) {
+      state.accountEmail = null;
       state.confirmLogout = false;
       state.switchPromptOpen = false;
     }
@@ -529,7 +555,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     } else if (data.notice) {
       state.banner = { kind: data.noticeKind || 'info', text: String(data.notice) };
     } else if (wasPending && !nextPending && state.signedIn) {
-      state.banner = { kind: 'ok', text: 'Signed in to Google Gemini.' };
+      state.banner = {
+        kind: 'ok',
+        text: state.accountEmail ? 'Signed in as ' + state.accountEmail + '.' : 'Signed in to Google Gemini.',
+      };
     }
 
     const samePendingFlow =
@@ -896,12 +925,26 @@ const ACCOUNT_APP_HTML = `<!doctype html>
               : null,
           );
 
+      const identityRow = el('div', { class: 'account-identity' },
+        el(
+          'span',
+          {
+            class: state.accountEmail ? 'account-email' : 'account-email muted',
+            'data-role': 'account-email',
+            title: state.accountEmail || '',
+          },
+          state.accountEmail || 'Signed in (email unavailable)',
+        ),
+        el('span', { class: 'subtitle' }, state.tierConfirmed ? state.tierLabel : 'Unconfirmed tier'),
+      );
+
       root.appendChild(
         el('div', { class: 'card' },
           el('div', { class: 'section-head' },
             el('span', { class: 'section-title' }, 'Account'),
-            el('span', { class: 'subtitle' }, state.tierConfirmed ? state.tierLabel : 'Unconfirmed tier'),
+            state.readOnlyExternal ? el('span', { class: 'subtitle' }, 'External auth') : null,
           ),
+          identityRow,
           accountActions,
           state.switchPromptOpen && !state.readOnlyExternal
             ? el('div', { class: 'card' },

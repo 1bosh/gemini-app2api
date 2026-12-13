@@ -10,6 +10,7 @@ import {
 import { acceptGoogleMainTerms as defaultAcceptGoogleMainTerms } from '../../src/gateway/terms.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
 import { decodeSubscription as defaultDecodeSubscription } from '../../src/gateway/subscription.mjs';
+import { identifyGoogleAccount as defaultIdentifyGoogleAccount } from '../../src/gateway/oauth-identity.mjs';
 import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.mjs';
 import { resolveOAuthConfig, computeExpiresAtMs } from '../pi/auth.js';
 
@@ -42,6 +43,15 @@ function assertNotSymlink(targetPath) {
 }
 
 const MCP_AUTH_OWNER = 'mcp-gemini-app';
+const EMAIL_RE = /^[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+$/;
+
+function normalizeAccountEmail(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 254 || !EMAIL_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
 const MCP_LEGACY_MANAGED_KEYS = new Set([
   'version',
   'type',
@@ -230,6 +240,7 @@ export function readStoredCredential(authPath, { expectedOwner = MCP_AUTH_OWNER 
   const entry = !managed && raw['gemini-app'] && typeof raw['gemini-app'] === 'object' ? raw['gemini-app'] : raw;
   if (!entry || typeof entry !== 'object') return null;
   if (typeof entry.refresh !== 'string' || !entry.refresh.trim()) return null;
+  const accountEmail = normalizeAccountEmail(entry.accountEmail);
   return {
     type: 'oauth',
     refresh: entry.refresh.trim(),
@@ -237,12 +248,14 @@ export function readStoredCredential(authPath, { expectedOwner = MCP_AUTH_OWNER 
     expires: Number.isFinite(entry.expires) ? entry.expires : 0,
     subscriptionTier: typeof entry.subscriptionTier === 'string' && entry.subscriptionTier ? entry.subscriptionTier : 'unknown',
     ...(entry.subscriptionRpc === 'GetUserStatus' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+    ...(accountEmail ? { accountEmail } : {}),
     updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : null,
     readOnlyExternal: !managed,
   };
 }
 
 function formatManagedAuthPayload(credential, owner = MCP_AUTH_OWNER) {
+  const accountEmail = normalizeAccountEmail(credential.accountEmail);
   return JSON.stringify(
     {
       owner,
@@ -253,6 +266,7 @@ function formatManagedAuthPayload(credential, owner = MCP_AUTH_OWNER) {
       expires: credential.expires,
       subscriptionTier: credential.subscriptionTier || 'unknown',
       ...(credential.subscriptionRpc === 'GetUserStatus' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+      ...(accountEmail ? { accountEmail } : {}),
       updatedAt: new Date().toISOString(),
     },
     null,
@@ -403,10 +417,14 @@ export function createMcpAuthManager({
   fetchGoogleSubscription,
   fetchGoogleUsageInfo,
   decodeSubscription = defaultDecodeSubscription,
+  identifyGoogleAccount,
   defaultProfile = DEFAULT_OAUTH_PROFILE,
   now = Date.now,
 } = {}) {
   const subscriptionFetch = fetchGoogleSubscription || fetchGoogleUsageInfo || defaultFetchGoogleSubscription;
+  const accountIdentifier =
+    identifyGoogleAccount ??
+    (fetchGoogleSubscription || fetchGoogleUsageInfo ? null : defaultIdentifyGoogleAccount);
   const resolvedAuthPath = authPath
     ? path.resolve(authPath)
     : resolveAuthFilePath(env, { authPathEnv, homeEnv, defaultHomeDirname });
@@ -414,11 +432,16 @@ export function createMcpAuthManager({
   let inflightRefresh = null;
   let inflightIdentity = null;
   let inflightGen = -1;
+  let inflightEmailBackfill = null;
+  let inflightEmailIdentity = null;
+  let inflightEmailGen = -1;
+  let emailBackfillAttemptedEpoch = -1;
   let authGeneration = 0;
   let accountEpoch = 0;
   let lastSeenDiskRefresh = null;
   // Separate external file identity (diskRefresh) from live in-memory rotated credential.
   let memoryExternalState = null;
+  let externalEmailCache = { diskRefresh: null, email: null };
 
   async function detectSubscriptionTier(accessToken, { signal } = {}) {
     try {
@@ -430,27 +453,58 @@ export function createMcpAuthManager({
     }
   }
 
+  async function detectAccountEmail(accessToken, { signal } = {}) {
+    if (typeof accountIdentifier !== 'function' || !accessToken) return null;
+    try {
+      const identity = await accountIdentifier({ accessToken }, { signal, timeoutMs: 5000 });
+      return normalizeAccountEmail(identity?.email);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return null;
+    }
+  }
+
   function loadCredential() {
     const stored = readStoredCredential(resolvedAuthPath, ownerOpts);
     if (!stored) {
       if (lastSeenDiskRefresh !== null) {
         accountEpoch++;
         lastSeenDiskRefresh = null;
+        emailBackfillAttemptedEpoch = -1;
       }
       memoryExternalState = null;
+      externalEmailCache = { diskRefresh: null, email: null };
       return null;
     }
     if (lastSeenDiskRefresh !== null && lastSeenDiskRefresh !== stored.refresh) {
       accountEpoch++;
       memoryExternalState = null;
+      externalEmailCache = { diskRefresh: null, email: null };
+      emailBackfillAttemptedEpoch = -1;
     }
     lastSeenDiskRefresh = stored.refresh;
+    const cachedExternalEmail =
+      stored.readOnlyExternal && externalEmailCache.diskRefresh === stored.refresh
+        ? externalEmailCache.email
+        : null;
     if (stored.readOnlyExternal && memoryExternalState && memoryExternalState.diskRefresh === stored.refresh) {
       // Always prefer our in-memory refreshed/rotated credential for this external disk identity,
       // even if its access expiry is equal or shorter than the stale file entry.
-      return { ...memoryExternalState.cred, diskRefresh: stored.refresh, accountEpoch };
+      const resolvedEmail = memoryExternalState.cred.accountEmail || stored.accountEmail || cachedExternalEmail;
+      return {
+        ...memoryExternalState.cred,
+        ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
+        diskRefresh: stored.refresh,
+        accountEpoch,
+      };
     }
-    return { ...stored, diskRefresh: stored.refresh, accountEpoch };
+    const resolvedEmail = stored.accountEmail || cachedExternalEmail;
+    return {
+      ...stored,
+      ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
+      diskRefresh: stored.refresh,
+      accountEpoch,
+    };
   }
 
   async function refreshCredential(credential, { signal } = {}) {
@@ -502,7 +556,10 @@ export function createMcpAuthManager({
             code: 'OAUTH_REFRESH_FAILED',
           });
         }
-        const subscriptionTier = await detectSubscriptionTier(refreshed.accessToken, { signal });
+        const [subscriptionTier, detectedEmail] = await Promise.all([
+          detectSubscriptionTier(refreshed.accessToken, { signal }),
+          credential.accountEmail ? Promise.resolve(null) : detectAccountEmail(refreshed.accessToken, { signal }),
+        ]);
         const commitExternalRefresh = () => {
           const currentStored = readStoredCredential(resolvedAuthPath, ownerOpts);
           if (authGeneration !== startGen || !currentStored) {
@@ -514,6 +571,8 @@ export function createMcpAuthManager({
             accountEpoch++;
             lastSeenDiskRefresh = currentStored.refresh;
             memoryExternalState = null;
+            externalEmailCache = { diskRefresh: null, email: null };
+            emailBackfillAttemptedEpoch = -1;
             throw Object.assign(new Error('Google Gemini account changed during token refresh; retry request.'), {
               code: 'OAUTH_ACCOUNT_CHANGED',
             });
@@ -522,6 +581,13 @@ export function createMcpAuthManager({
             (credential.subscriptionRpc === 'GetUserStatus' ? credential.subscriptionTier : null) ||
             (currentStored.subscriptionRpc === 'GetUserStatus' ? currentStored.subscriptionTier : null);
           const resolvedTier = subscriptionTier !== 'unknown' ? subscriptionTier : (verifiedPrior || 'unknown');
+          const resolvedEmail =
+            detectedEmail ||
+            normalizeAccountEmail(credential.accountEmail) ||
+            normalizeAccountEmail(currentStored.accountEmail);
+          if (resolvedEmail) {
+            externalEmailCache = { diskRefresh: startDiskRefresh, email: resolvedEmail };
+          }
           const next = {
             type: 'oauth',
             refresh: refreshed.refreshToken || startRefresh,
@@ -529,6 +595,7 @@ export function createMcpAuthManager({
             expires: computeExpiresAtMs(refreshed.expiresInSeconds),
             subscriptionTier: resolvedTier,
             ...(resolvedTier !== 'unknown' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+            ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
             readOnlyExternal: true,
           };
           // Never write or create lockfiles next to an external/read-only auth file.
@@ -556,6 +623,10 @@ export function createMcpAuthManager({
               (currentRaw) => {
                 const verifiedPrior = currentRaw.subscriptionRpc === 'GetUserStatus' ? currentRaw.subscriptionTier : null;
                 const resolvedTier = subscriptionTier !== 'unknown' ? subscriptionTier : (verifiedPrior || 'unknown');
+                const resolvedEmail =
+                  detectedEmail ||
+                  normalizeAccountEmail(currentRaw.accountEmail) ||
+                  normalizeAccountEmail(credential.accountEmail);
                 return {
                   type: 'oauth',
                   refresh: refreshed.refreshToken || startRefresh,
@@ -563,6 +634,7 @@ export function createMcpAuthManager({
                   expires: computeExpiresAtMs(refreshed.expiresInSeconds),
                   subscriptionTier: resolvedTier,
                   ...(resolvedTier !== 'unknown' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+                  ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
                   readOnlyExternal: false,
                 };
               },
@@ -574,6 +646,8 @@ export function createMcpAuthManager({
               accountEpoch++;
               lastSeenDiskRefresh = latest?.refresh ?? null;
               memoryExternalState = null;
+              externalEmailCache = { diskRefresh: null, email: null };
+              emailBackfillAttemptedEpoch = -1;
             }
             throw err;
           }
@@ -619,6 +693,106 @@ export function createMcpAuthManager({
       return stored;
     }
     return refreshCredential(stored, { signal });
+  }
+
+  async function ensureAccountEmail({ signal, force = false } = {}) {
+    const stored = loadCredential();
+    if (!stored) return null;
+    if (stored.accountEmail) return stored.accountEmail;
+    if (typeof accountIdentifier !== 'function') return null;
+    if (!force && emailBackfillAttemptedEpoch === stored.accountEpoch) return null;
+    const startDiskRefresh = stored.diskRefresh || stored.refresh;
+    const startGen = authGeneration;
+    const startEpoch = stored.accountEpoch;
+    if (inflightEmailBackfill && inflightEmailIdentity === startDiskRefresh && inflightEmailGen === startGen) {
+      return inflightEmailBackfill;
+    }
+    const promise = (async () => {
+      let pinnedFd = null;
+      let pinnedStat = null;
+      if (!stored.readOnlyExternal) {
+        try {
+          pinnedFd = fs.openSync(resolvedAuthPath, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0));
+          pinnedStat = fs.fstatSync(pinnedFd);
+          if (!pinnedStat.isFile()) {
+            fs.closeSync(pinnedFd);
+            pinnedFd = null;
+            return null;
+          }
+        } catch {
+          if (pinnedFd !== null) {
+            try { fs.closeSync(pinnedFd); } catch {}
+            pinnedFd = null;
+          }
+          return null;
+        }
+      }
+      try {
+        const cred = await getValidCredential({ signal, expectedAccountEpoch: startEpoch });
+        if (cred.accountEmail) return cred.accountEmail;
+        const email = await detectAccountEmail(cred.access, { signal });
+        if (authGeneration !== startGen) return null;
+        emailBackfillAttemptedEpoch = startEpoch;
+        if (!email) return null;
+        if (cred.readOnlyExternal) {
+          const currentStored = readStoredCredential(resolvedAuthPath, ownerOpts);
+          if (currentStored && currentStored.refresh === startDiskRefresh) {
+            externalEmailCache = { diskRefresh: startDiskRefresh, email };
+            if (memoryExternalState && memoryExternalState.diskRefresh === startDiskRefresh) {
+              memoryExternalState = {
+                ...memoryExternalState,
+                cred: { ...memoryExternalState.cred, accountEmail: email },
+              };
+            }
+          }
+          return email;
+        }
+        try {
+          withAuthFileLock(resolvedAuthPath, () => {
+            if (authGeneration !== startGen) return;
+            updatePinnedCredentialInPlace(
+              resolvedAuthPath,
+              pinnedFd,
+              pinnedStat,
+              cred.refresh,
+              (currentRaw) => ({
+                type: 'oauth',
+                refresh: currentRaw.refresh.trim(),
+                access: typeof currentRaw.access === 'string' ? currentRaw.access : '',
+                expires: Number.isFinite(currentRaw.expires) ? currentRaw.expires : 0,
+                subscriptionTier: typeof currentRaw.subscriptionTier === 'string' && currentRaw.subscriptionTier ? currentRaw.subscriptionTier : 'unknown',
+                ...(currentRaw.subscriptionRpc === 'GetUserStatus' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+                accountEmail: email,
+                readOnlyExternal: false,
+              }),
+              ownerOpts,
+            );
+          });
+        } catch {
+          // Concurrent login/logout/refresh changed the file; skip backfill cleanly.
+        }
+        return email;
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        return null;
+      } finally {
+        if (pinnedFd !== null) {
+          try { fs.closeSync(pinnedFd); } catch {}
+        }
+      }
+    })();
+    inflightEmailBackfill = promise;
+    inflightEmailIdentity = startDiskRefresh;
+    inflightEmailGen = startGen;
+    try {
+      return await promise;
+    } finally {
+      if (inflightEmailBackfill === promise) {
+        inflightEmailBackfill = null;
+        inflightEmailIdentity = null;
+        inflightEmailGen = -1;
+      }
+    }
   }
 
   const PENDING_LOGIN_TTL_MS = 5 * 60 * 1000;
@@ -670,7 +844,10 @@ export function createMcpAuthManager({
       assertStillActive?.();
     }
     output?.write('Checking subscription tier…\n');
-    const subscriptionTier = await detectSubscriptionTier(scoped.accessToken, { signal });
+    const [subscriptionTier, accountEmail] = await Promise.all([
+      detectSubscriptionTier(scoped.accessToken, { signal }),
+      detectAccountEmail(scoped.accessToken, { signal }),
+    ]);
     assertStillActive?.();
     const credential = {
       type: 'oauth',
@@ -679,15 +856,19 @@ export function createMcpAuthManager({
       expires: computeExpiresAtMs(scoped.expiresInSeconds ?? tokens.expiresInSeconds),
       subscriptionTier,
       ...(subscriptionTier !== 'unknown' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+      ...(accountEmail ? { accountEmail } : {}),
     };
     authGeneration++;
     accountEpoch++;
+    emailBackfillAttemptedEpoch = -1;
     memoryExternalState = null;
+    externalEmailCache = { diskRefresh: null, email: null };
     writeStoredCredential(resolvedAuthPath, credential, ownerOpts);
     lastSeenDiskRefresh = credential.refresh;
     return {
       authPath: resolvedAuthPath,
       subscriptionTier,
+      accountEmail,
       expires: credential.expires,
     };
   }
@@ -948,8 +1129,10 @@ export function createMcpAuthManager({
     activeLoginFlow = null;
     authGeneration++;
     accountEpoch++;
+    emailBackfillAttemptedEpoch = -1;
     lastSeenDiskRefresh = null;
     memoryExternalState = null;
+    externalEmailCache = { diskRefresh: null, email: null };
     return clearStoredCredential(resolvedAuthPath, ownerOpts);
   }
 
@@ -972,6 +1155,7 @@ export function createMcpAuthManager({
       signedIn: Boolean(stored),
       readOnlyExternal: Boolean(stored?.readOnlyExternal),
       accountEpoch,
+      accountEmail: stored?.accountEmail ?? null,
       subscriptionTier: stored?.subscriptionTier ?? 'unknown',
       subscriptionRpc: stored?.subscriptionRpc ?? null,
       accessTokenValid: Boolean(stored?.access && stored.expires > now() + 60_000),
@@ -986,6 +1170,7 @@ export function createMcpAuthManager({
     loadCredential,
     refreshCredential,
     getValidCredential,
+    ensureAccountEmail,
     login,
     beginLogin,
     getLoginFlow,
