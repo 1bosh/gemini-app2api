@@ -115,6 +115,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
           },
           accept_terms: { type: 'boolean' },
           confirmed: { type: 'boolean' },
+          expected_account_epoch: { type: 'integer', minimum: 0 },
           flow_id: { type: 'string' },
           callback_url: { type: 'string' },
           feature: {
@@ -1087,6 +1088,15 @@ export function createMcpToolHandlers({
     ]);
     const tierLabel = SUBSCRIPTION_LABELS[quota.subscriptionInfo?.tier] || quota.subscriptionInfo?.tier || 'Unknown';
     const structuredContent = buildAccountStructuredState({ quota, includeLoginUrl: false });
+    if (
+      stBefore.signedIn &&
+      quota.accountEpoch !== undefined &&
+      (!structuredContent.signedIn || structuredContent.accountEpoch !== quota.accountEpoch)
+    ) {
+      throw Object.assign(new Error('Google Gemini account changed while fetching quota; please retry.'), {
+        code: 'OAUTH_ACCOUNT_CHANGED',
+      });
+    }
     const quotaText = formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo);
     const text = structuredContent.accountEmail ? `Account: ${structuredContent.accountEmail}\n${quotaText}` : quotaText;
     return {
@@ -1174,12 +1184,13 @@ export function createMcpToolHandlers({
       await backfillEmail;
     }
     const structuredContent = buildAccountStructuredState({ quota, quotaError, includeLoginUrl: false });
+    const quotaMatched = Boolean(quota && structuredContent.quotaUpdatedAt);
     const emailPrefix = structuredContent.accountEmail ? `Account: ${structuredContent.accountEmail}\n` : '';
     const emailClause = structuredContent.accountEmail ? ` as ${structuredContent.accountEmail}` : '';
     const summaryText = structuredContent.pendingLogin?.state === 'pending'
       ? `Google Gemini sign-in is pending (flow ${structuredContent.pendingLogin.flowId}). Complete sign-in in your browser or open the Gemini App panel.`
       : structuredContent.signedIn
-        ? quota
+        ? quotaMatched
           ? `${emailPrefix}${formatQuotaDisplay(quota.usageInfo, quota.subscriptionInfo)}`
           : `Signed in to Google Gemini${emailClause} (${structuredContent.tierLabel}).${structuredContent.eligibleModels.length ? ` Eligible models: ${structuredContent.eligibleModels.join(', ')}.` : ''}${quotaError ? `\nQuota refresh note: ${quotaError}` : ''}`
         : `Not signed in to Google Gemini. Open the Gemini App panel to click "Sign in with Google", call gemini_account with action="login" to get a browser sign-in link, or run \`${loginCommand}\`.`;
@@ -1200,12 +1211,31 @@ export function createMcpToolHandlers({
           code: 'INVALID_TOS_CONSENT',
         });
       }
+      const expectedAccountEpoch = args?.expected_account_epoch;
+      if (!Number.isSafeInteger(expectedAccountEpoch) || expectedAccountEpoch < 0) {
+        throw Object.assign(new Error('Expected account snapshot (`expected_account_epoch`) is required to confirm Terms of Service acceptance.'), {
+          code: 'INVALID_TOS_CONSENT',
+        });
+      }
       if (typeof authManager.acceptTermsNow !== 'function') {
         throw Object.assign(new Error('Gemini Terms of Service acceptance is unavailable.'), {
           code: 'TOS_COMPLETION_FAILED',
         });
       }
-      const receipt = await authManager.acceptTermsNow({ signal });
+      let receipt;
+      try {
+        receipt = await authManager.acceptTermsNow({ signal, expectedAccountEpoch });
+      } catch (err) {
+        if (err?.code === 'OAUTH_ACCOUNT_CHANGED' || err?.code === 'OAUTH_LOGGED_OUT') {
+          const msg = 'Active Google account changed before Terms acceptance completed. Review the active account and confirm again if needed.';
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `[${err.code}] ${msg}` }],
+            structuredContent: buildAccountStructuredState({ errorMessage: msg }),
+          };
+        }
+        throw err;
+      }
       const structuredContent = buildAccountStructuredState({
         notice: receipt.version
           ? `Gemini Terms of Service accepted (v${receipt.version}).`

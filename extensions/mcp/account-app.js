@@ -692,7 +692,11 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   async function onAcceptTerms() {
     if (state.busy) return;
-    await callTool('gemini_account_ui_action', { action: 'accept_terms', confirmed: true });
+    await callTool('gemini_account_ui_action', {
+      action: 'accept_terms',
+      confirmed: true,
+      expected_account_epoch: state.accountEpoch,
+    });
   }
 
   async function onToggleFeature(featureId, nextEnabled) {

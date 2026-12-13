@@ -1457,25 +1457,45 @@ test('MCP App post-login accept_terms requires explicit UI confirmation, persist
   assert.equal(st0.structuredContent.eligibleModels.includes('gemini-neon'), false);
   assert.equal(st0.structuredContent.eligibleModels.includes('gemini-carbon'), false);
 
-  // 2. Model-visible gemini_account refuses accept_terms; UI action refuses without confirmed: true
+  // 2. Model-visible gemini_account refuses accept_terms; UI action refuses without confirmed: true or expected_account_epoch
   const modelRejected = await handlers.callTool('gemini_account', { action: 'accept_terms' });
   assert.equal(modelRejected.isError, true);
   const unconfirmedUi = await server.handleMessage({
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/call',
-    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: false } },
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: false, expected_account_epoch: st0.structuredContent.accountEpoch } },
   });
   assert.equal(unconfirmedUi.result.isError, true);
   assert.match(unconfirmedUi.result.content[0].text, /INVALID_TOS_CONSENT/);
+  const missingEpochUi = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 201,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: true } },
+  });
+  assert.equal(missingEpochUi.result.isError, true);
+  assert.match(missingEpochUi.result.content[0].text, /INVALID_TOS_CONSENT/);
+  const staleEpochUi = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 202,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: true, expected_account_epoch: st0.structuredContent.accountEpoch + 99 } },
+  });
+  assert.equal(staleEpochUi.result.isError, true);
+  assert.match(staleEpochUi.result.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.equal(staleEpochUi.result.structuredContent.accountEmail, 'plus.tos@example.com');
   assert.equal(termsCalls, 0);
 
-  // 3. Confirmed UI accept_terms submits ToS RPC, persists receipt to auth.json, and survives token refresh
+  // 3. Confirmed UI accept_terms with matching expected_account_epoch submits ToS RPC, persists receipt, and survives token refresh
   const acceptedRes = await server.handleMessage({
     jsonrpc: '2.0',
     id: 3,
     method: 'tools/call',
-    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: true } },
+    params: {
+      name: 'gemini_account_ui_action',
+      arguments: { action: 'accept_terms', confirmed: true, expected_account_epoch: st0.structuredContent.accountEpoch },
+    },
   });
   assert.equal(acceptedRes.result.isError, undefined, acceptedRes.result.content?.[0]?.text);
   assert.equal(termsCalls, 1);
@@ -1490,4 +1510,136 @@ test('MCP App post-login accept_terms requires explicit UI confirmation, persist
   assert.equal(diskAfterRefresh.termsVersion, 9);
   assert.equal(diskAfterRefresh.termsAcceptedAt, '2026-12-14T00:00:00.000Z');
   assert.equal(auth.status().termsAccepted, true);
+
+  // 4. Mid-RPC account switch during accept_terms must reject with OAUTH_ACCOUNT_CHANGED and never mark Account B accepted
+  let resolveTermsRpc;
+  let midSwitchCalls = 0;
+  const authRace = createMcpAuthManager({
+    authPath,
+    env: {},
+    acceptGoogleMainTerms: () => new Promise((resolve) => {
+      midSwitchCalls += 1;
+      resolveTermsRpc = resolve;
+    }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => authRace.dispose());
+  const raceHandlers = createMcpToolHandlers({
+    authManager: authRace,
+    env: {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeUsageInfo: () => ({ usageRows: [] }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => raceHandlers.dispose());
+  const raceServer = createMcpServer({ toolHandlers: raceHandlers, version: '0.1.17' });
+  await raceServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  });
+  const epochBeforeSwitch = authRace.status().accountEpoch;
+  const inflightAccept = raceServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: true, expected_account_epoch: epochBeforeSwitch } },
+  });
+  while (!resolveTermsRpc) await new Promise((r) => setImmediate(r));
+  // External process switches auth.json to Account B while Account A's ToS RPC is in flight
+  writeStoredCredential(authPath, {
+    refresh: 'ref-account-b',
+    access: 'tok-account-b',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'pro',
+    subscriptionRpc: 'GetUserStatus',
+    accountEmail: 'account.b@example.com',
+  });
+  resolveTermsRpc({ status: 'accepted', version: 10, legacyVersion: 10, acceptedAt: '2026-12-14T01:00:00.000Z' });
+  const raceRes = await inflightAccept;
+  assert.equal(midSwitchCalls, 1);
+  assert.equal(raceRes.result.isError, true);
+  assert.match(raceRes.result.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.equal(raceRes.result.structuredContent.accountEmail, 'account.b@example.com');
+  assert.equal(raceRes.result.structuredContent.termsAccepted, false);
+  assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).termsAcceptedAt, undefined);
+
+  // 5. Mid-call account switch while email backfill is pending must NOT mix Account A quota with Account B email
+  writeStoredCredential(authPath, {
+    refresh: 'ref-quota-a',
+    access: 'tok-quota-a',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'pro',
+    subscriptionRpc: 'GetUserStatus',
+  });
+  let resolveBackfill;
+  const quotaRaceAuth = createMcpAuthManager({
+    authPath,
+    env: {},
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: () => new Promise((resolve) => {
+      resolveBackfill = resolve;
+    }),
+  });
+  t.after(() => quotaRaceAuth.dispose());
+  const quotaRaceHandlers = createMcpToolHandlers({
+    authManager: quotaRaceAuth,
+    env: {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock-a') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-a') }),
+    decodeUsageInfo: () => ({ usageRows: [{ label: 'Account A Window', providerPercent: 25, percentMeaning: 'used' }] }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => quotaRaceHandlers.dispose());
+
+  const quotaPromise = quotaRaceHandlers.callTool('gemini_quota', {});
+  while (!resolveBackfill) await new Promise((r) => setImmediate(r));
+  writeStoredCredential(authPath, {
+    refresh: 'ref-quota-b',
+    access: 'tok-quota-b',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'plus',
+    subscriptionRpc: 'GetUserStatus',
+    accountEmail: 'account.b@example.com',
+  });
+  resolveBackfill({ email: 'account.a@example.com', subject: 'sub_a' });
+  const quotaRaceRes = await quotaPromise;
+  assert.equal(quotaRaceRes.isError, true);
+  assert.match(quotaRaceRes.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.doesNotMatch(quotaRaceRes.content[0].text, /Account A Window/);
+
+  // 6. acceptTermsNow retry failure after TOS_AUTH_REJECTED normalizes error via termsFailureCode
+  writeStoredCredential(authPath, {
+    refresh: 'ref-retry-tos',
+    access: 'tok-retry-1',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'pro',
+    subscriptionRpc: 'GetUserStatus',
+  });
+  let retryAttempt = 0;
+  const retryErrAuth = createMcpAuthManager({
+    authPath,
+    env: {},
+    refreshNativeCredential: async () => ({ accessToken: 'tok-retry-2', expiresInSeconds: 3600 }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    acceptGoogleMainTerms: async () => {
+      retryAttempt += 1;
+      if (retryAttempt === 1) throw Object.assign(new Error('expired'), { code: 'TOS_AUTH_REJECTED' });
+      throw Object.assign(new Error('raw secret details Bearer ya29.nope'), { code: 'UNMAPPED_INTERNAL_ERR' });
+    },
+  });
+  t.after(() => retryErrAuth.dispose());
+  await assert.rejects(
+    () => retryErrAuth.acceptTermsNow({ expectedAccountEpoch: retryErrAuth.status().accountEpoch }),
+    (err) => err?.code === 'TOS_COMPLETION_FAILED' && !String(err.message).includes('ya29.nope'),
+  );
+  assert.equal(retryAttempt, 2);
 });

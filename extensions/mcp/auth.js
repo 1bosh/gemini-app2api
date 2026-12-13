@@ -926,8 +926,16 @@ export function createMcpAuthManager({
     };
   }
 
-  async function acceptTermsNow({ signal } = {}) {
-    const initial = await getValidCredential({ signal });
+  async function acceptTermsNow({ signal, expectedAccountEpoch } = {}) {
+    if (
+      expectedAccountEpoch !== undefined &&
+      (!Number.isSafeInteger(expectedAccountEpoch) || expectedAccountEpoch < 0)
+    ) {
+      throw Object.assign(new Error('Invalid expected account snapshot for Terms of Service confirmation.'), {
+        code: 'INVALID_TOS_CONSENT',
+      });
+    }
+    const initial = await getValidCredential({ signal, expectedAccountEpoch });
     const startGen = authGeneration;
     const startEpoch = initial.accountEpoch;
     const startDiskRefresh = initial.diskRefresh || initial.refresh;
@@ -948,67 +956,80 @@ export function createMcpAuthManager({
         }
       }
     }
+    const submitTerms = async (accessToken) => {
+      try {
+        return await acceptGoogleMainTerms(accessToken, { signal, timeoutMs: 15_000 });
+      } catch (err) {
+        if (signal?.aborted || err?.code === 'TOS_CANCELLED') throw err;
+        const safeCode = termsFailureCode(err);
+        throw Object.assign(new Error(`Could not submit Gemini Terms of Service acceptance (${safeCode}).`), {
+          code: safeCode,
+          cause: err,
+        });
+      }
+    };
     try {
       let cred = initial;
       let result;
       try {
-        result = await acceptGoogleMainTerms(cred.access, { signal, timeoutMs: 15_000 });
+        result = await submitTerms(cred.access);
       } catch (err) {
         if (err?.code === 'TOS_AUTH_REJECTED' && !signal?.aborted) {
           cred = await getValidCredential({ signal, forceRefresh: true, expectedAccountEpoch: startEpoch });
-          result = await acceptGoogleMainTerms(cred.access, { signal, timeoutMs: 15_000 });
+          result = await submitTerms(cred.access);
         } else {
-          const safeCode = termsFailureCode(err);
-          throw Object.assign(new Error(`Could not submit Gemini Terms of Service acceptance (${safeCode}).`), {
-            code: safeCode,
-            cause: err,
-          });
+          throw err;
         }
+      }
+      const latestBeforeCommit = loadCredential();
+      if (authGeneration !== startGen || !latestBeforeCommit || latestBeforeCommit.accountEpoch !== startEpoch) {
+        throw Object.assign(
+          new Error('Google Gemini account changed before Terms of Service acceptance completed; review the active account and retry if needed.'),
+          { code: 'OAUTH_ACCOUNT_CHANGED' },
+        );
       }
       const receipt = normalizeTermsReceipt({
         termsAcceptedAt: result?.acceptedAt || new Date(now()).toISOString(),
         termsVersion: result?.version ?? result?.legacyVersion ?? null,
       });
-      if (authGeneration === startGen) {
-        if (cred.readOnlyExternal) {
-          externalTermsCache = {
-            diskRefresh: startDiskRefresh,
-            termsAcceptedAt: receipt.termsAcceptedAt || null,
-            termsVersion: receipt.termsVersion ?? null,
+      if (cred.readOnlyExternal) {
+        externalTermsCache = {
+          diskRefresh: startDiskRefresh,
+          termsAcceptedAt: receipt.termsAcceptedAt || null,
+          termsVersion: receipt.termsVersion ?? null,
+        };
+        if (memoryExternalState && memoryExternalState.diskRefresh === startDiskRefresh) {
+          memoryExternalState = {
+            ...memoryExternalState,
+            cred: { ...memoryExternalState.cred, ...receipt },
           };
-          if (memoryExternalState && memoryExternalState.diskRefresh === startDiskRefresh) {
-            memoryExternalState = {
-              ...memoryExternalState,
-              cred: { ...memoryExternalState.cred, ...receipt },
-            };
-          }
-        } else if (pinnedFd !== null && pinnedStat !== null) {
-          try {
-            withAuthFileLock(resolvedAuthPath, () => {
-              if (authGeneration !== startGen) return;
-              updatePinnedCredentialInPlace(
-                resolvedAuthPath,
-                pinnedFd,
-                pinnedStat,
-                cred.refresh,
-                (currentRaw) => ({
-                  type: 'oauth',
-                  refresh: currentRaw.refresh.trim(),
-                  access: typeof currentRaw.access === 'string' ? currentRaw.access : '',
-                  expires: Number.isFinite(currentRaw.expires) ? currentRaw.expires : 0,
-                  subscriptionTier: typeof currentRaw.subscriptionTier === 'string' && currentRaw.subscriptionTier ? currentRaw.subscriptionTier : 'unknown',
-                  ...(currentRaw.subscriptionRpc === 'GetUserStatus' ? { subscriptionRpc: 'GetUserStatus' } : {}),
-                  ...(normalizeAccountEmail(currentRaw.accountEmail) ? { accountEmail: normalizeAccountEmail(currentRaw.accountEmail) } : {}),
-                  ...receipt,
-                  readOnlyExternal: false,
-                }),
-                ownerOpts,
-              );
-            });
-          } catch {
-            // Concurrent login/logout changed auth.json; return receipt without clobbering.
-          }
         }
+      } else if (pinnedFd !== null && pinnedStat !== null) {
+        withAuthFileLock(resolvedAuthPath, () => {
+          if (authGeneration !== startGen) {
+            throw Object.assign(new Error('Google Gemini account changed during Terms of Service acceptance.'), {
+              code: 'OAUTH_ACCOUNT_CHANGED',
+            });
+          }
+          updatePinnedCredentialInPlace(
+            resolvedAuthPath,
+            pinnedFd,
+            pinnedStat,
+            cred.refresh,
+            (currentRaw) => ({
+              type: 'oauth',
+              refresh: currentRaw.refresh.trim(),
+              access: typeof currentRaw.access === 'string' ? currentRaw.access : '',
+              expires: Number.isFinite(currentRaw.expires) ? currentRaw.expires : 0,
+              subscriptionTier: typeof currentRaw.subscriptionTier === 'string' && currentRaw.subscriptionTier ? currentRaw.subscriptionTier : 'unknown',
+              ...(currentRaw.subscriptionRpc === 'GetUserStatus' ? { subscriptionRpc: 'GetUserStatus' } : {}),
+              ...(normalizeAccountEmail(currentRaw.accountEmail) ? { accountEmail: normalizeAccountEmail(currentRaw.accountEmail) } : {}),
+              ...receipt,
+              readOnlyExternal: false,
+            }),
+            ownerOpts,
+          );
+        });
       }
       return {
         status: 'accepted',
