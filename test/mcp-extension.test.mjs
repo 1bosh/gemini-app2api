@@ -982,7 +982,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   assert.equal(manifest.name, 'gemini-app');
   assert.equal(mcpCfg.mcpServers['gemini-app'].command, 'npx');
   assert.deepEqual(mcpCfg.mcpServers['gemini-app'].args, ['-y', 'mcp-gemini-app']);
-  assert.ok(fs.existsSync(path.join(pluginDir, 'assets', 'logo.svg')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'assets', 'logo.png')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'gemini-app', 'SKILL.md')));
 });
 
