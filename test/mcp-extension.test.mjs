@@ -1001,6 +1001,9 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   assert.ok(fs.existsSync(path.join(pluginDir, 'assets', 'logo.png')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'gemini-app', 'SKILL.md')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'rules', 'AGENTS.md')));
+  const workerMd = fs.readFileSync(path.join(pluginDir, 'agents', 'gemini-app-worker.md'), 'utf8');
+  assert.match(workerMd, /^tools:\s*\[read_file\]$/m);
+  assert.doesNotMatch(workerMd, /^tools:.*call_mcp_tool/m);
 });
 
 test('MCP OAuth non-blocking flow guards against mid-finalize cancel/logout, concurrent startup leaks, and shutdown', async (t) => {
