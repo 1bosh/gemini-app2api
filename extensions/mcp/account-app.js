@@ -346,22 +346,23 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   select:hover:not(:disabled) { border-color: var(--accent); }
   select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   select:disabled { opacity: 0.55; cursor: not-allowed; }
-  .usage-hint {
-    font-size: 11.5px;
-    color: var(--fg-muted);
+  .terms-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 9px;
     background: var(--bg);
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
-    padding: 7px 10px;
-    line-height: 1.4;
   }
-  .usage-hint code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    background: var(--bg-subtle);
-    padding: 1px 5px;
-    border-radius: 4px;
-    color: var(--fg);
+  .terms-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--fg-muted);
   }
 </style>
 </head>
@@ -416,6 +417,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     pendingLogin: null,
     features: null,
     acceptTerms: false,
+    confirmTerms: false,
     callbackInput: '',
     confirmLogout: false,
     banner: null,
@@ -586,7 +588,11 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.accountEmail = null;
       state.termsAccepted = false;
       state.termsVersion = null;
+      state.confirmTerms = false;
       state.confirmLogout = false;
+    }
+    if (state.termsAccepted) {
+      state.confirmTerms = false;
     }
 
     if (data.errorMessage) {
@@ -723,6 +729,13 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   async function onAcceptTerms() {
     if (state.busy) return;
+    if (!state.confirmTerms) {
+      state.confirmTerms = true;
+      state.confirmLogout = false;
+      render();
+      return;
+    }
+    state.confirmTerms = false;
     await callTool('gemini_account_ui_action', {
       action: 'accept_terms',
       confirmed: true,
@@ -802,27 +815,22 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       el('div', { class: 'feature-row' },
         el('div', { class: 'feature-info' },
           el('div', { class: 'feature-name' }, 'Default model'),
-          el('div', { class: 'feature-desc' }, 'Used when gemini-app-worker or ask_gemini runs without an explicit model.'),
+          el('div', { class: 'feature-desc' }, 'Used when gemini-app-worker runs without an explicit model.'),
         ),
         selectEl,
       ),
       savedUnavailable && autoResolved
         ? el('div', { class: 'subtitle' }, 'Saved model "' + savedDefault + '" is unavailable on ' + (state.tierLabel || 'this plan') + '; currently falling back to ' + autoResolved + '.')
         : null,
-      el('div', { class: 'usage-hint' },
-        'How to use: ask Antigravity to ',
-        el('code', null, 'use gemini-app-worker to review this diff'),
-        ' or ',
-        el('code', null, 'analyze this repo'),
-        '.',
-      ),
     );
   }
 
   function renderFeaturesCard() {
     const features = state.features;
-    if (!features || !Array.isArray(features.items) || !features.items.length) return null;
-    const rows = features.items.map((item) => {
+    if (!features || !Array.isArray(features.items)) return null;
+    const toggleItems = features.items.filter((item) => item && item.id !== 'worker');
+    if (!toggleItems.length) return null;
+    const rows = toggleItems.map((item) => {
       const checked = Boolean(item.enabled);
       const toggle = el('button', {
         type: 'button',
@@ -1003,7 +1011,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
               checked: state.acceptTerms,
               onchange: (e) => { state.acceptTerms = Boolean(e.target.checked); },
             }),
-            el('span', null, 'Accept Google Gemini main-service Terms of Service during sign-in (required once per Google account before Gemini requests succeed).'),
+            el('span', null, 'Accept Gemini ToS (off: sign in only; you can accept later from the Account card or the official Gemini App).'),
           ),
           el('div', { class: 'btn-row' },
             el('button', { type: 'button', class: 'primary', disabled: state.busy, onclick: onSignIn }, state.busy ? 'Starting…' : 'Sign in with Google'),
@@ -1027,25 +1035,44 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         : el('div', { class: 'subtitle' }, state.quotaError || 'Click Refresh to fetch live Google Gemini rolling usage windows.');
 
       const accountActions = state.readOnlyExternal
-        ? el('div', { class: 'btn-row' },
-            !state.termsAccepted
-              ? el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onAcceptTerms }, 'Accept Gemini Terms')
-              : null,
-            el('div', { class: 'banner info' }, 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.'),
-          )
+        ? el('div', { class: 'banner info' }, 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.')
         : el('div', { class: 'btn-row' },
-            !state.termsAccepted
-              ? el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onAcceptTerms }, 'Accept Gemini Terms')
-              : null,
             el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, state.confirmLogout ? 'Confirm Sign Out' : 'Sign Out'),
             state.confirmLogout
               ? el('button', { type: 'button', class: 'sm', onclick: () => { state.confirmLogout = false; render(); } }, 'Keep Signed In')
               : null,
           );
 
-      const termsHint = state.termsAccepted
-        ? el('div', { class: 'subtitle', 'data-role': 'terms-status' }, state.termsVersion ? 'Gemini Terms accepted (v' + state.termsVersion + ').' : 'Gemini Terms accepted.')
-        : el('div', { class: 'subtitle', 'data-role': 'terms-status' }, 'First-time sign-in on this account? Click "Accept Gemini Terms" if requests fail with TOS_NOT_ACCEPTED.');
+      const termsRow = el('div', { class: 'terms-row', 'data-role': 'terms-status' },
+        el('span', { class: 'terms-meta' },
+          el('span', null, 'Gemini terms'),
+          el(
+            'span',
+            { class: 'pill ' + (state.termsAccepted ? 'ok' : 'muted') },
+            state.termsAccepted
+              ? (state.termsVersion ? 'Acceptance recorded (v' + state.termsVersion + ')' : 'Acceptance recorded')
+              : 'Not confirmed',
+          ),
+        ),
+        !state.termsAccepted
+          ? el('div', { class: 'btn-row' },
+              el('button', {
+                type: 'button',
+                class: state.confirmTerms ? 'primary sm' : 'sm',
+                disabled: state.busy,
+                onclick: onAcceptTerms,
+              }, state.confirmTerms ? 'I agree · accept terms' : 'Accept terms'),
+              state.confirmTerms
+                ? el('button', {
+                    type: 'button',
+                    class: 'sm',
+                    disabled: state.busy,
+                    onclick: () => { state.confirmTerms = false; render(); },
+                  }, 'Cancel')
+                : null,
+            )
+          : null,
+      );
 
       const identityRow = el('div', { class: 'account-identity' },
         el(
@@ -1067,7 +1094,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
             state.readOnlyExternal ? el('span', { class: 'subtitle' }, 'External auth') : null,
           ),
           identityRow,
-          termsHint,
+          termsRow,
           accountActions,
         ),
       );

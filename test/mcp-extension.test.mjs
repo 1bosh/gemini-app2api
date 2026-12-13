@@ -1316,10 +1316,16 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   assert.match(html, /worker-default-model/);
   assert.match(html, /reset_features/);
   assert.match(html, /accept_terms/);
-  assert.match(html, /Accept Gemini Terms/);
+  assert.match(html, /Accept terms/);
+  assert.match(html, /I agree · accept terms/);
+  assert.match(html, /Acceptance recorded/);
+  assert.match(html, /Not confirmed/);
   assert.match(html, /account-email/);
   assert.match(html, /role/);
   assert.doesNotMatch(html, /Switch Account/);
+  assert.doesNotMatch(html, /ask_gemini/);
+  assert.doesNotMatch(html, /How to use:/);
+  assert.doesNotMatch(html, /TOS_NOT_ACCEPTED/);
   assert.doesNotMatch(html, /innerHTML/);
 
   // 6. Worker defaultModel controls ask_gemini when model is omitted, with tier-safe fallback on Plus and Free
