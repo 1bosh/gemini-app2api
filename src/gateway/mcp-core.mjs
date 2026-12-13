@@ -431,9 +431,20 @@ export function jsonRpcError(id, code, message) {
 }
 
 export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', version = '1.0.0' } = {}) {
-  if (!toolHandlers || typeof toolHandlers.callTool !== 'function' || !Array.isArray(toolHandlers.tools)) {
-    throw new TypeError('toolHandlers with tools[] and callTool() is required');
+  const hasDynamicTools = typeof toolHandlers?.getTools === 'function';
+  if (
+    !toolHandlers ||
+    typeof toolHandlers.callTool !== 'function' ||
+    (!hasDynamicTools && !Array.isArray(toolHandlers.tools))
+  ) {
+    throw new TypeError('toolHandlers with tools[] (or getTools()) and callTool() is required');
   }
+
+  const resolveTools = () => {
+    const raw = hasDynamicTools ? toolHandlers.getTools() : toolHandlers.tools;
+    return Array.isArray(raw) ? raw : [];
+  };
+  const supportsToolsListChanged = typeof toolHandlers?.onToolsChanged === 'function';
 
   const inflight = new Map();
   let clientSupportsMcpApps = false;
@@ -494,7 +505,7 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
       return jsonRpcResult(id, {
         protocolVersion,
         capabilities: {
-          tools: {},
+          tools: supportsToolsListChanged ? { listChanged: true } : {},
           ...(hasResources ? { resources: {} } : {}),
         },
         serverInfo: { name, version },
@@ -503,9 +514,7 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
 
     if (method === 'ping') return jsonRpcResult(id, {});
     if (method === 'tools/list') {
-      const list = Array.isArray(toolHandlers.tools)
-        ? toolHandlers.tools.filter((tool) => clientSupportsMcpApps || !isAppOnlyTool(tool))
-        : [];
+      const list = resolveTools().filter((tool) => clientSupportsMcpApps || !isAppOnlyTool(tool));
       return jsonRpcResult(id, { tools: list });
     }
 
@@ -528,9 +537,7 @@ export function createMcpDispatcher({ toolHandlers, name = 'gemini-app2api', ver
     if (method === 'tools/call') {
       const toolName = typeof params?.name === 'string' ? params.name : '';
       if (!toolName) return jsonRpcError(id, -32602, 'Invalid params: tool `name` is required');
-      const toolDef = Array.isArray(toolHandlers.tools)
-        ? toolHandlers.tools.find((t) => t.name === toolName)
-        : null;
+      const toolDef = resolveTools().find((t) => t.name === toolName) ?? null;
       if (toolDef && isAppOnlyTool(toolDef) && !clientSupportsMcpApps) {
         return jsonRpcResult(id, {
           isError: true,

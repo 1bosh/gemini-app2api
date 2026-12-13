@@ -251,6 +251,59 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     flex-shrink: 0;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+  .feature-list { display: flex; flex-direction: column; gap: 10px; }
+  .feature-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+  }
+  .feature-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .feature-name { font-weight: 600; font-size: 12.5px; color: var(--fg); }
+  .feature-desc { font-size: 11.5px; color: var(--fg-muted); line-height: 1.35; }
+  .switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .switch[aria-checked="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .switch:disabled { opacity: 0.5; cursor: not-allowed; }
+  .switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.15s ease;
+  }
+  .switch[aria-checked="true"] .switch-knob {
+    transform: translateX(16px);
+  }
+  .models-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    user-select: none;
+  }
+  .models-details .chips { margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -299,6 +352,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     quotaRows: [],
     quotaError: null,
     pendingLogin: null,
+    features: null,
     acceptTerms: false,
     switchPromptOpen: false,
     callbackInput: '',
@@ -455,6 +509,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (Array.isArray(data.quotaRows)) state.quotaRows = data.quotaRows;
     if ('quotaError' in data) state.quotaError = data.quotaError || null;
     if ('pendingLogin' in data) state.pendingLogin = data.pendingLogin || null;
+    if (data.features && typeof data.features === 'object') state.features = data.features;
 
     const nextFlowId = state.pendingLogin && state.pendingLogin.flowId;
     const nextPending = Boolean(state.pendingLogin && (state.pendingLogin.state === 'pending' || state.pendingLogin.state === 'finalizing'));
@@ -600,6 +655,62 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     await callTool('gemini_account_ui_action', { action: 'logout' });
   }
 
+  async function onToggleFeature(featureId, nextEnabled) {
+    if (state.busy) return;
+    await callTool('gemini_account_ui_action', {
+      action: 'set_feature',
+      feature: featureId,
+      enabled: Boolean(nextEnabled),
+    });
+  }
+
+  async function onResetFeatures() {
+    if (state.busy) return;
+    await callTool('gemini_account_ui_action', { action: 'reset_features' });
+  }
+
+  function renderFeaturesCard() {
+    const features = state.features;
+    if (!features || !Array.isArray(features.items) || !features.items.length) return null;
+    const rows = features.items.map((item) => {
+      const checked = Boolean(item.enabled);
+      const toggle = el('button', {
+        type: 'button',
+        class: 'switch',
+        role: 'switch',
+        'aria-checked': checked ? 'true' : 'false',
+        'aria-label': String(item.label || item.id),
+        disabled: state.busy || Boolean(features.corrupt),
+        onclick: () => onToggleFeature(item.id, !checked),
+      }, el('span', { class: 'switch-knob' }));
+      return el('div', { class: 'feature-row', 'data-feature': String(item.id) },
+        el('div', { class: 'feature-info' },
+          el('div', { class: 'feature-name' }, String(item.label || item.id)),
+          el('div', { class: 'feature-desc' }, String(item.description || '')),
+        ),
+        toggle,
+      );
+    });
+    return el('div', { class: 'card' },
+      el('div', { class: 'section-head' },
+        el('span', { class: 'section-title' }, 'Features'),
+        features.profile && features.profile !== 'default'
+          ? el('span', { class: 'subtitle' }, 'profile: ' + String(features.profile))
+          : null,
+      ),
+      features.corrupt
+        ? el('div', { class: 'banner err' },
+            String(features.errorMessage || 'Settings file is unreadable. Reset settings to restore defaults.'),
+            el('div', { class: 'btn-row', style: 'margin-top:8px' },
+              el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onResetFeatures }, 'Reset Settings'),
+            ),
+          )
+        : null,
+      el('div', { class: 'feature-list' }, ...rows),
+      el('div', { class: 'subtitle' }, 'Enabled features route through your Gemini App quota. Disabled features stay off so Antigravity uses its built-in tools.'),
+    );
+  }
+
   function renderQuotaRow(row) {
     const hasPct = typeof row.remainingPercent === 'number' && Number.isFinite(row.remainingPercent);
     const pct = hasPct ? Math.max(0, Math.min(100, Math.round(row.remainingPercent))) : null;
@@ -735,7 +846,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     } else if (!state.signedIn) {
       root.appendChild(
         el('div', { class: 'card' },
-          el('div', null, 'Sign in with your Google account to use Gemini 4 Neon, Carbon, Hydrogen, and Google Search from Antigravity using your Gemini App subscription quota.'),
+          el('div', null, 'Sign in with your Google account to use Gemini App quota (Neon, Carbon, Hydrogen, Google Search, Nano Banana image generation, and YouTube analysis) from Antigravity.'),
           el('label', { class: 'check-row' },
             el('input', {
               type: 'checkbox',
@@ -749,69 +860,27 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           ),
         ),
       );
+      const featuresCard = renderFeaturesCard();
+      if (featuresCard) root.appendChild(featuresCard);
     } else {
       const modelsSection = state.eligibleModels.length
-        ? el('div', { class: 'chips' }, ...state.eligibleModels.map((m) => el('span', { class: 'chip' }, String(m))))
+        ? el('details', { class: 'models-details' },
+            el('summary', null, 'Available models (' + state.eligibleModels.length + ')'),
+            el('div', { class: 'chips' }, ...state.eligibleModels.map((m) => el('span', { class: 'chip' }, String(m)))),
+          )
         : el('div', { class: 'subtitle' }, 'Subscription tier not yet confirmed. Click Refresh to detect eligible models.');
 
       const quotaContent = state.quotaRows.length
         ? el('div', { class: 'quota-list' }, ...state.quotaRows.map(renderQuotaRow))
         : el('div', { class: 'subtitle' }, state.quotaError || 'Click Refresh to fetch live Google Gemini rolling usage windows.');
 
-      root.appendChild(
-        el('div', { class: 'card' },
-          el('div', { class: 'section-head' },
-            el('span', { class: 'section-title' }, 'Subscription & Eligible Models'),
-            el('span', { class: 'subtitle' }, state.tierConfirmed ? state.tierLabel : 'Unconfirmed'),
-          ),
-          modelsSection,
-        ),
-      );
-
-      root.appendChild(
-        el('div', { class: 'card' },
-          el('div', { class: 'section-head' },
-            el('span', { class: 'section-title' }, 'Live Quota'),
-            el('button', {
-              type: 'button',
-              class: 'sm',
-              disabled: state.busy,
-              onclick: () => callTool('gemini_account_ui_action', { action: 'refresh_quota' }),
-            }, state.busy ? 'Refreshing…' : 'Refresh'),
-          ),
-          quotaContent,
-        ),
-      );
-
-      if (state.readOnlyExternal) {
-        root.appendChild(
-          el('div', { class: 'banner info' }, 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.'),
-        );
-      } else {
-        if (state.switchPromptOpen) {
-          root.appendChild(
-            el('div', { class: 'card' },
-              el('div', { class: 'section-title' }, 'Switch Google Account'),
-              el('label', { class: 'check-row' },
-                el('input', {
-                  type: 'checkbox',
-                  checked: state.acceptTerms,
-                  onchange: (e) => { state.acceptTerms = Boolean(e.target.checked); },
-                }),
-                el('span', null, 'Also submit Gemini main-service terms acceptance for the new account (explicit opt-in).'),
-              ),
-              el('div', { class: 'btn-row' },
-                el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onSignIn }, 'Continue to Google Sign-In'),
-                el('button', { type: 'button', class: 'sm', onclick: () => { state.switchPromptOpen = false; state.acceptTerms = false; render(); } }, 'Cancel'),
-              ),
-            ),
-          );
-        }
-        root.appendChild(
-          el('div', { class: 'btn-row' },
+      const accountActions = state.readOnlyExternal
+        ? el('div', { class: 'banner info' }, 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.')
+        : el('div', { class: 'btn-row' },
             !state.switchPromptOpen
               ? el('button', {
                   type: 'button',
+                  class: 'sm',
                   disabled: state.busy,
                   onclick: () => {
                     state.acceptTerms = false;
@@ -821,13 +890,57 @@ const ACCOUNT_APP_HTML = `<!doctype html>
                   },
                 }, 'Switch Account')
               : null,
-            el('button', { type: 'button', class: 'danger', disabled: state.busy, onclick: onLogout }, state.confirmLogout ? 'Confirm Sign Out' : 'Sign Out'),
+            el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, state.confirmLogout ? 'Confirm Sign Out' : 'Sign Out'),
             state.confirmLogout
               ? el('button', { type: 'button', class: 'sm', onclick: () => { state.confirmLogout = false; render(); } }, 'Keep Signed In')
               : null,
+          );
+
+      root.appendChild(
+        el('div', { class: 'card' },
+          el('div', { class: 'section-head' },
+            el('span', { class: 'section-title' }, 'Account'),
+            el('span', { class: 'subtitle' }, state.tierConfirmed ? state.tierLabel : 'Unconfirmed tier'),
           ),
-        );
-      }
+          accountActions,
+          state.switchPromptOpen && !state.readOnlyExternal
+            ? el('div', { class: 'card' },
+                el('div', { class: 'section-title' }, 'Switch Google Account'),
+                el('label', { class: 'check-row' },
+                  el('input', {
+                    type: 'checkbox',
+                    checked: state.acceptTerms,
+                    onchange: (e) => { state.acceptTerms = Boolean(e.target.checked); },
+                  }),
+                  el('span', null, 'Also submit Gemini main-service terms acceptance for the new account (explicit opt-in).'),
+                ),
+                el('div', { class: 'btn-row' },
+                  el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onSignIn }, 'Continue to Google Sign-In'),
+                  el('button', { type: 'button', class: 'sm', onclick: () => { state.switchPromptOpen = false; state.acceptTerms = false; render(); } }, 'Cancel'),
+                ),
+              )
+            : null,
+        ),
+      );
+
+      const featuresCard = renderFeaturesCard();
+      if (featuresCard) root.appendChild(featuresCard);
+
+      root.appendChild(
+        el('div', { class: 'card' },
+          el('div', { class: 'section-head' },
+            el('span', { class: 'section-title' }, 'Usage & Models'),
+            el('button', {
+              type: 'button',
+              class: 'sm',
+              disabled: state.busy,
+              onclick: () => callTool('gemini_account_ui_action', { action: 'refresh_quota' }),
+            }, state.busy ? 'Refreshing…' : 'Refresh'),
+          ),
+          quotaContent,
+          modelsSection,
+        ),
+      );
     }
 
     root.appendChild(

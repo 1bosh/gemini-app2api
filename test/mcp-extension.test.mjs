@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import { startLoopbackLogin as realStartLoopbackLogin, refreshNativeCredential as realRefreshNativeCredential } from '../native-wire/oauth-loopback.mjs';
 import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { createMcpAuthManager, writeStoredCredential } from '../extensions/mcp/auth.js';
+import { createMcpFeatureSettingsStore } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers, MCP_TOOL_DEFINITIONS } from '../extensions/mcp/tools.js';
 import { createMcpServer } from '../extensions/mcp/server.js';
 import { runMcpCli } from '../extensions/mcp/cli.js';
@@ -851,7 +853,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   // 1. Server declares resources capability, serves SEP-1865 MCP App HTML, and gates app-only tools by io.modelcontextprotocol/ui capability
   const serverPlain = createMcpServer({ toolHandlers: handlers, version: '0.1.16' });
   const initPlain = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
-  assert.deepEqual(initPlain.result.capabilities, { tools: {}, resources: {} });
+  assert.deepEqual(initPlain.result.capabilities, { tools: { listChanged: true }, resources: {} });
   const plainTools = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(plainTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account']);
   const blockedUiCall = await serverPlain.handleMessage({
@@ -873,7 +875,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
       capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
     },
   });
-  assert.deepEqual(initApp.result.capabilities, { tools: {}, resources: {} });
+  assert.deepEqual(initApp.result.capabilities, { tools: { listChanged: true }, resources: {} });
   const appTools = await server.handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
   assert.deepEqual(appTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action']);
 
@@ -981,9 +983,10 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   const mcpCfg = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp_config.json'), 'utf8'));
   assert.equal(manifest.name, 'gemini-app');
   assert.equal(mcpCfg.mcpServers['gemini-app'].command, 'npx');
-  assert.deepEqual(mcpCfg.mcpServers['gemini-app'].args, ['-y', 'mcp-gemini-app']);
+  assert.deepEqual(mcpCfg.mcpServers['gemini-app'].args, ['-y', 'mcp-gemini-app', '--profile', 'antigravity']);
   assert.ok(fs.existsSync(path.join(pluginDir, 'assets', 'logo.png')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'gemini-app', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'rules', 'AGENTS.md')));
 });
 
 test('MCP OAuth non-blocking flow guards against mid-finalize cancel/logout, concurrent startup leaks, and shutdown', async (t) => {
@@ -1052,4 +1055,240 @@ test('MCP OAuth non-blocking flow guards against mid-finalize cancel/logout, con
   auth2.dispose();
   assert.ok(closedReasons.some((e) => e.idx === 2), 'dispose() must close active listener #2');
   await assert.rejects(() => auth2.beginLogin(), { code: 'LOGIN_CANCELLED' });
+});
+
+test('MCP profile-scoped feature settings store, dynamic tools/list, notifications/tools/list_changed, and [FEATURE_DISABLED] gate work end-to-end', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-feature-settings-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const settingsPath = path.join(tmpDir, 'settings.json');
+
+  // 1. Store defaults, profile isolation, 0600 atomic persistence, and cross-instance reload
+  const agyStore = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  const defaultStore = createMcpFeatureSettingsStore({ settingsPath, profile: 'default' });
+  assert.deepEqual(agyStore.readState().features, {
+    image: true,
+    search: true,
+    youtube: false,
+    worker: true,
+  });
+
+  agyStore.setFeature('image', false);
+  agyStore.setFeature('youtube', true);
+  assert.equal(fs.statSync(settingsPath).mode & 0o777, 0o600);
+  // Separate profile stays at defaults
+  assert.deepEqual(defaultStore.readState().features, {
+    image: true,
+    search: true,
+    youtube: false,
+    worker: true,
+  });
+  // Fresh store instance reloads persisted profile
+  const agyReloaded = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  assert.deepEqual(agyReloaded.readState().features, {
+    image: false,
+    search: true,
+    youtube: true,
+    worker: true,
+  });
+
+  // 2. Profile-level corrupt flag fails closed and blocks setFeature until resetFeatures()
+  const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  raw.profiles.default = { features: { image: false, search: true, youtube: false, worker: true } };
+  raw.profiles.antigravity.features.image = 'not-a-boolean';
+  fs.writeFileSync(settingsPath, JSON.stringify(raw, null, 2), { mode: 0o600 });
+
+  const corruptProfileState = agyStore.readState();
+  assert.equal(corruptProfileState.corrupt, true);
+  assert.deepEqual(corruptProfileState.features, { image: false, search: false, youtube: false, worker: false });
+  assert.throws(() => agyStore.setFeature('search', true), { code: 'SETTINGS_CORRUPT' });
+  // resetFeatures recovers antigravity while preserving valid sibling profile "default"
+  const recovered = agyStore.resetFeatures();
+  assert.equal(recovered.corrupt, false);
+  assert.deepEqual(recovered.features, { image: true, search: true, youtube: false, worker: true });
+  assert.equal(defaultStore.readState().features.image, false);
+
+  // 3. Top-level corrupt JSON fails closed, reset preserves a 0600 backup, unsupported version refuses reset, and symlinked path is refused
+  const corruptPayload = '{corrupt json payload';
+  fs.writeFileSync(settingsPath, corruptPayload, { mode: 0o600 });
+  assert.equal(agyStore.readState().corrupt, true);
+  assert.deepEqual(agyStore.readState().features, { image: false, search: false, youtube: false, worker: false });
+  assert.throws(() => agyStore.setFeature('image', true), { code: 'SETTINGS_CORRUPT' });
+  const resetAfterCorrupt = agyStore.resetFeatures();
+  assert.equal(resetAfterCorrupt.corrupt, false);
+  assert.ok(resetAfterCorrupt.backupPath && fs.existsSync(resetAfterCorrupt.backupPath));
+  assert.equal(fs.readFileSync(resetAfterCorrupt.backupPath, 'utf8'), corruptPayload);
+  assert.equal(fs.statSync(resetAfterCorrupt.backupPath).mode & 0o777, 0o600);
+
+  // Unsupported settings version fails closed and refuses reset without overwriting
+  const v2Payload = JSON.stringify({ version: 2, profiles: { antigravity: { features: { image: false } } } });
+  fs.writeFileSync(settingsPath, v2Payload, { mode: 0o600 });
+  assert.equal(agyStore.readState().corrupt, true);
+  assert.throws(() => agyStore.setFeature('image', true), { code: 'SETTINGS_UNSUPPORTED_VERSION' });
+  assert.throws(() => agyStore.resetFeatures(), { code: 'SETTINGS_UNSUPPORTED_VERSION' });
+  assert.equal(fs.readFileSync(settingsPath, 'utf8'), v2Payload, 'unsupported version file must not be overwritten');
+  fs.rmSync(settingsPath, { force: true });
+
+  // Transient youtubeDefault (--enable-youtube) must NOT be persisted when toggling another switch
+  const ytFlagStore = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity', youtubeDefault: true });
+  ytFlagStore.setFeature('image', false);
+  const persistedJson = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.deepEqual(persistedJson.profiles.antigravity.features, { image: false });
+  assert.equal(Object.hasOwn(persistedJson.profiles.antigravity.features, 'youtube'), false);
+  const noFlagStore = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity', youtubeDefault: false });
+  assert.equal(noFlagStore.readState().features.image, false);
+  assert.equal(noFlagStore.readState().features.youtube, false);
+  agyStore.resetFeatures();
+
+  // Multi-process concurrent writes (both cross-profile and same-profile different switches) must not lose updates
+  const settingsModUrl = new URL('../extensions/mcp/settings.js', import.meta.url).href;
+  const runChildToggle = (profileName, featureId, value) =>
+    new Promise((resolve, reject) => {
+      const script = [
+        `import { createMcpFeatureSettingsStore } from ${JSON.stringify(settingsModUrl)};`,
+        `const store = createMcpFeatureSettingsStore({ settingsPath: ${JSON.stringify(settingsPath)}, profile: ${JSON.stringify(profileName)} });`,
+        `for (let i = 0; i < 6; i++) store.setFeature(${JSON.stringify(featureId)}, ${JSON.stringify(value)});`,
+      ].join('\n');
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'pipe' });
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+      child.on('error', reject);
+      child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Child exited ${code}: ${stderr}`))));
+    });
+  await Promise.all([
+    runChildToggle('antigravity', 'image', false),
+    runChildToggle('antigravity', 'worker', false),
+    runChildToggle('default', 'search', false),
+  ]);
+  const afterConcurrentAgy = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' }).readState();
+  const afterConcurrentDef = createMcpFeatureSettingsStore({ settingsPath, profile: 'default' }).readState();
+  assert.equal(afterConcurrentAgy.features.image, false);
+  assert.equal(afterConcurrentAgy.features.worker, false);
+  assert.equal(afterConcurrentAgy.features.search, true);
+  assert.equal(afterConcurrentDef.features.search, false);
+  assert.equal(afterConcurrentDef.features.image, true);
+  agyStore.resetFeatures();
+
+  const symSettingsPath = path.join(tmpDir, 'sym-settings.json');
+  fs.symlinkSync(settingsPath, symSettingsPath);
+  const symStore = createMcpFeatureSettingsStore({ settingsPath: symSettingsPath, profile: 'antigravity' });
+  assert.equal(symStore.readState().corrupt, true);
+  assert.throws(() => symStore.resetFeatures(), { code: 'SETTINGS_WRITE_FAILED' });
+
+  // 4. End-to-end stdio server: set_feature updates tools/list, emits notifications/tools/list_changed, and blocks disabled tools before auth
+  let authCalls = 0;
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      getValidCredential: async () => {
+        authCalls += 1;
+        return { access: 'tok', accountEpoch: 1 };
+      },
+      getStatus: () => ({
+        signedIn: false,
+        authPath: path.join(tmpDir, 'auth.json'),
+        externalAuth: false,
+        subscriptionTier: 'unknown',
+        subscriptionVerified: false,
+        tokenExpiresAt: null,
+        pendingLogin: null,
+        lastLoginOutcome: null,
+      }),
+    },
+    featureSettings: agyStore,
+    env: {},
+  });
+  t.after(() => handlers.dispose());
+
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let stdoutText = '';
+  output.on('data', (chunk) => { stdoutText += chunk.toString('utf8'); });
+
+  const server = createMcpServer({ toolHandlers: handlers, version: '0.1.17' });
+  const running = server.startStdio({ input, output });
+  t.after(() => running.stop());
+
+  const send = (obj) => input.write(JSON.stringify(obj) + '\n');
+  send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'set_feature', feature: 'image', enabled: false } },
+  });
+  send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'set_feature', feature: 'youtube', enabled: true } },
+  });
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/list' });
+  send({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: { name: 'gemini_generate_image', arguments: { prompt: 'A red square' } },
+  });
+  send({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'reset_features' } },
+  });
+  send({
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'tools/call',
+    params: { name: 'gemini_youtube', arguments: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } },
+  });
+  input.end();
+  await running.done;
+
+  const messages = stdoutText.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const byId = (id) => messages.find((msg) => msg.id === id);
+
+  assert.deepEqual(byId(1).result.capabilities, { tools: { listChanged: true }, resources: {} });
+  assert.deepEqual(
+    byId(2).result.tools.map((tool) => tool.name),
+    ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
+  );
+  assert.equal(byId(3).result.isError, undefined);
+  assert.equal(byId(3).result.structuredContent.features.items.find((f) => f.id === 'image').enabled, false);
+  assert.equal(byId(4).result.structuredContent.features.items.find((f) => f.id === 'youtube').enabled, true);
+  assert.deepEqual(
+    byId(5).result.tools.map((tool) => tool.name),
+    ['ask_gemini', 'gemini_search', 'gemini_youtube', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
+  );
+
+  // Disabled tool returns [FEATURE_DISABLED] immediately without touching auth
+  assert.equal(byId(6).result.isError, true);
+  assert.match(byId(6).result.content[0].text, /^\[FEATURE_DISABLED\]/);
+  assert.equal(authCalls, 0);
+
+  // reset_features restores defaults (youtube back OFF) and gemini_youtube keeps NATIVE_YOUTUBE_DISABLED + [FEATURE_DISABLED]
+  assert.equal(byId(7).result.structuredContent.features.items.find((f) => f.id === 'image').enabled, true);
+  assert.equal(byId(7).result.structuredContent.features.items.find((f) => f.id === 'youtube').enabled, false);
+  assert.equal(byId(8).result.isError, true);
+  assert.match(byId(8).result.content[0].text, /^\[FEATURE_DISABLED\].*NATIVE_YOUTUBE_DISABLED/);
+  assert.equal(authCalls, 0);
+
+  const listChangedCount = messages.filter((msg) => msg.method === 'notifications/tools/list_changed').length;
+  assert.equal(listChangedCount, 3, 'Expected 3 notifications/tools/list_changed events (image off, youtube on, reset)');
+
+  // 5. Settings HTML includes pure Settings/Admin features card without unsafe DOM patterns
+  const html = (await server.handleMessage({ jsonrpc: '2.0', id: 99, method: 'resources/read', params: { uri: 'ui://gemini-app/account.html' } }))
+    .result.contents[0].text;
+  assert.match(html, /featuresCard/);
+  assert.match(html, /set_feature/);
+  assert.match(html, /reset_features/);
+  assert.match(html, /role/);
+  assert.doesNotMatch(html, /innerHTML/);
 });

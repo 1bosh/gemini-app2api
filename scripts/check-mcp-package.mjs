@@ -79,7 +79,7 @@ export async function verifyMcpPackageStaging({ baseRoot } = {}) {
     assert.equal(responses[0].result.protocolVersion, '2025-03-26');
     assert.equal(responses[0].result.serverInfo.name, 'mcp-gemini-app');
     assert.equal(responses[0].result.serverInfo.version, pkg.version);
-    assert.deepEqual(responses[0].result.capabilities, { tools: {}, resources: {} });
+    assert.deepEqual(responses[0].result.capabilities, { tools: { listChanged: true }, resources: {} });
     assert.equal(responses[1].id, 2);
     assert.deepEqual(responses[1].result, {});
     assert.equal(responses[2].id, 3);

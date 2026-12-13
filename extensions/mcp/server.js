@@ -47,6 +47,7 @@ export function createMcpServer({
     let activeToolCalls = 0;
     let pendingTasks = 0;
     let endWaiters = [];
+    let unsubscribeToolsChanged = null;
 
     const writeResponse = (payload) => {
       if (!payload || closed) return;
@@ -56,6 +57,12 @@ export function createMcpServer({
         // Ignore broken pipe on client exit.
       }
     };
+
+    if (typeof toolHandlers?.onToolsChanged === 'function') {
+      unsubscribeToolsChanged = toolHandlers.onToolsChanged(() => {
+        writeResponse({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+      });
+    }
 
     const maybeResolveDone = () => {
       if (closed && pendingTasks === 0 && endWaiters.length) {
@@ -151,6 +158,8 @@ export function createMcpServer({
         dispatchLine(tail);
       }
       closed = true;
+      try { unsubscribeToolsChanged?.(); } catch {}
+      unsubscribeToolsChanged = null;
       cancelAll();
       toolHandlers?.dispose?.();
       maybeResolveDone();
@@ -167,6 +176,8 @@ export function createMcpServer({
       }),
       stop() {
         closed = true;
+        try { unsubscribeToolsChanged?.(); } catch {}
+        unsubscribeToolsChanged = null;
         input.off('data', onData);
         input.off('end', onEnd);
         input.off('close', onEnd);

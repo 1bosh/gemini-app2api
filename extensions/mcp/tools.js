@@ -39,6 +39,11 @@ import {
   ACCOUNT_APP_RESOURCE,
   renderAccountAppHtml,
 } from './account-app.js';
+import {
+  FEATURE_BY_TOOL,
+  FEATURE_DEFINITIONS,
+  createMcpFeatureSettingsStore,
+} from './settings.js';
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
@@ -98,7 +103,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
     }),
     Object.freeze({
       name: 'gemini_account_ui_action',
-      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout). App UI only.',
+      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout, feature toggles). App UI only.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -106,11 +111,16 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
         properties: {
           action: {
             type: 'string',
-            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout'],
+            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'set_feature', 'reset_features'],
           },
           accept_terms: { type: 'boolean' },
           flow_id: { type: 'string' },
           callback_url: { type: 'string' },
+          feature: {
+            type: 'string',
+            enum: FEATURE_DEFINITIONS.map((f) => f.id),
+          },
+          enabled: { type: 'boolean' },
         },
       },
       _meta: {
@@ -407,7 +417,29 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
 
 const MAX_INLINE_MCP_IMAGE_BYTES = 512 * 1024;
 
-async function saveGeneratedImageFile(bytes, mimeType, requestedPath, defaultDir) {
+export function preflightGeneratedImageOutputPath(requestedPath, baseDir = process.cwd()) {
+  if (!requestedPath) return null;
+  if (typeof requestedPath !== 'string' || requestedPath.includes('\0')) {
+    throw Object.assign(new Error('Invalid `output_path`: contains NUL byte'), { code: 'INVALID_OUTPUT_PATH' });
+  }
+  const targetPath = path.resolve(baseDir, requestedPath);
+  const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  if (existing) {
+    throw Object.assign(
+      new Error(`Refusing to overwrite existing file at ${targetPath}; choose a new output_path.`),
+      { code: 'OUTPUT_FILE_EXISTS' },
+    );
+  }
+  return targetPath;
+}
+
+export async function saveGeneratedImageFile(
+  bytes,
+  mimeType,
+  requestedPath,
+  defaultDir,
+  { filenamePrefix = 'gemini-img', createDefaultDirMode = 0o700, baseDir = process.cwd() } = {},
+) {
   const ext = NATIVE_ATTACHMENT_EXTENSIONS[mimeType] || 'jpg';
   const noFollow = fs.constants.O_NOFOLLOW || 0;
   const nonBlock = fs.constants.O_NONBLOCK || 0;
@@ -419,13 +451,13 @@ async function saveGeneratedImageFile(bytes, mimeType, requestedPath, defaultDir
     if (requestedPath.includes('\0')) {
       throw Object.assign(new Error('Invalid `output_path`: contains NUL byte'), { code: 'INVALID_OUTPUT_PATH' });
     }
-    targetPath = path.resolve(requestedPath);
+    targetPath = path.resolve(baseDir, requestedPath);
     await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
   } else {
-    await fs.promises.mkdir(defaultDir, { recursive: true, mode: 0o700 });
+    await fs.promises.mkdir(defaultDir, { recursive: true, mode: createDefaultDirMode });
     const stamp = Date.now();
     const rand = crypto.randomBytes(4).toString('hex');
-    targetPath = path.join(defaultDir, `gemini-img-${stamp}-${rand}.${ext}`);
+    targetPath = path.join(defaultDir, `${filenamePrefix}-${stamp}-${rand}.${ext}`);
   }
   let handle;
   try {
@@ -472,14 +504,41 @@ export function createMcpToolHandlers({
   decodeSubscription = defaultDecodeSubscription,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   enableYoutube = false,
+  featureSettings,
 } = {}) {
   const youtubeEnabled = enableYoutube === true;
   const usageFetch = fetchGoogleUsageInfo || defaultFetchGoogleUsageInfo;
   const subFetch = fetchGoogleSubscription || (fetchGoogleUsageInfo ? null : defaultFetchGoogleSubscription);
   const imageBlobCache = createImageBlobCache();
-  const tools = buildStandaloneToolDefinitions({
-    includeYoutube: youtubeEnabled,
+  const toolsChangedListeners = new Set();
+  const emitToolsChanged = () => {
+    for (const listener of toolsChangedListeners) {
+      try {
+        listener();
+      } catch {}
+    }
+  };
+  const settingsStore = featureSettings ?? createMcpFeatureSettingsStore({
+    persist: false,
+    youtubeDefault: youtubeEnabled,
   });
+  const allTools = buildStandaloneToolDefinitions({
+    includeYoutube: true,
+  });
+  function getTools() {
+    const state = settingsStore.readState();
+    return allTools.filter((tool) => settingsStore.isToolEnabled(tool.name, state));
+  }
+  function enabledToolsSignature() {
+    return getTools().map((tool) => tool.name).join(',');
+  }
+  function onToolsChanged(listener) {
+    if (typeof listener !== 'function') return () => {};
+    toolsChangedListeners.add(listener);
+    return () => {
+      toolsChangedListeners.delete(listener);
+    };
+  }
   const resources = Object.freeze([ACCOUNT_APP_RESOURCE]);
 
   function readResource(uri) {
@@ -877,12 +936,13 @@ export function createMcpToolHandlers({
       quotaUpdatedAt: matchedQuota ? new Date().toISOString() : null,
       pendingLogin: st.pendingLogin || null,
       lastLoginOutcome: st.lastLoginOutcome || null,
+      features: settingsStore.snapshotForUi(),
       ...(notice ? { notice, noticeKind } : {}),
       ...(derivedError ? { errorMessage: derivedError } : {}),
     };
   }
 
-  async function handleGeminiGenerateImage(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+  async function runGeminiGenerateImage(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     if (signal?.aborted) {
       throw Object.assign(new Error('Image generation was cancelled.'), { code: 'REQUEST_CANCELLED', status: 499 });
     }
@@ -907,12 +967,13 @@ export function createMcpToolHandlers({
     const cred = await authManager.getValidCredential({ signal });
     const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
     const defaultModel = confirmedTier === 'free' ? 'gemini-auto' : 'nano-banana';
+    const requestedModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : defaultModel;
     const normalized = normalizeGeminiGenerateImageArgs(
       { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
       {
         allowOutputPath: true,
         allowAutoModel: true,
-        defaultModel,
+        defaultModel: requestedModel,
         loadReferenceImages: (items) => items,
       },
     );
@@ -950,6 +1011,25 @@ export function createMcpToolHandlers({
       }
     }
 
+    const first = result.images[0];
+    return {
+      data: first.data,
+      mimeType: first.mimeType,
+      width: first.width,
+      height: first.height,
+      model: result.model,
+      attribution: result.attribution,
+      outputPath: normalized.outputPath,
+      ...(first.imageId ? { imageId: first.imageId } : {}),
+      ...(first.generator ? { generator: first.generator } : {}),
+    };
+  }
+
+  async function handleGeminiGenerateImage(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+    if (typeof args?.output_path === 'string' && args.output_path.trim()) {
+      preflightGeneratedImageOutputPath(args.output_path.trim());
+    }
+    const generated = await runGeminiGenerateImage(args, { signal, timeoutMs: reqTimeoutMs });
     if (signal?.aborted) {
       throw Object.assign(new Error('Image generation was cancelled before saving file.'), {
         code: 'REQUEST_CANCELLED',
@@ -957,36 +1037,35 @@ export function createMcpToolHandlers({
       });
     }
 
-    const first = result.images[0];
     const savedPath = await saveGeneratedImageFile(
-      first.data,
-      first.mimeType,
-      normalized.outputPath,
+      generated.data,
+      generated.mimeType,
+      generated.outputPath,
       defaultOutputDir,
     );
     const lines = [
       `Generated image saved to: ${savedPath}`,
-      `Dimensions: ${first.width}x${first.height} (${first.mimeType}, ${first.data.length} bytes)`,
-      ...(result.attribution ? [`Model: ${result.attribution}`] : []),
+      `Dimensions: ${generated.width}x${generated.height} (${generated.mimeType}, ${generated.data.length} bytes)`,
+      ...(generated.attribution ? [`Model: ${generated.attribution}`] : []),
     ];
     const content = [{ type: 'text', text: lines.join('\n') }];
-    if (first.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
+    if (generated.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
       content.push({
         type: 'image',
-        data: first.data.toString('base64'),
-        mimeType: first.mimeType,
+        data: generated.data.toString('base64'),
+        mimeType: generated.mimeType,
       });
     }
     return {
       content,
       _meta: {
         path: savedPath,
-        mimeType: first.mimeType,
-        width: first.width,
-        height: first.height,
-        bytes: first.data.length,
-        model: result.model,
-        ...(result.attribution ? { attribution: result.attribution } : {}),
+        mimeType: generated.mimeType,
+        width: generated.width,
+        height: generated.height,
+        bytes: generated.data.length,
+        model: generated.model,
+        ...(generated.attribution ? { attribution: generated.attribution } : {}),
       },
     };
   }
@@ -1082,8 +1161,40 @@ export function createMcpToolHandlers({
 
   async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
     const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : '';
-    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout'].includes(action)) {
+    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'set_feature', 'reset_features'].includes(action)) {
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
+    }
+    if (action === 'set_feature') {
+      const featureId = typeof args?.feature === 'string' ? args.feature.trim() : '';
+      const enabled = args?.enabled;
+      const beforeSig = enabledToolsSignature();
+      const next = settingsStore.setFeature(featureId, enabled);
+      if (enabledToolsSignature() !== beforeSig) emitToolsChanged();
+      const def = FEATURE_DEFINITIONS.find((f) => f.id === featureId);
+      const label = def ? def.label : featureId;
+      const structuredContent = buildAccountStructuredState({
+        notice: `${label} ${next.features[featureId] ? 'enabled' : 'disabled'}.`,
+        noticeKind: 'ok',
+        includeLoginUrl: true,
+      });
+      return {
+        content: [{ type: 'text', text: `${label} is now ${next.features[featureId] ? 'enabled' : 'disabled'}.` }],
+        structuredContent,
+      };
+    }
+    if (action === 'reset_features') {
+      const beforeSig = enabledToolsSignature();
+      settingsStore.resetFeatures();
+      if (enabledToolsSignature() !== beforeSig) emitToolsChanged();
+      const structuredContent = buildAccountStructuredState({
+        notice: 'Feature settings reset to defaults.',
+        noticeKind: 'ok',
+        includeLoginUrl: true,
+      });
+      return {
+        content: [{ type: 'text', text: 'Feature settings reset to defaults.' }],
+        structuredContent,
+      };
     }
     if (action === 'login') {
       return await runAccountLogin({ acceptTerms: args?.accept_terms === true });
@@ -1168,24 +1279,39 @@ export function createMcpToolHandlers({
     };
   }
 
+  function featureDisabledResult(toolName) {
+    const def = FEATURE_BY_TOOL[toolName];
+    if (!def) return null;
+    if (settingsStore.isToolEnabled(toolName)) return null;
+    if (toolName === 'gemini_youtube') {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: '[FEATURE_DISABLED] (NATIVE_YOUTUBE_DISABLED) YouTube Summary is disabled in Gemini App settings. Enable it in the Gemini App panel under Features (or set GEMINI_MCP_NATIVE_YOUTUBE=1 / --enable-youtube).',
+          },
+        ],
+      };
+    }
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: `[FEATURE_DISABLED] ${def.label} is disabled in Gemini App settings. Enable it in the Gemini App panel under Features, or fall back to built-in tools.`,
+        },
+      ],
+    };
+  }
+
   async function callTool(name, args, { signal, clientSupportsMcpApps = false } = {}) {
     try {
+      const disabled = featureDisabledResult(name);
+      if (disabled) return disabled;
       if (name === 'ask_gemini') return await handleAskGemini(args, { signal });
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
-      if (name === 'gemini_youtube') {
-        if (!youtubeEnabled) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: '[NATIVE_YOUTUBE_DISABLED] Native YouTube analysis is disabled by default in mcp-gemini-app. Set GEMINI_MCP_NATIVE_YOUTUBE=1 (or pass --enable-youtube) to opt in.',
-              },
-            ],
-          };
-        }
-        return await handleGeminiYoutube(args, { signal });
-      }
+      if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });
       if (name === 'gemini_generate_image') return await handleGeminiGenerateImage(args, { signal });
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
       if (name === 'gemini_account') return await handleGeminiAccount(args, { signal });
@@ -1215,7 +1341,12 @@ export function createMcpToolHandlers({
   }
 
   return {
-    tools,
+    get tools() {
+      return getTools();
+    },
+    getTools,
+    onToolsChanged,
+    featureSettings: settingsStore,
     resources,
     readResource,
     callTool,
@@ -1224,6 +1355,7 @@ export function createMcpToolHandlers({
     runChatTurn,
     runGeminiSearch,
     runGeminiYoutube,
+    runGeminiGenerateImage,
     handleAskGemini,
     handleGeminiSearch,
     handleGeminiYoutube,

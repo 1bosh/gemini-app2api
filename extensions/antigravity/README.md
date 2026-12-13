@@ -6,10 +6,9 @@ Single-account, zero-server Antigravity plugin backed by [`mcp-gemini-app`](../m
 
 ## Features
 
-- **Zero-CLI UI Sign-In (MCP App Panel)**: Open the **Gemini App** panel in Antigravity's side pane or left sidebar and click **Sign in with Google** (with live status polling, visual quota progress bars, headless/SSH redirect URL paste, and Sign Out).
+- **Settings & Quota Panel (MCP App)**: Open **Gemini App** from Antigravity's side pane or left sidebar to sign in with Google OAuth, toggle which capabilities Antigravity routes to Gemini App (**Image Generation**, **Google Search**, **YouTube Summary**, **Gemini App Worker**), and view live rolling quota windows.
+- **Automatic Capability Routing (`rules/AGENTS.md`)**: When a feature switch is **ON**, Antigravity routes that task to your Gemini App quota (e.g., `gemini_generate_image` instead of built-in `image-generator`, `gemini_search` instead of `search_web`, `gemini_youtube` for YouTube URLs, and `gemini-app-worker` as a subagent). Turn any switch **OFF** to hide/block that tool immediately and let Antigravity use its built-in tools.
 - **Works in `agy` CLI Too**: In terminal surfaces without HTML panes, call `gemini_account` with `action: "login"` to get a clickable Google OAuth URL (and `gemini_quota` for plain-text quota output), with no shell commands required.
-- **Separate Gemini App Quota**: Offload heavy code reviews, architecture second opinions, 512k long-context analysis, PNG/JPEG/WebP/GIF image inspection (`ask_gemini`), live Google Search (`gemini_search`), and native Nano Banana image generation/editing (`gemini_generate_image`) to your Gemini App subscription (`gemini-neon`, `gemini-carbon`, `gemini-hydrogen`, `gemini-flash-lite`, `gemini-auto`).
-- **Bundled Subagent (`gemini-app-worker`)**: Delegate large reviews, research, or image generation to the included `gemini-app-worker` subagent so your main Antigravity conversation stays lean.
 
 ## Install
 
@@ -26,7 +25,7 @@ Or for local repo development (testing uncommitted changes to `extensions/mcp/cl
   "mcpServers": {
     "gemini-app": {
       "command": "node",
-      "args": ["/path/to/gemini-app2api/extensions/mcp/cli.js"]
+      "args": ["/path/to/gemini-app2api/extensions/mcp/cli.js", "--profile", "antigravity"]
     }
   }
 }
