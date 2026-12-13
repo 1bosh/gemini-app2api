@@ -1303,6 +1303,8 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   assert.match(html, /featuresCard/);
   assert.match(html, /set_feature/);
   assert.match(html, /reset_features/);
+  assert.match(html, /accept_terms/);
+  assert.match(html, /Accept Gemini Terms/);
   assert.match(html, /account-email/);
   assert.match(html, /role/);
   assert.doesNotMatch(html, /innerHTML/);
@@ -1394,4 +1396,98 @@ test('MCP lazily backfills signed-in accountEmail for pre-existing owned and rea
   assert.equal(extIdentifyCalls, 1);
   assert.equal(fs.readFileSync(extPath, 'utf8'), extOriginal, 'external auth file must never be mutated');
   assert.equal(fs.existsSync(`${extPath}.lock`), false, 'external auth file must never create a .lock file');
+});
+
+test('MCP App post-login accept_terms requires explicit UI confirmation, persists receipt across refresh, and Plus excludes Neon/Carbon', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-terms-plus-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const authPath = path.join(tmpDir, 'auth.json');
+
+  writeStoredCredential(authPath, {
+    refresh: 'ref-plus-tos',
+    access: 'tok-plus-initial',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'plus',
+    subscriptionRpc: 'GetUserStatus',
+    accountEmail: 'plus.tos@example.com',
+  });
+
+  let termsCalls = 0;
+  const auth = createMcpAuthManager({
+    authPath,
+    env: {},
+    refreshNativeCredential: async () => ({ accessToken: 'tok-plus-refreshed', expiresInSeconds: 3600 }),
+    acceptGoogleMainTerms: async (token) => {
+      termsCalls += 1;
+      assert.equal(token, 'tok-plus-initial');
+      return { status: 'accepted', version: 9, legacyVersion: 9, acceptedAt: '2026-12-14T00:00:00.000Z' };
+    },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-plus') }),
+    decodeSubscription: () => ({ tier: 'plus' }),
+  });
+  t.after(() => auth.dispose());
+
+  const handlers = createMcpToolHandlers({
+    authManager: auth,
+    env: {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock-usage') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-plus') }),
+    decodeUsageInfo: () => ({ usageRows: [] }),
+    decodeSubscription: () => ({ tier: 'plus' }),
+  });
+  t.after(() => handlers.dispose());
+
+  const server = createMcpServer({ toolHandlers: handlers, version: '0.1.17' });
+  await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  });
+
+  // 1. Confirmed Plus tier excludes gemini-neon and gemini-carbon; termsAccepted starts false
+  const st0 = await handlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(st0.structuredContent.subscriptionTier, 'plus');
+  assert.equal(st0.structuredContent.tierConfirmed, true);
+  assert.equal(st0.structuredContent.termsAccepted, false);
+  assert.deepEqual(st0.structuredContent.eligibleModels, ['gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto']);
+  assert.equal(st0.structuredContent.eligibleModels.includes('gemini-neon'), false);
+  assert.equal(st0.structuredContent.eligibleModels.includes('gemini-carbon'), false);
+
+  // 2. Model-visible gemini_account refuses accept_terms; UI action refuses without confirmed: true
+  const modelRejected = await handlers.callTool('gemini_account', { action: 'accept_terms' });
+  assert.equal(modelRejected.isError, true);
+  const unconfirmedUi = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: false } },
+  });
+  assert.equal(unconfirmedUi.result.isError, true);
+  assert.match(unconfirmedUi.result.content[0].text, /INVALID_TOS_CONSENT/);
+  assert.equal(termsCalls, 0);
+
+  // 3. Confirmed UI accept_terms submits ToS RPC, persists receipt to auth.json, and survives token refresh
+  const acceptedRes = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'accept_terms', confirmed: true } },
+  });
+  assert.equal(acceptedRes.result.isError, undefined, acceptedRes.result.content?.[0]?.text);
+  assert.equal(termsCalls, 1);
+  assert.equal(acceptedRes.result.structuredContent.termsAccepted, true);
+  assert.equal(acceptedRes.result.structuredContent.termsVersion, 9);
+  const diskAfterAccept = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+  assert.equal(diskAfterAccept.termsVersion, 9);
+  assert.equal(diskAfterAccept.termsAcceptedAt, '2026-12-14T00:00:00.000Z');
+
+  await auth.getValidCredential({ forceRefresh: true });
+  const diskAfterRefresh = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+  assert.equal(diskAfterRefresh.termsVersion, 9);
+  assert.equal(diskAfterRefresh.termsAcceptedAt, '2026-12-14T00:00:00.000Z');
+  assert.equal(auth.status().termsAccepted, true);
 });

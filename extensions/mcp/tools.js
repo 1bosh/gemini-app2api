@@ -111,9 +111,10 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
         properties: {
           action: {
             type: 'string',
-            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'set_feature', 'reset_features'],
+            enum: ['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'accept_terms', 'set_feature', 'reset_features'],
           },
           accept_terms: { type: 'boolean' },
+          confirmed: { type: 'boolean' },
           flow_id: { type: 'string' },
           callback_url: { type: 'string' },
           feature: {
@@ -408,7 +409,7 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
   const upstreamMessage = extractSafeUpstreamMessage(err, { singleLine: true });
   if (code === 'NATIVE_PRECONDITION_REQUIRED') {
     const detail = upstreamMessage ? ` (upstream: ${upstreamMessage})` : '';
-    return `Google rejected the request (${code})${detail}. Try \`gemini-auto\` or reconnect with \`${loginCommand} --accept-terms\` if native Gemini Terms of Service have not been accepted.`;
+    return `Google rejected the request (${code})${detail}. Click "Accept Gemini Terms" in the Gemini App panel or reconnect with \`${loginCommand} --accept-terms\` if native Gemini Terms of Service have not been accepted.`;
   }
   const msg = err?.publicMessage || err?.message || String(err || 'Unknown error');
   const base = code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
@@ -928,6 +929,9 @@ export function createMcpToolHandlers({
       readOnlyExternal: Boolean(st.readOnlyExternal),
       accountEpoch: typeof st.accountEpoch === 'number' ? st.accountEpoch : 0,
       accountEmail: st.signedIn && typeof st.accountEmail === 'string' && st.accountEmail ? st.accountEmail : null,
+      termsAccepted: Boolean(st.signedIn && st.termsAccepted),
+      termsVersion: st.signedIn && typeof st.termsVersion === 'number' ? st.termsVersion : null,
+      termsAcceptedAt: st.signedIn && typeof st.termsAcceptedAt === 'string' ? st.termsAcceptedAt : null,
       subscriptionTier: tier,
       tierLabel,
       tierConfirmed: subRpc === 'GetUserStatus' && tier !== 'unknown',
@@ -1187,8 +1191,31 @@ export function createMcpToolHandlers({
 
   async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
     const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : '';
-    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'set_feature', 'reset_features'].includes(action)) {
+    if (!['poll', 'refresh_quota', 'login', 'complete_callback', 'cancel_login', 'logout', 'accept_terms', 'set_feature', 'reset_features'].includes(action)) {
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
+    }
+    if (action === 'accept_terms') {
+      if (args?.confirmed !== true) {
+        throw Object.assign(new Error('Explicit user confirmation (`confirmed: true`) is required to accept Gemini Terms of Service.'), {
+          code: 'INVALID_TOS_CONSENT',
+        });
+      }
+      if (typeof authManager.acceptTermsNow !== 'function') {
+        throw Object.assign(new Error('Gemini Terms of Service acceptance is unavailable.'), {
+          code: 'TOS_COMPLETION_FAILED',
+        });
+      }
+      const receipt = await authManager.acceptTermsNow({ signal });
+      const structuredContent = buildAccountStructuredState({
+        notice: receipt.version
+          ? `Gemini Terms of Service accepted (v${receipt.version}).`
+          : 'Gemini Terms of Service accepted.',
+        noticeKind: 'ok',
+      });
+      return {
+        content: [{ type: 'text', text: structuredContent.notice }],
+        structuredContent,
+      };
     }
     if (action === 'set_feature') {
       const featureId = typeof args?.feature === 'string' ? args.feature.trim() : '';
