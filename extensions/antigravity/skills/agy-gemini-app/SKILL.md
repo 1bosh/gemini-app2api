@@ -17,9 +17,9 @@ Use this skill when the user wants to:
     - **Tool Routing**: five live ON/OFF switches persisted per profile (`--profile antigravity` in `~/.gemini-app2api-mcp/settings.json`):
       - **Image Generation (Nano Banana)** (default ON)
       - **Music Generation (Lyria)** (default ON)
-      - **Video Generation (Veo)** (default ON; AI Plus / Pro / Ultra)
+      - **Video Generation (Veo)** (default ON; AI Plus / Pro / Ultra; non-temporary chat with best-effort cleanup)
       - **Google Search** (default ON)
-      - **YouTube Summary** (default OFF; uses temporary auto-deleted chats)
+      - **YouTube Summary** (default OFF; opt-in non-temporary chat with best-effort cleanup due to third-party video prompt-injection risk)
     - **Worker Subagent**: default model selector (`Auto (by plan)` or any eligible model for the active plan) used by `gemini-app-worker` / `ask_gemini` when `model` is omitted.
     - **Usage & Models**: live rolling quota bars and collapsible available models list.
 - **Explicit sign-in (works in both App and `agy` CLI)**: When the user asks to sign in, or when a tool returns `[MCP_AUTH_REQUIRED]`, call `gemini_account` with `{"action": "login"}` to start Google OAuth and immediately present the browser sign-in URL (for headless/SSH without UI, run `npx -y mcp-gemini-app login --remote`).

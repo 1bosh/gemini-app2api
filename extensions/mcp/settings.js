@@ -45,7 +45,7 @@ export const FEATURE_DEFINITIONS = Object.freeze([
     id: 'video',
     toolName: 'gemini_generate_video',
     label: 'Video Generation (Veo)',
-    description: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio (temporarily creates & auto-deletes a chat while polling).',
+    description: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio (non-temporary chat for polling, with best-effort cleanup).',
     defaultEnabled: true,
   }),
   Object.freeze({
@@ -59,7 +59,7 @@ export const FEATURE_DEFINITIONS = Object.freeze([
     id: 'youtube',
     toolName: 'gemini_youtube',
     label: 'YouTube Summary',
-    description: 'Use Gemini App for public YouTube video summaries (temporarily creates & auto-deletes a chat).',
+    description: 'Opt-in: summarize public YouTube videos via Gemini App (non-temporary chat with best-effort cleanup; untrusted video content can carry prompt-injection risks when Workspace extensions are connected).',
     defaultEnabled: false,
   }),
 ]);

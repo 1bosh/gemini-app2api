@@ -9,12 +9,12 @@ This document specifies the gateway's scoped OpenAI-compatible contract. Transpo
 | `GET /v1/models` | yes | n/a | Requires a gateway bearer API key; lists supported model aliases and metadata, not live account entitlement. |
 | `POST /v1/chat/completions` | yes | yes | Text and user image messages, function tools, and linked tool results. |
 | `POST /v1/responses` | yes | yes | Text and user image input, `instructions`, `function_call`/`function_call_output`, historical `custom_tool_call`/`custom_tool_call_output`, and stripped `reasoning` replay items. |
-| `POST /v1/images/generations` | yes | n/a | Native Nano Banana image generation and reference-image editing (`b64_json`). |
-| `POST /v1/music/generations` | yes | n/a | Native Lyria 3.5 music generation (`mp3`/`mp4` + optional album cover `b64_json`). |
-| `POST /v1/videos/generations` | yes | n/a | Native Veo MP4 video generation (`16:9`/`9:16` + optional thumbnail `b64_json`, `32 MiB` HTTP JSON cap; requires AI Plus/Pro/Ultra; `veo`/`veo-3` share the verified mobile Auto routing policy; uses `temporaryChat: false` for async polling with best-effort `DeleteConversation` cleanup). |
+| `POST /v1/images/generations` | yes | n/a | OpenAI-compatible native Nano Banana image generation and reference-image editing (`b64_json`). |
+| `POST /v1/music/generations` | yes | n/a | **Gateway extension endpoint** (OpenAI-style, not an official OpenAI API): native Lyria 3.5 music generation (`mp3`/`mp4` + optional album cover `b64_json`). |
+| `POST /v1/videos/generations` | yes | n/a | **Gateway extension endpoint** (OpenAI-style, not an official OpenAI API): native Veo MP4 video generation (`16:9`/`9:16` + optional thumbnail `b64_json`, `32 MiB` HTTP JSON cap; requires AI Plus/Pro/Ultra; `veo`/`veo-3` share the verified mobile Auto routing policy; uses `temporaryChat: false` for async polling with best-effort `DeleteConversation` cleanup). |
 | `POST /mcp` | yes | n/a | Streamable HTTP MCP JSON-RPC 2.0 endpoint (`ask_gemini`, `gemini_search`, `gemini_generate_image`, `gemini_generate_music`, `gemini_generate_video` [`5.5 MiB` inline cap], `gemini_quota`, plus opt-in `gemini_youtube`); requires bearer API key and respects `mcpEnabled`. |
 
-Unsupported OpenAI endpoints (image generation/editing, file uploads, audio, Realtime, embeddings, batches, fine-tuning, and stored Responses retrieval) return an explicit unsupported error. Unknown semantically significant request fields return `4xx`. Documented advisory sampling hints (and Responses inert `text.verbosity`) are accepted for compatibility without altering generation, whereas Chat `response_format` and Responses `text.format` are actively enforced in prompt guidance and bounded terminal validation as detailed below.
+Unsupported OpenAI endpoints (file uploads, `/v1/audio/*`, `/v1/videos` async jobs, Realtime, embeddings, batches, fine-tuning, and stored Responses retrieval) return an explicit unsupported error. Unknown semantically significant request fields return `4xx`. Documented advisory sampling hints (and Responses inert `text.verbosity`) are accepted for compatibility without altering generation, whereas Chat `response_format` and Responses `text.format` are actively enforced in prompt guidance and bounded terminal validation as detailed below.
 
 ### Model context metadata
 
