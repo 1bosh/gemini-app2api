@@ -39,16 +39,25 @@ const stringValue = (fields, number) => {
 };
 export const IMAGE_GENERATION_CAPABILITIES = Object.freeze([1, 374, 579]);
 export const MUSIC_GENERATION_CAPABILITIES = Object.freeze([1, 374, 579, 615, 647]);
+export const VIDEO_GENERATION_CAPABILITIES = Object.freeze([
+  1, 346, 363, 374, 418, 429, 430, 435, 455, 529, 550, 579, 591, 639, 641, 667, 705, 732, 738, 822,
+]);
+export const VIDEO_ASPECT_RATIO_COMPANION_IDS = Object.freeze({
+  '16:9': 16,
+  '9:16': 17,
+});
+export const VIDEO_AUTO_MODEL_ID = '8c46e95b1a07cecc';
 export const FEATURE_MODE_MUSIC_GENERATION = 21;
 export const MUSIC_DESKTOP_CAPABILITIES = Object.freeze([362, 373]);
 
 /** Native ROBINRequestMetadata subset. No device IDs or hardware attestation. */
-export function buildRequestMetadata({ clientType, languageCode, interfaceLanguageCode, clientVersion, clientInstanceId, triggerType, uiSource, clientFunctionCapabilities = false, subscriptionTierCapability = false, imageGenerationCapabilities = false, musicGenerationCapabilities = false } = {}) {
+export function buildRequestMetadata({ clientType, languageCode, interfaceLanguageCode, clientVersion, clientInstanceId, triggerType, uiSource, clientFunctionCapabilities = false, subscriptionTierCapability = false, imageGenerationCapabilities = false, musicGenerationCapabilities = false, videoGenerationCapabilities = false } = {}) {
   if (!Number.isSafeInteger(clientType) || clientType < 0 || clientType > 255) throw new Error('Explicit client type required');
   if (typeof clientFunctionCapabilities !== 'boolean') throw new TypeError('Invalid client-function capabilities');
   if (typeof subscriptionTierCapability !== 'boolean') throw new TypeError('Invalid subscription-tier capability');
   if (typeof imageGenerationCapabilities !== 'boolean') throw new TypeError('Invalid image-generation capabilities');
   if (typeof musicGenerationCapabilities !== 'boolean') throw new TypeError('Invalid music-generation capabilities');
+  if (typeof videoGenerationCapabilities !== 'boolean') throw new TypeError('Invalid video-generation capabilities');
   const fields = [];
   if (triggerType !== undefined) {if (!Number.isSafeInteger(triggerType)||triggerType<0)throw new Error('Invalid trigger');fields.push(message(1,varintField(1,triggerType)));}
   if (interfaceLanguageCode !== undefined) fields.push(message(2, string(1, interfaceLanguageCode)));
@@ -58,12 +67,14 @@ export function buildRequestMetadata({ clientType, languageCode, interfaceLangua
   if (uiSource !== undefined) {if (!Number.isSafeInteger(uiSource)||uiSource<0)throw new Error('Invalid UI source');fields.push(varintField(5,uiSource));}
   // Metadata CapabilityType values (field 6.2), distinct from DesktopInfo capability enum (362/373/379).
   // 1/374/579 = IMAGE_GENERATION / IMAGE_GENERATION_ASPECT_RATIO / IMAGE_GENERATION_GEMPIX2;
+  // 346/429/435/550/705 = VIDEO_GENERATION / VEO3 / GENERIC_ASYNC_HANDLING / INPUT_COMPANIONS / AI_CREDITS;
   // 529 = ENABLE_USER_SUBSCRIPTION_TIER; 615/647 = KALLO / KALLO_DOWNLOAD_OPTIONS (Lyria music gen);
   // 668/669 = CLIENT_TOOLS / ROBIN_OP_CLIENT_FUNCTION_CALL.
   const capabilities = [];
   const pushCap = (cap) => { if (!capabilities.includes(cap)) capabilities.push(cap); };
   if (imageGenerationCapabilities) for (const cap of IMAGE_GENERATION_CAPABILITIES) pushCap(cap);
   if (musicGenerationCapabilities) for (const cap of MUSIC_GENERATION_CAPABILITIES) pushCap(cap);
+  if (videoGenerationCapabilities) for (const cap of VIDEO_GENERATION_CAPABILITIES) pushCap(cap);
   if (subscriptionTierCapability) pushCap(529);
   if (clientFunctionCapabilities) { pushCap(668); pushCap(669); }
   if (capabilities.length) fields.push(message(6, message(2, Buffer.concat(capabilities.map(varint)))));
@@ -115,16 +126,30 @@ function imageAttachments(images) {
  * Model IDs and mode numbers are passed explicitly by caller policy.
  * Built-in tools, overage credits and smart model selection default off.
  */
-export function buildClientGenerate({ userText, images = [], systemText, modelId, identifiers, clientMetadata, includePolicyFlags = true, temporaryChat = false, smartModelSelection = false, disableNativeTools = true, generateMessageTree = false, musicGeneration = false } = {}) {
+export function buildClientGenerate({ userText, images = [], systemText, modelId, identifiers, clientMetadata, includePolicyFlags = true, temporaryChat = false, smartModelSelection = false, disableNativeTools = true, generateMessageTree = false, musicGeneration = false, videoGeneration = false, videoAspectRatio = '16:9' } = {}) {
   if (typeof smartModelSelection !== 'boolean') throw new TypeError('Invalid smart model selection');
   if (typeof disableNativeTools !== 'boolean') throw new TypeError('Invalid native tools flag');
   if (typeof generateMessageTree !== 'boolean') throw new TypeError('Invalid generate message tree flag');
   if (typeof musicGeneration !== 'boolean') throw new TypeError('Invalid music generation flag');
+  if (typeof videoGeneration !== 'boolean') throw new TypeError('Invalid video generation flag');
+  if (musicGeneration && videoGeneration) throw new Error('Cannot enable both musicGeneration and videoGeneration');
+  let videoCompanionId = null;
+  if (videoGeneration) {
+    if (!Object.hasOwn(VIDEO_ASPECT_RATIO_COMPANION_IDS, videoAspectRatio)) {
+      throw new RangeError(`Unsupported video aspect ratio: ${videoAspectRatio}`);
+    }
+    videoCompanionId = VIDEO_ASPECT_RATIO_COMPANION_IDS[videoAspectRatio];
+  }
   const queryParts = [string(1, userText), ...imageAttachments(images)];
-  // Query.user_query_attached_context (5) -> media_gen_context (5) -> music_gen (3)
-  if (musicGeneration) queryParts.push(message(5, message(5, message(3, Buffer.alloc(0)))));
+  // Query.user_query_attached_context (5) -> media_gen_context (5) -> music_gen (3) or video_gen (1) + source (11=3)
+  if (musicGeneration) {
+    queryParts.push(message(5, message(5, message(3, Buffer.alloc(0)))));
+  } else if (videoGeneration) {
+    queryParts.push(message(5, message(5, Buffer.concat([message(1, Buffer.alloc(0)), varintField(11, 3)]))));
+  }
   const fields = [message(1, Buffer.concat(queryParts))];
-  if (modelId !== undefined) fields.push(message(3, string(2, modelId)));
+  const effectiveModelId = modelId !== undefined ? modelId : (videoGeneration ? VIDEO_AUTO_MODEL_ID : undefined);
+  if (effectiveModelId !== undefined) fields.push(message(3, string(2, effectiveModelId)));
   if (identifiers !== undefined) {
     const ids = [];
     for (const [name, number] of [['conversationId', 1], ['parentRequestId', 2], ['parentResponseId', 3]]) {
@@ -136,10 +161,16 @@ export function buildClientGenerate({ userText, images = [], systemText, modelId
   if (generateMessageTree) fields.push(message(8, varintField(1, 1)));
   if (clientMetadata !== undefined) fields.push(message(13, buildRequestMetadata(clientMetadata)));
   fields.push(varintField(15, disableNativeTools ? 1 : 0));
+  if (videoGeneration) {
+    // Verified mobile Veo wire contract: requested_bard_mode (17)=2, robin_mode (18)=1 (CLASSIC),
+    // client_input_companion_selection (35)={1: [16|17]} (Landscape/Portrait), intentionally omitting field 26.
+    fields.push(varintField(17, 2), varintField(18, 1));
+  }
   if (musicGeneration) fields.push(varintField(26, FEATURE_MODE_MUSIC_GENERATION));
   if (systemText !== undefined) fields.push(message(29, string(4, systemText)));
   // Temporary chat keeps the turn out of the account's saved conversation history.
   if (temporaryChat) fields.push(varintField(31, 1));
+  if (videoCompanionId !== null) fields.push(message(35, message(1, varint(videoCompanionId))));
   if (includePolicyFlags) fields.push(varintField(55, 0), varintField(56, smartModelSelection ? 1 : 0));
   const output = Buffer.concat(fields);
   if (output.length > MAX_MESSAGE_BYTES) throw new RangeError('Message exceeds budget');

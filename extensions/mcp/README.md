@@ -8,7 +8,7 @@
 
 Zero-dependency local **MCP (Model Context Protocol)** server for Google Gemini over direct HTTP/2 (`stdio` transport — no public domain, no local server port, no Docker, and zero external npm dependencies).
 
-Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or any MCP-compatible client direct access to your Google Gemini subscription (**AI Pro**, **AI Ultra**, **AI Plus**, or **Free**) for 512k second-opinion reviews, multimodal image inspection, native Nano Banana image generation/editing, Google Search grounding with verified citations, interactive MCP App account/settings UI, and live quota checks.
+Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or any MCP-compatible client direct access to your Google Gemini subscription (**AI Pro**, **AI Ultra**, **AI Plus**, or **Free**) for 512k second-opinion reviews, multimodal image inspection, native Nano Banana image generation/editing, native Lyria 3.5 music generation, native Veo video generation, Google Search grounding with verified citations, interactive MCP App account/settings UI, and live quota checks.
 
 ## Tools Exposed
 
@@ -18,6 +18,7 @@ Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or a
 | `gemini_search` | Run a Google Search-grounded query via Gemini Hydrogen (`native_search`) and return the answer with a verified Markdown `Sources` list. |
 | `gemini_generate_image` | Generate or edit images natively via Google Nano Banana (`aspect_ratio`, up to 4 reference `images`, and optional create-only `output_path`). |
 | `gemini_generate_music` | Generate full original music tracks natively via Google Lyria 3.5 (`format`: `mp3` or `mp4` with album art, optional `include_cover`, and create-only `output_path` / `cover_output_path`). |
+| `gemini_generate_video` | Generate original MP4 videos natively via Google Veo (`aspect_ratio`: `16:9` or `9:16`, optional `include_thumbnail`, and create-only `output_path` / `thumbnail_output_path`; requires AI Plus / Pro / Ultra; uses a non-temporary conversation for async polling with best-effort `DeleteConversation` cleanup — cleanup failures are reported via `_meta.conversationCleanedUp: false` without discarding the video). |
 | `gemini_youtube` *(opt-in)* | Watch and analyze a public YouTube video via Google native `youtube_tool` with automatic post-turn `DeleteConversation` cleanup. **Off by default** — enable with `GEMINI_MCP_NATIVE_YOUTUBE=1`, `--enable-youtube`, or the interactive settings panel. |
 | `gemini_quota` | Check your Google Gemini subscription tier (`Free`, `AI Plus`, `AI Pro`, `AI Ultra`) and remaining quota windows. |
 | `gemini_account` | Open the interactive MCP App Account & Settings panel (Google OAuth sign-in/out, signed-in account email, Gemini Terms acceptance, profile-scoped Tool Routing switches, Worker Default Model selector, and live quota windows) or check/manage account state. |

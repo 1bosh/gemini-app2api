@@ -14,6 +14,12 @@ import {
   runNativeMusicGeneration,
   downloadGeneratedMusic as defaultDownloadGeneratedMusic,
 } from '../../src/gateway/native-music-generation.mjs';
+import {
+  runNativeVideoGeneration,
+  pollNativeVideoTurn as defaultPollVideoTurn,
+  downloadGeneratedVideo as defaultDownloadGeneratedVideo,
+  DEFAULT_VIDEO_GEN_TIMEOUT_MS,
+} from '../../src/gateway/native-video-generation.mjs';
 import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
@@ -35,6 +41,7 @@ import {
   normalizeGeminiYoutubeArgs,
   normalizeGeminiGenerateImageArgs,
   normalizeGeminiGenerateMusicArgs,
+  normalizeGeminiGenerateVideoArgs,
   formatMcpCitationsMarkdown,
   MAX_MCP_TOOL_IMAGES,
 } from '../../src/gateway/mcp-core.mjs';
@@ -541,8 +548,12 @@ export function createMcpToolHandlers({
   uploadImages,
   downloadGeneratedImage = defaultDownloadGeneratedImage,
   downloadGeneratedMusic = defaultDownloadGeneratedMusic,
+  downloadGeneratedVideo = defaultDownloadGeneratedVideo,
+  pollVideoTurn = defaultPollVideoTurn,
+  videoPollIntervalMs,
   defaultOutputDir = path.join(os.tmpdir(), 'gemini-app-images'),
   defaultMusicOutputDir = path.join(os.tmpdir(), 'gemini-app-music'),
+  defaultVideoOutputDir = path.join(os.tmpdir(), 'gemini-app-videos'),
   deleteConversation,
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
@@ -1142,6 +1153,9 @@ export function createMcpToolHandlers({
         bytes: generated.data.length,
         model: generated.model,
         ...(generated.attribution ? { attribution: generated.attribution } : {}),
+        ...(generated.conversationCleanedUp !== null && generated.conversationCleanedUp !== undefined
+          ? { conversationCleanedUp: generated.conversationCleanedUp }
+          : {}),
       },
     };
   }
@@ -1282,6 +1296,162 @@ export function createMcpToolHandlers({
         ...(generated.durationMs ? { durationMs: generated.durationMs } : {}),
         model: generated.model,
         ...(generated.attribution ? { attribution: generated.attribution } : {}),
+        ...(generated.conversationCleanedUp !== null && generated.conversationCleanedUp !== undefined
+          ? { conversationCleanedUp: generated.conversationCleanedUp }
+          : {}),
+      },
+    };
+  }
+
+  async function runGeminiGenerateVideo(args, { signal, timeoutMs: reqTimeoutMs, allowModel = false } = {}) {
+    const effectiveTimeoutMs = reqTimeoutMs ?? Math.max(timeoutMs, DEFAULT_VIDEO_GEN_TIMEOUT_MS);
+    const deadlineAt = Date.now() + effectiveTimeoutMs;
+    const cred = await authManager.getValidCredential({ signal });
+    const normalized = normalizeGeminiGenerateVideoArgs(args, {
+      allowOutputPath: true,
+      allowModel,
+      defaultModel: 'veo',
+    });
+
+    const refreshSameAccount = async () => {
+      const refreshed = await authManager.getValidCredential({
+        signal,
+        forceRefresh: true,
+        expectedAccountEpoch: cred.accountEpoch,
+      });
+      return refreshed.access;
+    };
+
+    const runOnce = (accessToken, allowDownloadRefresh) =>
+      runNativeVideoGeneration(accessToken, normalized, {
+        signal,
+        deadlineAt,
+        timeoutMs: Math.max(1, deadlineAt - Date.now()),
+        ...(videoPollIntervalMs !== undefined ? { pollIntervalMs: videoPollIntervalMs } : {}),
+        ...(allowDownloadRefresh ? { refreshAccessToken: refreshSameAccount } : {}),
+        openTurn,
+        pollTurn: pollVideoTurn,
+        downloadVideo: downloadGeneratedVideo,
+        downloadThumbnail: downloadGeneratedImage,
+        ...(deleteConversation ? { deleteConversation } : {}),
+      });
+
+    let result;
+    try {
+      result = await runOnce(cred.access, true);
+    } catch (err) {
+      // Only retry full generation on pre-commit auth failures; never replay a committed Veo job.
+      if (!err?.generationCommitted && err?.code === 'NATIVE_PERMISSION_OR_AUTH' && !signal?.aborted && Date.now() < deadlineAt) {
+        const freshAccess = await refreshSameAccount();
+        result = await runOnce(freshAccess, false);
+      } else {
+        throw err;
+      }
+    }
+
+    const first = result.videos[0];
+    return {
+      data: first.data,
+      format: first.format,
+      aspectRatio: first.aspectRatio || normalized.aspectRatio,
+      mimeType: first.mimeType,
+      filename: first.filename,
+      ...(first.width ? { width: first.width } : {}),
+      ...(first.height ? { height: first.height } : {}),
+      ...(first.durationMs ? { durationMs: first.durationMs } : {}),
+      ...(first.thumbnail ? { thumbnail: first.thumbnail } : {}),
+      model: result.model,
+      attribution: result.attribution,
+      conversationCleanedUp: result.conversationCleanedUp ?? null,
+      outputPath: normalized.outputPath,
+      thumbnailOutputPath: normalized.thumbnailOutputPath,
+    };
+  }
+
+  async function handleGeminiGenerateVideo(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+    const preflightOut = typeof args?.output_path === 'string' && args.output_path.trim()
+      ? preflightGeneratedImageOutputPath(args.output_path.trim())
+      : null;
+    const preflightThumb = typeof args?.thumbnail_output_path === 'string' && args.thumbnail_output_path.trim()
+      ? preflightGeneratedImageOutputPath(args.thumbnail_output_path.trim())
+      : null;
+    if (preflightOut && preflightThumb && preflightOut === preflightThumb) {
+      throw Object.assign(new Error('`output_path` and `thumbnail_output_path` must be distinct paths.'), {
+        code: 'INVALID_OUTPUT_PATH',
+      });
+    }
+    const generated = await runGeminiGenerateVideo(args, { signal, timeoutMs: reqTimeoutMs });
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Video generation was cancelled before saving file.'), {
+        code: 'REQUEST_CANCELLED',
+        status: 499,
+        generationCommitted: true,
+      });
+    }
+
+    let savedPath;
+    try {
+      savedPath = await saveGeneratedMediaFile(
+        generated.data,
+        generated.mimeType,
+        generated.outputPath,
+        defaultVideoOutputDir,
+        { filenamePrefix: 'gemini-video', mediaLabel: 'video', saveErrorCode: 'VIDEO_SAVE_FAILED' },
+      );
+    } catch (saveErr) {
+      if (saveErr && typeof saveErr === 'object') saveErr.generationCommitted = true;
+      throw saveErr;
+    }
+    let savedThumbnailPath = null;
+    let thumbnailWarning = null;
+    if (generated.thumbnail && (generated.thumbnailOutputPath || args?.include_thumbnail === true)) {
+      try {
+        savedThumbnailPath = await saveGeneratedMediaFile(
+          generated.thumbnail.data,
+          generated.thumbnail.mimeType,
+          generated.thumbnailOutputPath,
+          defaultVideoOutputDir,
+          { filenamePrefix: 'gemini-video-thumb', mediaLabel: 'thumbnail', saveErrorCode: 'IMAGE_SAVE_FAILED' },
+        );
+      } catch (thumbSaveErr) {
+        thumbnailWarning = `Failed to save optional thumbnail: ${thumbSaveErr?.message || thumbSaveErr}`;
+      }
+    }
+    const durSec = generated.durationMs ? `${(generated.durationMs / 1000).toFixed(1)}s` : null;
+    const dims = generated.width && generated.height ? `${generated.width}x${generated.height}` : null;
+    const lines = [
+      `Generated video saved to: ${savedPath}`,
+      `Video: ${generated.filename} (${generated.mimeType}, ${generated.data.length} bytes${dims ? `, ${dims}` : ''}${durSec ? `, ${durSec}` : ''})`,
+      ...(savedThumbnailPath ? [`Thumbnail saved to: ${savedThumbnailPath} (${generated.thumbnail.width}x${generated.thumbnail.height})`] : []),
+      ...(thumbnailWarning ? [`Warning: ${thumbnailWarning}`] : []),
+      ...(generated.attribution ? [`Model: ${generated.attribution}`] : []),
+    ];
+    const content = [{ type: 'text', text: lines.join('\n') }];
+    if (generated.thumbnail && generated.thumbnail.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
+      content.push({
+        type: 'image',
+        data: generated.thumbnail.data.toString('base64'),
+        mimeType: generated.thumbnail.mimeType,
+      });
+    }
+    return {
+      content,
+      _meta: {
+        path: savedPath,
+        ...(savedThumbnailPath ? { thumbnailPath: savedThumbnailPath } : {}),
+        ...(thumbnailWarning ? { thumbnailWarning } : {}),
+        format: generated.format,
+        mimeType: generated.mimeType,
+        filename: generated.filename,
+        bytes: generated.data.length,
+        ...(generated.width ? { width: generated.width } : {}),
+        ...(generated.height ? { height: generated.height } : {}),
+        ...(generated.durationMs ? { durationMs: generated.durationMs } : {}),
+        model: generated.model,
+        ...(generated.attribution ? { attribution: generated.attribution } : {}),
+        ...(generated.conversationCleanedUp !== null && generated.conversationCleanedUp !== undefined
+          ? { conversationCleanedUp: generated.conversationCleanedUp }
+          : {}),
       },
     };
   }
@@ -1685,6 +1855,7 @@ export function createMcpToolHandlers({
       if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });
       if (name === 'gemini_generate_image') return await handleGeminiGenerateImage(args, { signal });
       if (name === 'gemini_generate_music') return await handleGeminiGenerateMusic(args, { signal });
+      if (name === 'gemini_generate_video') return await handleGeminiGenerateVideo(args, { signal });
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
       if (name === 'gemini_account') return await handleGeminiAccount(args, { signal });
       if (name === 'gemini_account_ui_action') {
@@ -1701,9 +1872,15 @@ export function createMcpToolHandlers({
         content: [{ type: 'text', text: `Unknown tool: ${name}` }],
       };
     } catch (err) {
+      const committed = err?.generationCommitted === true;
+      const baseText = formatFriendlyMcpError(err, loginCommand);
+      const text = committed
+        ? `${baseText} (Generation already committed upstream; do not blindly retry.)`
+        : baseText;
       return {
         isError: true,
-        content: [{ type: 'text', text: formatFriendlyMcpError(err, loginCommand) }],
+        content: [{ type: 'text', text }],
+        ...(committed ? { _meta: { retryable: false, generationCommitted: true } } : {}),
       };
     }
   }
@@ -1729,11 +1906,13 @@ export function createMcpToolHandlers({
     runGeminiYoutube,
     runGeminiGenerateImage,
     runGeminiGenerateMusic,
+    runGeminiGenerateVideo,
     handleAskGemini,
     handleGeminiSearch,
     handleGeminiYoutube,
     handleGeminiGenerateImage,
     handleGeminiGenerateMusic,
+    handleGeminiGenerateVideo,
     handleGeminiQuota,
     handleGeminiAccount,
     handleGeminiAccountUiAction,

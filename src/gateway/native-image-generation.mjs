@@ -93,6 +93,7 @@ export const IMAGE_GEN_MODEL_SPECS = Object.freeze({
 export const SUPPORTED_IMAGE_GEN_MODELS = Object.freeze(Object.keys(IMAGE_GEN_MODEL_SPECS));
 
 const GENERATED_IMAGE_PATH_RE = /^\/gg-dl\/[A-Za-z0-9_-]{16,1024}(?:=[A-Za-z0-9_-]{1,32})?$/;
+const GENERATED_THUMBNAIL_PATH_RE = /^\/(?:gg-dl|gg)\/[A-Za-z0-9_-]{16,1024}(?:=[A-Za-z0-9_-]{1,32})?$/;
 const ALLOWED_GENERATED_MIMES = new Set(SUPPORTED_IMAGE_MIMES);
 const IMAGE_PLACEHOLDER_RE = /https?:\/\/googleusercontent\.com\/(?:generated_image_content|image_generation_content)\/[^\s]+/gi;
 
@@ -310,7 +311,7 @@ export function classifyNativeTurnEnd(endEvent, { signal, mediaLabel = 'image' }
   return err;
 }
 
-export function validateGeneratedImageUrl(rawUrl) {
+export function validateGeneratedImageUrl(rawUrl, { allowGgPath = false } = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 2048 || /[\s\x00-\x1f\x7f]/.test(rawUrl)) {
     reject('UNSAFE_GENERATED_IMAGE_URL', 'Upstream returned an invalid generated image URL.', 502);
   }
@@ -320,6 +321,7 @@ export function validateGeneratedImageUrl(rawUrl) {
   } catch {
     reject('UNSAFE_GENERATED_IMAGE_URL', 'Upstream returned an unparseable generated image URL.', 502);
   }
+  const pathRe = allowGgPath ? GENERATED_THUMBNAIL_PATH_RE : GENERATED_IMAGE_PATH_RE;
   if (
     parsed.protocol !== 'https:' ||
     parsed.hostname !== 'lh3.googleusercontent.com' ||
@@ -328,7 +330,7 @@ export function validateGeneratedImageUrl(rawUrl) {
     parsed.password !== '' ||
     parsed.search !== '' ||
     parsed.hash !== '' ||
-    !GENERATED_IMAGE_PATH_RE.test(parsed.pathname)
+    !pathRe.test(parsed.pathname)
   ) {
     reject('UNSAFE_GENERATED_IMAGE_URL', 'Upstream generated image URL failed strict Google origin verification.', 502);
   }
@@ -343,13 +345,14 @@ export async function downloadGeneratedImage(
     signal,
     timeoutMs = DEFAULT_GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS,
     maxBytes = MAX_GENERATED_IMAGE_BYTES,
+    allowGgPath = false,
     fetchImpl = fetch,
   } = {},
 ) {
   if (typeof accessToken !== 'string' || !accessToken || /\s/.test(accessToken)) {
     reject('NATIVE_CREDENTIAL_REQUIRED', 'Missing OAuth access token for generated image download.', 503);
   }
-  const targetUrl = validateGeneratedImageUrl(rawUrl);
+  const targetUrl = validateGeneratedImageUrl(rawUrl, { allowGgPath });
   if (signal?.aborted) {
     reject('REQUEST_CANCELLED', 'Image download was cancelled.', 499);
   }

@@ -8,13 +8,16 @@ Route capabilities to the `agy-gemini-app_mcp` MCP server strictly according to 
 2. **Music Generation (`gemini_generate_music`)**:
    - When `gemini_generate_music` is available under `agy-gemini-app_mcp`, use it to generate original MP3/MP4 music tracks (and optional album cover art) via Google Gemini App's native Lyria 3.5 model.
    - When `gemini_generate_music` is not available, or returns `[FEATURE_DISABLED]`, do not call it; tell the user to enable **Music Generation (Lyria)** in the Gemini App panel if they asked to generate music with Gemini App.
-3. **Web Search (`gemini_search`)**:
+3. **Video Generation (`gemini_generate_video`)**:
+   - When `gemini_generate_video` is available under `agy-gemini-app_mcp`, use it to generate original 16:9 or 9:16 MP4 videos (and optional thumbnail images) via Google Gemini App's native Veo model (requires AI Plus, Pro, or Ultra).
+   - When `gemini_generate_video` is not available, or returns `[FEATURE_DISABLED]`, do not call it; tell the user to enable **Video Generation (Veo)** in the Gemini App panel if they asked to generate videos with Gemini App.
+4. **Web Search (`gemini_search`)**:
    - When `gemini_search` is available under `agy-gemini-app_mcp`, use it instead of the built-in `search_web` for general web search queries (unless the user explicitly asks for built-in search).
    - When `gemini_search` is not available, or returns `[FEATURE_DISABLED]`, use built-in `search_web`.
-4. **YouTube Summary (`gemini_youtube`)**:
+5. **YouTube Summary (`gemini_youtube`)**:
    - When `gemini_youtube` is available under `agy-gemini-app_mcp`, use it to watch, summarize, or analyze public YouTube video URLs.
    - When `gemini_youtube` is not available, or returns `[FEATURE_DISABLED]`, do not call it; fall back to normal behavior (or tell the user to enable **YouTube Summary** in the Gemini App panel if they explicitly asked to use Gemini App).
-5. **Gemini App Worker Subagent (`gemini-app-worker` / `ask_gemini`)**:
+6. **Gemini App Worker Subagent (`gemini-app-worker` / `ask_gemini`)**:
    - `gemini-app-worker` is always available for delegating heavy code reviews, architecture audits, or long-context analysis to the user's Gemini App quota. It uses the default model configured in the **Gemini App** settings panel (omit `model` unless the user asks for a specific Gemini model).
-6. **Auth & Explicit Requests**:
+7. **Auth & Explicit Requests**:
    - Never silently fall back to Antigravity's built-in quota if the user explicitly asked to use Gemini App and a feature is disabled or returns `[MCP_AUTH_REQUIRED]`; instead tell them to sign in or toggle the feature in the **Gemini App** panel.

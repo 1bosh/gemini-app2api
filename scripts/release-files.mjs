@@ -54,6 +54,7 @@ const fixed = [
   "src/admin-v2/logo.png",
   "native-wire/protobuf.mjs",
   "native-wire/robin-current.mjs",
+  "native-wire/robin-video.mjs",
   "native-wire/consumer-tool-codec.mjs",
   "native-wire/oauth-loopback.mjs",
   "native-wire/test/native-provider.test.mjs",

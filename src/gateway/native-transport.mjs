@@ -95,6 +95,7 @@ export function openDirectTurn(
     signal,
     allowNativeTools = false,
     nativeToolMode = null,
+    videoAspectRatio = "16:9",
     emitHeaders = false,
     diagnostic,
     onHeaders,
@@ -132,6 +133,7 @@ export function openDirectTurn(
     continuation,
     allowNativeTools,
     nativeToolMode,
+    videoAspectRatio,
     clientMetadata: {
       clientType: 21,
       languageCode: "en",

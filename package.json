@@ -46,6 +46,7 @@
     "native-wire/consumer-tool-codec.mjs",
     "native-wire/protobuf.mjs",
     "native-wire/robin-current.mjs",
+    "native-wire/robin-video.mjs",
     "native-wire/oauth-loopback.mjs",
     "extensions/pi/",
     "docs/API_SUPPORT.md",

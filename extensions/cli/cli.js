@@ -26,6 +26,11 @@ import {
   MUSIC_GEN_FORMATS,
   MUSIC_GEN_MODEL_SPECS,
 } from '../../src/gateway/native-music-generation.mjs';
+import {
+  DEFAULT_VIDEO_GEN_TIMEOUT_MS,
+  normalizeVideoAspectRatio,
+  resolveVideoGenModelSpec,
+} from '../../src/gateway/native-video-generation.mjs';
 import { SUBSCRIPTION_LABELS } from '../pi/provider.js';
 import {
   parseReadonlyToolsFlag,
@@ -84,6 +89,7 @@ Usage:
   gemini-app search [options] [query...]   Google Search-grounded query with citations
   gemini-app image [options] [prompt...]   Generate or edit images via Nano Banana (2K Pro / 1K Plus)
   gemini-app music [options] [prompt...]   Generate full music tracks (MP3/MP4 + cover art) via Lyria 3.5
+  gemini-app video [options] [prompt...]   Generate MP4 videos (16:9 or 9:16) via Veo (AI Plus / Pro / Ultra)
   gemini-app youtube [options] <url> [prompt...]  Watch & analyze a public YouTube video
   gemini-app quota [--json]                Check subscription tier and remaining quota
   gemini-app models [--json]               List available Gemini models and context windows
@@ -134,6 +140,14 @@ Options for \`music\`:
   -o, --output <path>         Save track to file (create-only; use \`-o -\` to pipe raw bytes to stdout)
       --json                  Emit structured JSON metadata (path, format, mimeType, durationMs, bytes)
       --timeout <seconds>     Overall timeout in seconds (1..600, default: 180)
+
+Options for \`video\`:
+  -a, --aspect-ratio <ratio>  Aspect ratio: 16:9 (default, or landscape) or 9:16 (or portrait)
+      --thumbnail <path>      Optional create-only file path to save the video thumbnail image
+  -m, --model <id>            veo (default), veo-3
+  -o, --output <path>         Save MP4 video to file (create-only; use \`-o -\` to pipe raw bytes to stdout)
+      --json                  Emit structured JSON metadata (path, mimeType, width, height, durationMs, bytes)
+      --timeout <seconds>     Overall timeout in seconds (1..600, default: 300)
 
 Options for \`youtube\`:
   -m, --model <id>         gemini-hydrogen (default, fast) or gemini-neon (level 2)
@@ -462,6 +476,7 @@ function parseCommandArgs(command, rawArgs) {
     output: undefined,
     format: undefined,
     cover: undefined,
+    thumbnail: undefined,
     timeoutMs: undefined,
     files: [],
     images: [],
@@ -492,6 +507,7 @@ function parseCommandArgs(command, rawArgs) {
     ['--output', 'output'],
     ['--format', 'format'],
     ['--cover', 'cover'],
+    ['--thumbnail', 'thumbnail'],
     ['--timeout', 'timeout'],
   ]);
 
@@ -505,6 +521,7 @@ function parseCommandArgs(command, rawArgs) {
     search: new Set(['help', 'json', 'noSources', 'system', 'systemFile', 'output', 'timeout']),
     image: new Set(['help', 'json', 'model', 'reference', 'image', 'aspectRatio', 'output', 'timeout']),
     music: new Set(['help', 'json', 'model', 'format', 'cover', 'output', 'timeout']),
+    video: new Set(['help', 'json', 'model', 'aspectRatio', 'thumbnail', 'output', 'timeout']),
     youtube: new Set(['help', 'json', 'model', 'thinking', 'system', 'systemFile', 'output', 'timeout']),
     quota: new Set(['help', 'json', 'timeout']),
     models: new Set(['help', 'json']),
@@ -541,6 +558,14 @@ function parseCommandArgs(command, rawArgs) {
     }
     if (key === 'aspectRatio') {
       const normalized = value.trim();
+      if (command === 'video') {
+        try {
+          opts.aspectRatio = normalizeVideoAspectRatio(normalized);
+        } catch (err) {
+          throw usageError(err?.publicMessage || err?.message || `Unsupported --aspect-ratio "${value}"`);
+        }
+        return;
+      }
       if (!IMAGE_GEN_ASPECT_RATIOS.includes(normalized)) {
         throw usageError(`Unsupported --aspect-ratio "${value}". Supported: ${IMAGE_GEN_ASPECT_RATIOS.join(', ')}`);
       }
@@ -563,6 +588,14 @@ function parseCommandArgs(command, rawArgs) {
       opts.model = normalized;
       return;
     }
+    if (key === 'model' && command === 'video') {
+      try {
+        opts.model = resolveVideoGenModelSpec(value).id;
+      } catch (err) {
+        throw usageError(err?.publicMessage || err?.message || `Unsupported video model "${value}"`);
+      }
+      return;
+    }
     if (key === 'format') {
       const normalized = value.trim().toLowerCase();
       if (!MUSIC_GEN_FORMATS.includes(normalized)) {
@@ -574,6 +607,11 @@ function parseCommandArgs(command, rawArgs) {
     if (key === 'cover') {
       if (!value.trim()) throw usageError(`Option ${rawFlag} requires a non-empty file path`);
       opts.cover = value.trim();
+      return;
+    }
+    if (key === 'thumbnail') {
+      if (!value.trim()) throw usageError(`Option ${rawFlag} requires a non-empty file path`);
+      opts.thumbnail = value.trim();
       return;
     }
     if (key === 'tools') {
@@ -722,18 +760,20 @@ function parseThinkingArg(raw) {
 function emitCliError(stderr, err, { json = false, formatError } = {}) {
   const message = typeof formatError === 'function' ? formatError(err) : err?.message || String(err);
   const code = typeof err?.code === 'string' && err.code ? err.code : 'CLI_ERROR';
+  const committed = err?.generationCommitted === true;
   if (json) {
     stderr.write(
       JSON.stringify({
         ok: false,
         code,
         error: message,
+        ...(committed ? { retryable: false, generationCommitted: true } : {}),
         ...(err?.turns !== undefined ? { turns: err.turns } : {}),
         ...(Array.isArray(err?.toolCalls) ? { toolCalls: err.toolCalls } : {}),
       }) + '\n',
     );
   } else {
-    stderr.write(`Error: ${message}\n`);
+    stderr.write(`Error: ${message}${committed ? ' (Generation already committed upstream; do not blindly retry.)' : ''}\n`);
   }
 }
 
@@ -775,7 +815,7 @@ export async function runGeminiCli(
 
   const command = args.shift();
   const wantsJsonEarly = args.includes('--json');
-  const knownCommands = new Set(['ask', 'search', 'image', 'music', 'youtube', 'quota', 'models', 'login', 'status', 'logout']);
+  const knownCommands = new Set(['ask', 'search', 'image', 'music', 'video', 'youtube', 'quota', 'models', 'login', 'status', 'logout']);
   if (!knownCommands.has(command)) {
     emitCliError(
       stderr,
@@ -1188,6 +1228,9 @@ export async function runGeminiCli(
               bytes: generated.data.length,
               model: generated.model,
               ...(generated.attribution ? { attribution: generated.attribution } : {}),
+              ...(generated.conversationCleanedUp !== null && generated.conversationCleanedUp !== undefined
+                ? { conversationCleanedUp: generated.conversationCleanedUp }
+                : {}),
             },
             null,
             2,
@@ -1298,6 +1341,9 @@ export async function runGeminiCli(
               ...(generated.durationMs ? { durationMs: generated.durationMs } : {}),
               model: generated.model,
               ...(generated.attribution ? { attribution: generated.attribution } : {}),
+              ...(generated.conversationCleanedUp !== null && generated.conversationCleanedUp !== undefined
+                ? { conversationCleanedUp: generated.conversationCleanedUp }
+                : {}),
             },
             null,
             2,
@@ -1306,6 +1352,129 @@ export async function runGeminiCli(
       } else {
         stdout.write(`${savedPath}\n`);
         if (savedCoverPath) stdout.write(`${savedCoverPath}\n`);
+      }
+      return 0;
+    }
+
+    if (command === 'video') {
+      if (parsed.output === '-' && parsed.json) {
+        throw usageError('Cannot combine `-o -` (raw video bytes to stdout) with `--json`');
+      }
+      if (parsed.output === '-' && stdout.isTTY) {
+        throw usageError('Refusing to write raw binary video bytes to a TTY; redirect stdout (e.g. `-o - > video.mp4`) or pass `-o <file>`');
+      }
+      const positionalPrompt = parsed.positionals.join(' ').trim();
+      const pipedPrompt = (await readPipedStdin(stdin, MAX_STDIN_SEARCH_BYTES, { signal: controller.signal })).trim();
+      const prompt = positionalPrompt && pipedPrompt
+        ? `${positionalPrompt}\n\n${pipedPrompt}`
+        : positionalPrompt || pipedPrompt;
+      if (!prompt) {
+        throw usageError('Video prompt is required. Usage: gemini-app video [options] <prompt...>');
+      }
+      const resolvedOut = parsed.output && parsed.output !== '-'
+        ? preflightGeneratedImageOutputPath(parsed.output, cwd)
+        : null;
+      const resolvedThumbnail = parsed.thumbnail
+        ? preflightGeneratedImageOutputPath(parsed.thumbnail, cwd)
+        : null;
+      if (resolvedOut && resolvedThumbnail && resolvedOut === resolvedThumbnail) {
+        throw usageError('`--output` and `--thumbnail` must be distinct file paths');
+      }
+      const generated = await handlers.runGeminiGenerateVideo(
+        {
+          prompt,
+          ...(parsed.aspectRatio !== undefined ? { aspect_ratio: parsed.aspectRatio } : {}),
+          ...(parsed.model !== undefined ? { model: parsed.model } : {}),
+          ...(parsed.thumbnail ? { include_thumbnail: true } : {}),
+        },
+        {
+          signal: controller.signal,
+          timeoutMs: parsed.timeoutMs ?? DEFAULT_VIDEO_GEN_TIMEOUT_MS,
+          allowModel: true,
+        },
+      );
+      if (controller.signal.aborted) {
+        throw Object.assign(new Error('Video generation was cancelled before writing output.'), {
+          code: 'REQUEST_CANCELLED',
+          generationCommitted: true,
+        });
+      }
+      // Primary MP4 is always delivered/saved first so an optional thumbnail write failure
+      // can never discard a committed video.
+      if (parsed.output === '-') {
+        stdout.write(generated.data);
+        if (parsed.thumbnail && generated.thumbnail) {
+          try {
+            await saveGeneratedMediaFile(
+              generated.thumbnail.data,
+              generated.thumbnail.mimeType,
+              parsed.thumbnail,
+              cwd,
+              { filenamePrefix: 'gemini-video-thumb', createDefaultDirMode: 0o755, baseDir: cwd, mediaLabel: 'video thumbnail', saveErrorCode: 'IMAGE_SAVE_FAILED' },
+            );
+          } catch (thumbSaveErr) {
+            stderr.write(`Warning: failed to save optional video thumbnail: ${thumbSaveErr?.message || thumbSaveErr}\n`);
+          }
+        }
+        return 0;
+      }
+      let savedPath;
+      try {
+        savedPath = await saveGeneratedMediaFile(
+          generated.data,
+          generated.mimeType,
+          parsed.output || null,
+          cwd,
+          { filenamePrefix: 'gemini-video', createDefaultDirMode: 0o755, baseDir: cwd, mediaLabel: 'video', saveErrorCode: 'VIDEO_SAVE_FAILED' },
+        );
+      } catch (saveErr) {
+        if (saveErr && typeof saveErr === 'object') saveErr.generationCommitted = true;
+        throw saveErr;
+      }
+      let savedThumbnailPath = null;
+      let thumbnailWarning = null;
+      if (parsed.thumbnail && generated.thumbnail) {
+        try {
+          savedThumbnailPath = await saveGeneratedMediaFile(
+            generated.thumbnail.data,
+            generated.thumbnail.mimeType,
+            parsed.thumbnail,
+            cwd,
+            { filenamePrefix: 'gemini-video-thumb', createDefaultDirMode: 0o755, baseDir: cwd, mediaLabel: 'video thumbnail', saveErrorCode: 'IMAGE_SAVE_FAILED' },
+          );
+        } catch (thumbSaveErr) {
+          thumbnailWarning = `Failed to save optional video thumbnail: ${thumbSaveErr?.message || thumbSaveErr}`;
+          stderr.write(`Warning: ${thumbnailWarning}\n`);
+        }
+      }
+      if (parsed.json) {
+        stdout.write(
+          JSON.stringify(
+            {
+              ok: true,
+              path: savedPath,
+              ...(savedThumbnailPath ? { thumbnailPath: savedThumbnailPath } : {}),
+              ...(thumbnailWarning ? { thumbnailWarning } : {}),
+              aspectRatio: generated.aspectRatio,
+              mimeType: generated.mimeType,
+              filename: generated.filename,
+              bytes: generated.data.length,
+              ...(generated.width ? { width: generated.width } : {}),
+              ...(generated.height ? { height: generated.height } : {}),
+              ...(generated.durationMs ? { durationMs: generated.durationMs } : {}),
+              model: generated.model,
+              ...(generated.attribution ? { attribution: generated.attribution } : {}),
+              ...(generated.conversationCleanedUp !== null && generated.conversationCleanedUp !== undefined
+                ? { conversationCleanedUp: generated.conversationCleanedUp }
+                : {}),
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      } else {
+        stdout.write(`${savedPath}\n`);
+        if (savedThumbnailPath) stdout.write(`${savedThumbnailPath}\n`);
       }
       return 0;
     }

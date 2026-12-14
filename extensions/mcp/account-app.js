@@ -912,7 +912,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           )
         : null,
       el('div', { class: 'feature-list' }, ...rows),
-      el('div', { class: 'subtitle' }, 'When ON, ask Antigravity normally to generate images, search the web, or summarize YouTube links; it routes through your Gemini App quota automatically. Turn OFF to use built-in tools.'),
+      el('div', { class: 'subtitle' }, 'When ON, ask Antigravity normally to generate images, music, or videos, search the web, or summarize YouTube links; it routes through your Gemini App quota automatically. Turn OFF to use built-in tools.'),
     );
   }
 

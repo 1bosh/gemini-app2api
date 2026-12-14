@@ -42,6 +42,13 @@ export const FEATURE_DEFINITIONS = Object.freeze([
     defaultEnabled: true,
   }),
   Object.freeze({
+    id: 'video',
+    toolName: 'gemini_generate_video',
+    label: 'Video Generation (Veo)',
+    description: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio (temporarily creates & auto-deletes a chat while polling).',
+    defaultEnabled: true,
+  }),
+  Object.freeze({
     id: 'search',
     toolName: 'gemini_search',
     label: 'Google Search',

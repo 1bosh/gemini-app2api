@@ -10,6 +10,10 @@ import {
   MUSIC_GEN_FORMATS,
   normalizeMusicGenerationRequest,
 } from './native-music-generation.mjs';
+import {
+  VIDEO_GEN_ASPECT_RATIOS,
+  normalizeVideoGenerationRequest,
+} from './native-video-generation.mjs';
 
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze([
   '2025-06-18',
@@ -227,6 +231,46 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
                   type: 'string',
                   description:
                     'Optional local file path where the generated 1024x1024 album cover image should be saved (implies include_cover: true).',
+                },
+              }
+            : {}),
+        },
+      },
+    },
+    {
+      name: 'gemini_generate_video',
+      description: allowOutputPath
+        ? 'Generate an original MP4 video with synced audio using Gemini App native Veo (16:9 landscape or 9:16 portrait; uses a non-temporary conversation for async polling with best-effort DeleteConversation cleanup). Requires a paid Google AI Plus/Pro/Ultra account.'
+        : 'Generate an original MP4 video with synced audio using Gemini App native Veo (16:9 landscape or 9:16 portrait; uses a non-temporary conversation for async polling with best-effort DeleteConversation cleanup). Requires a paid Google AI Plus/Pro/Ultra account. HTTP /mcp enforces a 5.5 MiB inline video cap (larger generated clips fail without retry after quota commit; use standalone stdio MCP or `gemini-app video` CLI for larger files).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['prompt'],
+        properties: {
+          prompt: {
+            type: 'string',
+            description: 'Scene description, motion, camera movement, lighting, audio, or mood for the video.',
+          },
+          aspect_ratio: {
+            type: 'string',
+            enum: [...VIDEO_GEN_ASPECT_RATIOS],
+            description: 'Output aspect ratio: "16:9" (landscape, default) or "9:16" (portrait).',
+          },
+          include_thumbnail: {
+            type: 'boolean',
+            description: 'When true, also download and return/save the generated video thumbnail image.',
+          },
+          ...(allowOutputPath
+            ? {
+                output_path: {
+                  type: 'string',
+                  description:
+                    'Optional local file path where the generated MP4 video should be saved (defaults to a temporary file in the system temp directory).',
+                },
+                thumbnail_output_path: {
+                  type: 'string',
+                  description:
+                    'Optional local file path where the generated video thumbnail image should be saved (implies include_thumbnail: true).',
                 },
               }
             : {}),
@@ -495,6 +539,55 @@ export function normalizeGeminiGenerateMusicArgs(
     ...(maxPromptBytes !== undefined ? { maxPromptBytes } : {}),
   });
   return { ...normalized, outputPath, coverOutputPath };
+}
+
+export function normalizeGeminiGenerateVideoArgs(
+  args,
+  {
+    allowOutputPath = false,
+    allowModel = false,
+    maxPromptBytes,
+    defaultModel = 'veo',
+  } = {},
+) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
+  }
+  const parseOptionalPath = (raw, fieldName) => {
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    throw Object.assign(new Error(`\`${fieldName}\` must be a non-empty string`), { code: 'INVALID_ARGUMENTS' });
+  };
+  const outputPath = parseOptionalPath(args.output_path, 'output_path');
+  const thumbnailOutputPath = parseOptionalPath(args.thumbnail_output_path, 'thumbnail_output_path');
+  if ((outputPath || thumbnailOutputPath) && !allowOutputPath) {
+    throw Object.assign(
+      new Error('`output_path` and `thumbnail_output_path` are only supported in local stdio MCP mode, not on HTTP /mcp.'),
+      { code: 'OUTPUT_PATH_DISABLED' },
+    );
+  }
+  const nativeBody = { ...args };
+  delete nativeBody.output_path;
+  delete nativeBody.thumbnail_output_path;
+  if (!allowModel && Object.hasOwn(nativeBody, 'model')) {
+    throw Object.assign(new Error('Unsupported argument "model"'), { code: 'INVALID_ARGUMENTS' });
+  }
+  if (thumbnailOutputPath) {
+    if (nativeBody.include_thumbnail === false) {
+      throw Object.assign(
+        new Error('Cannot specify `thumbnail_output_path` when `include_thumbnail` is false.'),
+        { code: 'INVALID_ARGUMENTS' },
+      );
+    }
+    if (nativeBody.include_thumbnail === undefined || nativeBody.include_thumbnail === null) {
+      nativeBody.include_thumbnail = true;
+    }
+  }
+  const normalized = normalizeVideoGenerationRequest(nativeBody, {
+    defaultModel,
+    ...(maxPromptBytes !== undefined ? { maxPromptBytes } : {}),
+  });
+  return { ...normalized, outputPath, thumbnailOutputPath };
 }
 
 export function loadInlineOnlyImageParts(images) {

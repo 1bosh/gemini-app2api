@@ -10,14 +10,15 @@ import { parse } from '../../native-wire/protobuf.mjs';
 import {
   decodeClientGenerateResponseFields,
   decodeGeneratedMusicDetailed,
-  GATEWAY_USER_AGENT,
 } from '../../native-wire/robin-current.mjs';
-import { validateMediaContainer } from '../image-input.mjs';
 import { PROMPT_MAX_BYTES } from '../openai-contract.mjs';
 import { fault } from './oauth-client-defaults.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs';
-import { fetchWithProxy } from './outbound-proxy.mjs';
 import { sanitizeUpstreamMessage } from './native-evidence.mjs';
+import {
+  downloadContributionMedia,
+  validateContributionDownloadUrl,
+} from './contribution-media-download.mjs';
 import {
   classifyNativeTurnEnd,
   downloadGeneratedImage,
@@ -190,36 +191,10 @@ function ensureCommittedError(err) {
 }
 
 export function validateGeneratedMusicUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 4096 || /[\s\x00-\x1f\x7f]/.test(rawUrl)) {
-    reject('UNSAFE_GENERATED_MUSIC_URL', 'Upstream returned an invalid generated music URL.', 502, {
-      generationCommitted: true,
-    });
-  }
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    reject('UNSAFE_GENERATED_MUSIC_URL', 'Upstream returned an unparseable generated music URL.', 502, {
-      generationCommitted: true,
-    });
-  }
-  const cParam = parsed.searchParams.get('c');
-  if (
-    parsed.protocol !== 'https:' ||
-    parsed.hostname !== 'contribution.usercontent.google.com' ||
-    parsed.port !== '' ||
-    parsed.username !== '' ||
-    parsed.password !== '' ||
-    parsed.hash !== '' ||
-    parsed.pathname !== '/download' ||
-    !cParam ||
-    cParam.length > 3072
-  ) {
-    reject('UNSAFE_GENERATED_MUSIC_URL', 'Upstream generated music URL failed strict Google origin verification.', 502, {
-      generationCommitted: true,
-    });
-  }
-  return parsed.toString();
+  return validateContributionDownloadUrl(rawUrl, {
+    errorCode: 'UNSAFE_GENERATED_MUSIC_URL',
+    mediaLabel: 'music',
+  });
 }
 
 export async function downloadGeneratedMusic(
@@ -233,11 +208,6 @@ export async function downloadGeneratedMusic(
     fetchImpl = fetch,
   } = {},
 ) {
-  if (typeof accessToken !== 'string' || !accessToken || /\s/.test(accessToken)) {
-    reject('NATIVE_CREDENTIAL_REQUIRED', 'Missing OAuth access token for generated music download.', 503, {
-      generationCommitted: true,
-    });
-  }
   const normalizedFormat = normalizeMusicGenFormat(format);
   const expectedMimeType = MUSIC_GEN_FORMAT_TO_MIME[normalizedFormat];
   const effectiveMaxBytes = Number.isSafeInteger(maxBytes) && maxBytes > 0
@@ -246,150 +216,29 @@ export async function downloadGeneratedMusic(
       ? MAX_GENERATED_MUSIC_VIDEO_BYTES
       : MAX_GENERATED_MUSIC_AUDIO_BYTES;
 
-  const targetUrl = validateGeneratedMusicUrl(rawUrl);
-  if (signal?.aborted) {
-    reject('REQUEST_CANCELLED', 'Music download was cancelled.', 499, { generationCommitted: true });
-  }
-  const boundedTimeoutMs = Math.max(1, Number.isFinite(timeoutMs) ? Math.floor(timeoutMs) : DEFAULT_GENERATED_MUSIC_DOWNLOAD_TIMEOUT_MS);
-
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal.reason || new Error('Aborted'));
-  signal?.addEventListener('abort', onAbort, { once: true });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error('Generated music download timed out'));
-  }, boundedTimeoutMs);
-  timer.unref?.();
-
-  let response = null;
-  let reader = null;
-  let completed = false;
-  try {
-    response = await fetchWithProxy(
-      targetUrl,
-      {
-        method: 'GET',
-        redirect: 'error',
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          'user-agent': GATEWAY_USER_AGENT,
-          accept: expectedMimeType,
-        },
-        signal: controller.signal,
-      },
-      { fetchImpl },
-    );
-
-    if (response.status === 401 || response.status === 403) {
-      reject(
-        'GENERATED_MUSIC_DOWNLOAD_AUTH',
-        'Google rejected OAuth authorization while downloading the generated music track.',
-        502,
-        { downloadAuthStatus: response.status, generationCommitted: true },
-      );
-    }
-    if (response.status !== 200) {
-      reject(
-        'GENERATED_MUSIC_DOWNLOAD_FAILED',
-        `Failed to download generated music track (upstream HTTP ${response.status}).`,
-        502,
-        { generationCommitted: true },
-      );
-    }
-
-    const rawCt = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (rawCt && rawCt !== expectedMimeType && rawCt !== 'application/octet-stream') {
-      reject(
-        'UNSUPPORTED_MUSIC_FORMAT',
-        `Upstream returned unexpected MIME type (${rawCt}) for requested ${normalizedFormat} track.`,
-        502,
-        { generationCommitted: true },
-      );
-    }
-
-    const declaredLen = response.headers.get('content-length');
-    if (declaredLen !== null && (!/^\d+$/.test(declaredLen) || Number(declaredLen) > effectiveMaxBytes)) {
-      reject('GENERATED_MUSIC_TOO_LARGE', `Generated music track exceeds the ${effectiveMaxBytes}-byte safety limit.`, 502, {
-        generationCommitted: true,
-      });
-    }
-
-    const chunks = [];
-    let total = 0;
-    if (!response.body || typeof response.body.getReader !== 'function') {
-      reject('GENERATED_MUSIC_DOWNLOAD_FAILED', 'Upstream generated music response did not expose a readable stream.', 502, {
-        generationCommitted: true,
-      });
-    }
-    reader = response.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
-      total += chunk.length;
-      if (total > effectiveMaxBytes) {
-        reject('GENERATED_MUSIC_TOO_LARGE', `Generated music track exceeds the ${effectiveMaxBytes}-byte safety limit.`, 502, {
-          generationCommitted: true,
-        });
-      }
-      chunks.push(chunk);
-    }
-    const bytes = Buffer.concat(chunks, total);
-    if (!bytes.length) {
-      reject('GENERATED_MUSIC_DOWNLOAD_FAILED', 'Upstream returned an empty generated music file.', 502, {
-        generationCommitted: true,
-      });
-    }
-    try {
-      validateMediaContainer(bytes, expectedMimeType);
-    } catch {
-      reject(
-        'GENERATED_MUSIC_INVALID_BYTES',
-        `Downloaded ${normalizedFormat} music bytes failed ${expectedMimeType} container validation.`,
-        502,
-        { generationCommitted: true },
-      );
-    }
-    completed = true;
-    return {
-      data: bytes,
-      format: normalizedFormat,
-      mimeType: expectedMimeType,
-    };
-  } catch (err) {
-    // Only rethrow errors already classified by our music download boundary;
-    // raw Node/TLS/proxy errors (e.g. ECONNRESET) carry a `.code` without
-    // `generationCommitted` or HTTP status and must be normalized here.
-    if (err?.generationCommitted === true) throw err;
-    if (timedOut) {
-      reject('GENERATED_MUSIC_DOWNLOAD_TIMEOUT', 'Timed out while downloading generated music track.', 504, {
-        generationCommitted: true,
-      });
-    }
-    if (signal?.aborted) {
-      reject('REQUEST_CANCELLED', 'Music download was cancelled.', 499, { generationCommitted: true });
-    }
-    reject('GENERATED_MUSIC_DOWNLOAD_FAILED', 'Failed to download generated music track from Google.', 502, {
-      generationCommitted: true,
-    });
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
-    if (!completed) {
-      try {
-        if (reader) {
-          void reader.cancel().catch(() => {});
-        } else if (response?.body && !response.body.locked) {
-          void response.body.cancel().catch(() => {});
-        }
-      } catch {}
-      if (!controller.signal.aborted) {
-        try { controller.abort(); } catch {}
-      }
-    }
-    try { reader?.releaseLock?.(); } catch {}
-  }
+  const { data, mimeType } = await downloadContributionMedia(rawUrl, accessToken, {
+    expectedMimeType,
+    maxBytes: effectiveMaxBytes,
+    timeoutMs,
+    signal,
+    fetchImpl,
+    mediaLabel: 'music',
+    itemLabel: `${normalizedFormat} music track`,
+    codes: {
+      unsafeUrl: 'UNSAFE_GENERATED_MUSIC_URL',
+      auth: 'GENERATED_MUSIC_DOWNLOAD_AUTH',
+      failed: 'GENERATED_MUSIC_DOWNLOAD_FAILED',
+      badMime: 'UNSUPPORTED_MUSIC_FORMAT',
+      tooLarge: 'GENERATED_MUSIC_TOO_LARGE',
+      invalidBytes: 'GENERATED_MUSIC_INVALID_BYTES',
+      timeout: 'GENERATED_MUSIC_DOWNLOAD_TIMEOUT',
+    },
+  });
+  return {
+    data,
+    format: normalizedFormat,
+    mimeType,
+  };
 }
 
 /** Phase 1: Run the native ProcessQuery Lyria music-generation turn.
