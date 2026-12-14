@@ -1,4 +1,4 @@
-# Gemini App Plugin for Antigravity
+# `agy-gemini-app` — Gemini App Bridge Plugin for Antigravity
 
 Single-account, zero-server Antigravity plugin backed by [`mcp-gemini-app`](../mcp/README.md). Works in **Antigravity App (2.0)**, **Antigravity IDE**, and **`agy` CLI**.
 
@@ -23,7 +23,7 @@ Or for local repo development (testing uncommitted changes to `extensions/mcp/cl
 ```json
 {
   "mcpServers": {
-    "gemini-app": {
+    "mcp": {
       "command": "node",
       "args": ["/path/to/gemini-app2api/extensions/mcp/cli.js", "--profile", "antigravity"]
     }

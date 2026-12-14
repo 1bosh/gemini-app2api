@@ -1,9 +1,9 @@
 ---
-name: gemini-app
+name: agy-gemini-app
 description: Use your separate Google Gemini App subscription quota (Gemini 4 Neon, Carbon, Hydrogen, Google Search, YouTube summary, image/GIF inspection, and Nano Banana image generation/editing) from Antigravity App or CLI via mcp-gemini-app with one-click UI OAuth sign-in, per-feature routing switches, live quota panels, and a bundled worker subagent.
 ---
 
-# Gemini App (Antigravity Plugin)
+# agy-gemini-app (Gemini App Bridge for Antigravity)
 
 Use this skill when the user wants to:
 - Sign in to Google Gemini App, toggle which capabilities route through Gemini App, or inspect live subscription tier and rolling quota windows without running terminal commands.
@@ -25,7 +25,7 @@ Use this skill when the user wants to:
 
 ## 2. Automatic Capability Routing (`rules/AGENTS.md`)
 
-Always-on routing rules in `rules/AGENTS.md` inspect which `gemini-app_gemini-app` tools are currently enabled in `<mcp_servers>`:
+Always-on routing rules in `rules/AGENTS.md` inspect which `agy-gemini-app_mcp` tools are currently enabled in `<mcp_servers>`:
 
 | Feature Switch | MCP Tool | When ON | When OFF |
 |---|---|---|---|

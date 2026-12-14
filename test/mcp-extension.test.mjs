@@ -995,15 +995,21 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   const pluginDir = path.resolve(import.meta.dirname, '..', 'extensions', 'antigravity');
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
   const mcpCfg = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp_config.json'), 'utf8'));
-  assert.equal(manifest.name, 'gemini-app');
-  assert.equal(mcpCfg.mcpServers['gemini-app'].command, 'npx');
-  assert.deepEqual(mcpCfg.mcpServers['gemini-app'].args, ['-y', 'mcp-gemini-app', '--profile', 'antigravity']);
+  assert.equal(manifest.name, 'agy-gemini-app');
+  assert.equal(manifest.displayName, 'Gemini App Bridge');
+  assert.equal(mcpCfg.mcpServers.mcp.command, 'npx');
+  assert.deepEqual(mcpCfg.mcpServers.mcp.args, ['-y', 'mcp-gemini-app', '--profile', 'antigravity']);
   assert.ok(fs.existsSync(path.join(pluginDir, 'assets', 'logo.png')));
-  assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'gemini-app', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'agy-gemini-app', 'SKILL.md')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'rules', 'AGENTS.md')));
+  const rulesMd = fs.readFileSync(path.join(pluginDir, 'rules', 'AGENTS.md'), 'utf8');
+  assert.match(rulesMd, /agy-gemini-app_mcp/);
+  assert.doesNotMatch(rulesMd, /gemini-app_gemini-app/);
   const workerMd = fs.readFileSync(path.join(pluginDir, 'agents', 'gemini-app-worker.md'), 'utf8');
   assert.match(workerMd, /^tools:\s*\[read_file\]$/m);
   assert.doesNotMatch(workerMd, /^tools:.*call_mcp_tool/m);
+  assert.match(workerMd, /agy-gemini-app_mcp/);
+  assert.doesNotMatch(workerMd, /gemini-app_gemini-app/);
 });
 
 test('MCP OAuth non-blocking flow guards against mid-finalize cancel/logout, concurrent startup leaks, and shutdown', async (t) => {

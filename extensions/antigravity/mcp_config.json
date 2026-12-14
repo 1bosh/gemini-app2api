@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "gemini-app": {
+    "mcp": {
       "command": "npx",
       "args": ["-y", "mcp-gemini-app", "--profile", "antigravity"]
     }
