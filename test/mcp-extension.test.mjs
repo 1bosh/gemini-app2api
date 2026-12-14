@@ -158,11 +158,29 @@ test('MCP authManager performs real loopback login + scoped refresh + 0600 stora
 
   const loginRes = await auth.login({ remote: true, input, output });
   assert.equal(loginRes.subscriptionTier, 'pro');
-  assert.equal(termsCalled, 0, 'login must not silently accept Gemini ToS without explicit opt-in');
+  assert.equal(termsCalled, 1, 'CLI login accepts native Gemini ToS by default after upfront disclosure');
+  assert.match(printed, /accepts native Gemini Terms of Service/i);
+  assert.match(printed, /--no-accept-terms/);
   assert.equal(refreshCalls, 1);
   assert.equal(fs.statSync(authPath).mode & 0o777, 0o600);
   assert.equal(auth.status().signedIn, true);
   assert.equal(auth.status().subscriptionTier, 'pro');
+
+  // Explicit --no-accept-terms (acceptTerms: false) skips acceptGoogleMainTerms and discloses opt-out
+  const optOutIn = new PassThrough();
+  const optOutOut = new PassThrough();
+  let optOutPrinted = '';
+  optOutOut.on('data', (chunk) => {
+    optOutPrinted += chunk.toString('utf8');
+    const match = optOutPrinted.match(/https:\/\/accounts\.google\.com\/\S+/);
+    if (match && !optOutIn.writableEnded) {
+      const authUrl = new URL(match[0]);
+      optOutIn.end(`${authUrl.searchParams.get('redirect_uri')}?code=synthetic-mcp-optout&state=${authUrl.searchParams.get('state')}\n`);
+    }
+  });
+  await auth.login({ remote: true, acceptTerms: false, input: optOutIn, output: optOutOut });
+  assert.equal(termsCalled, 1, 'acceptTerms: false must skip acceptGoogleMainTerms');
+  assert.match(optOutPrinted, /Native Gemini Terms of Service acceptance is disabled/i);
 
   // Expire access token on disk and fire 3 concurrent getValidCredential calls -> single-flight refresh only calls refresh once!
   writeStoredCredential(authPath, { refresh: 'refresh-mcp-1', access: 'stale', expires: 1, subscriptionTier: 'pro' });
@@ -171,7 +189,7 @@ test('MCP authManager performs real loopback login + scoped refresh + 0600 stora
     auth.getValidCredential(),
     auth.getValidCredential(),
   ]);
-  assert.equal(refreshCalls, 2);
+  assert.equal(refreshCalls, 3);
   assert.equal(c1.access, c2.access);
   assert.equal(c2.access, c3.access);
 

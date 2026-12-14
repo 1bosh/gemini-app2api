@@ -458,6 +458,7 @@ test('CLI auth isolates owner from mcp-gemini-app: allows read-only reuse but re
   // CLI's own directory creates owner: 'gemini-app-cli' and logs out cleanly
   const cliHome = path.join(dir, 'cli-home');
   const cliEnv = { GEMINI_CLI_HOME: cliHome };
+  let cliTermsCalls = 0;
   const cliAuth = createCliAuthManager({
     env: cliEnv,
     startLoopbackLogin: async () => ({
@@ -470,6 +471,7 @@ test('CLI auth isolates owner from mcp-gemini-app: allows read-only reuse but re
       refreshToken: 'refresh-cli-1',
       expiresInSeconds: 3600,
     }),
+    acceptGoogleMainTerms: async () => { cliTermsCalls++; },
     fetchGoogleSubscription: async () => ({ payload: null }),
   });
 
@@ -477,8 +479,25 @@ test('CLI auth isolates owner from mcp-gemini-app: allows read-only reuse but re
     const cap = makeCapture();
     const code = await runGeminiCli(['login'], { env: cliEnv, authManager: cliAuth, stdout: cap.stdout, stderr: cap.stderr });
     assert.equal(code, 0);
+    assert.equal(cliTermsCalls, 1, 'default gemini-app login accepts native Gemini Terms after upfront disclosure');
+    assert.match(cap.err, /accepts native Gemini Terms of Service/i);
     const saved = JSON.parse(fs.readFileSync(path.join(cliHome, 'auth.json'), 'utf8'));
     assert.equal(saved.owner, CLI_AUTH_OWNER);
+  }
+
+  {
+    const cap = makeCapture();
+    const code = await runGeminiCli(['login', '--no-accept-terms'], { env: cliEnv, authManager: cliAuth, stdout: cap.stdout, stderr: cap.stderr });
+    assert.equal(code, 0);
+    assert.equal(cliTermsCalls, 1, '--no-accept-terms must skip acceptGoogleMainTerms');
+    assert.match(cap.err, /Native Gemini Terms of Service acceptance is disabled/i);
+  }
+
+  {
+    const cap = makeCapture();
+    const code = await runGeminiCli(['login', '--accept-terms', '--no-accept-terms'], { env: cliEnv, authManager: cliAuth, stdout: cap.stdout, stderr: cap.stderr });
+    assert.equal(code, 2);
+    assert.match(cap.err, /Cannot combine --accept-terms and --no-accept-terms/);
   }
 
   // MCP manager treats CLI-owned auth file as external read-only too

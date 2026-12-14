@@ -37,7 +37,7 @@ On a headless VPS / remote SSH box, use manual callback paste:
 npx -y mcp-gemini-app login --remote
 ```
 
-Credentials are saved locally with `0600` permissions at `~/.gemini-app2api-mcp/auth.json`.
+Credentials are saved locally with `0600` permissions at `~/.gemini-app2api-mcp/auth.json`. Completing `mcp-gemini-app login` also submits acceptance of native Google Gemini Terms of Service (disclosed in the login prompt; pass `--no-accept-terms` for sign-in only).
 
 ### 2. Register in your MCP client
 

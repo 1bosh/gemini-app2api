@@ -99,7 +99,7 @@ When `--tools` is enabled (`readonly`, `all`, or a subset of `read,grep,find,ls`
 | `gemini-app image [options] [prompt...]` | Generate or edit an image via Gemini Nano Banana with optional `-r`/`--reference` (up to 4), `-a`/`--aspect-ratio`, `-m`/`--model`, `-o`/`--output` (create-only path or `-` for raw stdout bytes), `--json`, `--timeout`. |
 | `gemini-app quota [--json] [--timeout <sec>]` | Print subscription tier (`Free`, `AI Plus`, `AI Pro`, `AI Ultra`) and remaining quota windows. |
 | `gemini-app models [--json]` | List available models, context windows, and capabilities. |
-| `gemini-app login [--remote] [--accept-terms]` | Sign in via localhost OAuth (or paste redirect URL with `--remote`). |
+| `gemini-app login [--remote] [--no-accept-terms]` | Sign in via localhost OAuth (accepts native Gemini Terms on completion; pass `--no-accept-terms` for sign-in only, or `--remote` to paste redirect URL). |
 | `gemini-app status` | Print auth status and token validity as JSON (exits `0` when ready, `1` when not signed in). |
 | `gemini-app logout [--json]` | Remove locally stored CLI credentials. |
 

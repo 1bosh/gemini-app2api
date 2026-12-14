@@ -81,7 +81,7 @@ Usage:
   gemini-app youtube [options] <url> [prompt...]  Watch & analyze a public YouTube video
   gemini-app quota [--json]                Check subscription tier and remaining quota
   gemini-app models [--json]               List available Gemini models and context windows
-  gemini-app login [--remote] [--accept-terms]  Sign in to Google Gemini via OAuth
+  gemini-app login [--remote] [--no-accept-terms]  Sign in to Google Gemini via OAuth (accepts native Gemini Terms)
   gemini-app status                        Check authentication mode and token status (JSON)
   gemini-app logout                        Remove locally stored OAuth credentials
   gemini-app --version                     Print version
@@ -432,7 +432,9 @@ function parseCommandArgs(command, rawArgs) {
     stream: undefined,
     noSources: false,
     remote: false,
-    acceptTerms: false,
+    acceptTerms: true,
+    acceptTermsFlag: false,
+    noAcceptTermsFlag: false,
     verbose: false,
     model: undefined,
     system: undefined,
@@ -486,7 +488,7 @@ function parseCommandArgs(command, rawArgs) {
     youtube: new Set(['help', 'json', 'model', 'thinking', 'system', 'systemFile', 'output', 'timeout']),
     quota: new Set(['help', 'json', 'timeout']),
     models: new Set(['help', 'json']),
-    login: new Set(['help', 'remote', 'acceptTerms']),
+    login: new Set(['help', 'remote', 'acceptTerms', 'noAcceptTerms']),
     status: new Set(['help', 'json']),
     logout: new Set(['help', 'json']),
   };
@@ -549,7 +551,7 @@ function parseCommandArgs(command, rawArgs) {
   };
 
   const knownBooleanFlags = new Set([
-    '--', '-h', '--help', '--json', '--stream', '--no-stream', '--no-sources', '--remote', '--accept-terms', '--verbose',
+    '--', '-h', '--help', '--json', '--stream', '--no-stream', '--no-sources', '--remote', '--accept-terms', '--no-accept-terms', '--verbose',
   ]);
 
   let stopFlags = false;
@@ -594,7 +596,16 @@ function parseCommandArgs(command, rawArgs) {
     }
     if (token === '--accept-terms') {
       assertAllowed('acceptTerms', token);
+      if (opts.noAcceptTermsFlag) throw usageError('Cannot combine --accept-terms and --no-accept-terms');
+      opts.acceptTermsFlag = true;
       opts.acceptTerms = true;
+      continue;
+    }
+    if (token === '--no-accept-terms') {
+      assertAllowed('noAcceptTerms', token);
+      if (opts.acceptTermsFlag) throw usageError('Cannot combine --accept-terms and --no-accept-terms');
+      opts.noAcceptTermsFlag = true;
+      opts.acceptTerms = false;
       continue;
     }
     if (token === '--verbose') {

@@ -33,6 +33,8 @@ openclaw models auth login --provider gemini-app
 
 Both local browser OAuth and remote/headless VPS copy-paste redirect URL flows are supported.
 
+> **Terms of Service Notice**: Completing `openclaw models auth login --provider gemini-app` exchanges a scoped Gemini credential and submits acceptance of the native Google Gemini Terms of Service on behalf of the signed-in account (disclosed in the sign-in prompt). Sign in only with an eligible account whose Terms of Service you intend to accept.
+
 Once authenticated, select any `gemini-app/*` model in OpenClaw:
 
 | Model ID | Context Window | Notes |
