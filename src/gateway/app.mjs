@@ -67,6 +67,7 @@ const assets = new Map([
   ["/admin/index.html", "index.html"],
   ["/admin/app.js", "app.js"],
   ["/admin/styles.css", "styles.css"],
+  ["/admin/logo.png", "logo.png"],
 ]);
 const sensitiveMethods = new Set(["POST", "PATCH", "DELETE", "PUT"]);
 function hasDuplicateHostHeader(rawHeaders) {
@@ -1270,7 +1271,9 @@ export function createGateway({
             ? "text/html; charset=utf-8"
             : filename.endsWith(".js")
               ? "text/javascript; charset=utf-8"
-              : "text/css; charset=utf-8",
+              : filename.endsWith(".png")
+                ? "image/png"
+                : "text/css; charset=utf-8",
         });
         res.end(bytes);
         return;
