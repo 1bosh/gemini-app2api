@@ -6,6 +6,10 @@ import {
   MAX_IMAGE_GEN_REFERENCE_IMAGES,
   normalizeImageGenerationRequest,
 } from './native-image-generation.mjs';
+import {
+  MUSIC_GEN_FORMATS,
+  normalizeMusicGenerationRequest,
+} from './native-music-generation.mjs';
 
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze([
   '2025-06-18',
@@ -184,6 +188,45 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
                   type: 'string',
                   description:
                     'Optional local file path where the generated image should be saved (defaults to a temporary file in the system temp directory).',
+                },
+              }
+            : {}),
+        },
+      },
+    },
+    {
+      name: 'gemini_generate_music',
+      description:
+        'Generate an original full-length music track (MP3 audio or MP4 video with generated 1024x1024 album cover art) using Gemini App native Lyria 3.5 with temporaryChat: true (leaves no conversation history).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['prompt'],
+        properties: {
+          prompt: {
+            type: 'string',
+            description: 'Musical style, mood, instruments, tempo, lyrics, or vibe to generate.',
+          },
+          format: {
+            type: 'string',
+            enum: [...MUSIC_GEN_FORMATS],
+            description: 'Output format: "mp3" (audio only, default) or "mp4" (video track with album cover art).',
+          },
+          include_cover: {
+            type: 'boolean',
+            description: 'When true, also download and return/save the generated 1024x1024 album cover image.',
+          },
+          ...(allowOutputPath
+            ? {
+                output_path: {
+                  type: 'string',
+                  description:
+                    'Optional local file path where the generated MP3/MP4 track should be saved (defaults to a temporary file in the system temp directory).',
+                },
+                cover_output_path: {
+                  type: 'string',
+                  description:
+                    'Optional local file path where the generated 1024x1024 album cover image should be saved (implies include_cover: true).',
                 },
               }
             : {}),
@@ -401,6 +444,57 @@ export function normalizeGeminiGenerateImageArgs(
     },
   );
   return { ...normalized, outputPath };
+}
+
+export function normalizeGeminiGenerateMusicArgs(
+  args,
+  {
+    allowOutputPath = false,
+    allowModel = false,
+    allowAutoModel = false,
+    maxPromptBytes,
+    defaultModel = 'lyria',
+  } = {},
+) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
+  }
+  const parseOptionalPath = (raw, fieldName) => {
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    throw Object.assign(new Error(`\`${fieldName}\` must be a non-empty string`), { code: 'INVALID_ARGUMENTS' });
+  };
+  const outputPath = parseOptionalPath(args.output_path, 'output_path');
+  const coverOutputPath = parseOptionalPath(args.cover_output_path, 'cover_output_path');
+  if ((outputPath || coverOutputPath) && !allowOutputPath) {
+    throw Object.assign(
+      new Error('`output_path` and `cover_output_path` are only supported in local stdio MCP mode, not on HTTP /mcp.'),
+      { code: 'OUTPUT_PATH_DISABLED' },
+    );
+  }
+  const nativeBody = { ...args };
+  delete nativeBody.output_path;
+  delete nativeBody.cover_output_path;
+  if (!allowModel && Object.hasOwn(nativeBody, 'model')) {
+    throw Object.assign(new Error('Unsupported argument "model"'), { code: 'INVALID_ARGUMENTS' });
+  }
+  if (coverOutputPath) {
+    if (nativeBody.include_cover === false) {
+      throw Object.assign(
+        new Error('Cannot specify `cover_output_path` when `include_cover` is false.'),
+        { code: 'INVALID_ARGUMENTS' },
+      );
+    }
+    if (nativeBody.include_cover === undefined || nativeBody.include_cover === null) {
+      nativeBody.include_cover = true;
+    }
+  }
+  const normalized = normalizeMusicGenerationRequest(nativeBody, {
+    defaultModel,
+    allowAutoModel,
+    ...(maxPromptBytes !== undefined ? { maxPromptBytes } : {}),
+  });
+  return { ...normalized, outputPath, coverOutputPath };
 }
 
 export function loadInlineOnlyImageParts(images) {

@@ -10,6 +10,10 @@ import {
   downloadGeneratedImage as defaultDownloadGeneratedImage,
   MAX_IMAGE_GEN_REFERENCE_IMAGES,
 } from '../../src/gateway/native-image-generation.mjs';
+import {
+  runNativeMusicGeneration,
+  downloadGeneratedMusic as defaultDownloadGeneratedMusic,
+} from '../../src/gateway/native-music-generation.mjs';
 import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
@@ -30,6 +34,7 @@ import {
   normalizeGeminiSearchArgs,
   normalizeGeminiYoutubeArgs,
   normalizeGeminiGenerateImageArgs,
+  normalizeGeminiGenerateMusicArgs,
   formatMcpCitationsMarkdown,
   MAX_MCP_TOOL_IMAGES,
 } from '../../src/gateway/mcp-core.mjs';
@@ -450,14 +455,20 @@ export function preflightGeneratedImageOutputPath(requestedPath, baseDir = proce
   return targetPath;
 }
 
-export async function saveGeneratedImageFile(
+export async function saveGeneratedMediaFile(
   bytes,
   mimeType,
   requestedPath,
   defaultDir,
-  { filenamePrefix = 'gemini-img', createDefaultDirMode = 0o700, baseDir = process.cwd() } = {},
+  {
+    filenamePrefix = 'gemini-media',
+    createDefaultDirMode = 0o700,
+    baseDir = process.cwd(),
+    mediaLabel = 'media',
+    saveErrorCode = 'MEDIA_SAVE_FAILED',
+  } = {},
 ) {
-  const ext = NATIVE_ATTACHMENT_EXTENSIONS[mimeType] || 'jpg';
+  const ext = NATIVE_ATTACHMENT_EXTENSIONS[mimeType] || 'bin';
   const noFollow = fs.constants.O_NOFOLLOW || 0;
   const nonBlock = fs.constants.O_NONBLOCK || 0;
   // Create-only semantics (O_EXCL) prevent truncating or overwriting existing files,
@@ -495,8 +506,8 @@ export async function saveGeneratedImageFile(
         { code: 'OUTPUT_FILE_EXISTS', cause: err },
       );
     }
-    throw Object.assign(new Error(`Failed to save generated image to ${targetPath}: ${err?.message || err}`), {
-      code: 'IMAGE_SAVE_FAILED',
+    throw Object.assign(new Error(`Failed to save generated ${mediaLabel} to ${targetPath}: ${err?.message || err}`), {
+      code: saveErrorCode,
       cause: err,
     });
   } finally {
@@ -506,6 +517,22 @@ export async function saveGeneratedImageFile(
   }
 }
 
+export async function saveGeneratedImageFile(
+  bytes,
+  mimeType,
+  requestedPath,
+  defaultDir,
+  { filenamePrefix = 'gemini-img', createDefaultDirMode = 0o700, baseDir = process.cwd() } = {},
+) {
+  return await saveGeneratedMediaFile(bytes, mimeType, requestedPath, defaultDir, {
+    filenamePrefix,
+    createDefaultDirMode,
+    baseDir,
+    mediaLabel: 'image',
+    saveErrorCode: 'IMAGE_SAVE_FAILED',
+  });
+}
+
 export function createMcpToolHandlers({
   authManager,
   clientLabel = 'mcp-gemini-app',
@@ -513,7 +540,9 @@ export function createMcpToolHandlers({
   openTurn = defaultOpenDirectTurn,
   uploadImages,
   downloadGeneratedImage = defaultDownloadGeneratedImage,
+  downloadGeneratedMusic = defaultDownloadGeneratedMusic,
   defaultOutputDir = path.join(os.tmpdir(), 'gemini-app-images'),
+  defaultMusicOutputDir = path.join(os.tmpdir(), 'gemini-app-music'),
   deleteConversation,
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
@@ -1117,6 +1146,146 @@ export function createMcpToolHandlers({
     };
   }
 
+  async function runGeminiGenerateMusic(args, { signal, timeoutMs: reqTimeoutMs, allowModel = false } = {}) {
+    const effectiveTimeoutMs = reqTimeoutMs ?? timeoutMs;
+    const deadlineAt = Date.now() + effectiveTimeoutMs;
+    const cred = await authManager.getValidCredential({ signal });
+    const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
+    const defaultModel = confirmedTier === 'free' ? 'gemini-auto' : 'lyria';
+    const normalized = normalizeGeminiGenerateMusicArgs(
+      args,
+      {
+        allowOutputPath: true,
+        allowModel,
+        allowAutoModel: true,
+        defaultModel,
+      },
+    );
+
+    const refreshSameAccount = async () => {
+      const refreshed = await authManager.getValidCredential({
+        signal,
+        forceRefresh: true,
+        expectedAccountEpoch: cred.accountEpoch,
+      });
+      return refreshed.access;
+    };
+
+    const runOnce = (accessToken, allowDownloadRefresh) =>
+      runNativeMusicGeneration(accessToken, normalized, {
+        signal,
+        deadlineAt,
+        timeoutMs: Math.max(1, deadlineAt - Date.now()),
+        ...(allowDownloadRefresh ? { refreshAccessToken: refreshSameAccount } : {}),
+        openTurn,
+        downloadMusic: downloadGeneratedMusic,
+        downloadCover: downloadGeneratedImage,
+      });
+
+    let result;
+    try {
+      result = await runOnce(cred.access, true);
+    } catch (err) {
+      // Only retry full generation on pre-generation auth failures; never replay a committed generation.
+      if (!err?.generationCommitted && err?.code === 'NATIVE_PERMISSION_OR_AUTH' && !signal?.aborted && Date.now() < deadlineAt) {
+        const freshAccess = await refreshSameAccount();
+        result = await runOnce(freshAccess, false);
+      } else {
+        throw err;
+      }
+    }
+
+    const first = result.tracks[0];
+    return {
+      data: first.data,
+      format: first.format,
+      mimeType: first.mimeType,
+      filename: first.filename,
+      ...(first.durationMs ? { durationMs: first.durationMs } : {}),
+      ...(first.cover ? { cover: first.cover } : {}),
+      model: result.model,
+      attribution: result.attribution,
+      outputPath: normalized.outputPath,
+      coverOutputPath: normalized.coverOutputPath,
+    };
+  }
+
+  async function handleGeminiGenerateMusic(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
+    const preflightOut = typeof args?.output_path === 'string' && args.output_path.trim()
+      ? preflightGeneratedImageOutputPath(args.output_path.trim())
+      : null;
+    const preflightCover = typeof args?.cover_output_path === 'string' && args.cover_output_path.trim()
+      ? preflightGeneratedImageOutputPath(args.cover_output_path.trim())
+      : null;
+    if (preflightOut && preflightCover && preflightOut === preflightCover) {
+      throw Object.assign(new Error('`output_path` and `cover_output_path` must be distinct paths.'), {
+        code: 'INVALID_OUTPUT_PATH',
+      });
+    }
+    const generated = await runGeminiGenerateMusic(args, { signal, timeoutMs: reqTimeoutMs });
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Music generation was cancelled before saving file.'), {
+        code: 'REQUEST_CANCELLED',
+        status: 499,
+      });
+    }
+
+    const savedPath = await saveGeneratedMediaFile(
+      generated.data,
+      generated.mimeType,
+      generated.outputPath,
+      defaultMusicOutputDir,
+      { filenamePrefix: 'gemini-music', mediaLabel: 'music', saveErrorCode: 'MUSIC_SAVE_FAILED' },
+    );
+    let savedCoverPath = null;
+    let coverWarning = null;
+    if (generated.cover && (generated.coverOutputPath || args?.include_cover === true)) {
+      try {
+        savedCoverPath = await saveGeneratedMediaFile(
+          generated.cover.data,
+          generated.cover.mimeType,
+          generated.coverOutputPath,
+          defaultMusicOutputDir,
+          { filenamePrefix: 'gemini-music-cover', mediaLabel: 'cover art', saveErrorCode: 'IMAGE_SAVE_FAILED' },
+        );
+      } catch (coverSaveErr) {
+        // Supplemental cover save failure must never discard or obscure the saved primary track.
+        coverWarning = `Failed to save optional cover art: ${coverSaveErr?.message || coverSaveErr}`;
+      }
+    }
+    const durSec = generated.durationMs ? `${(generated.durationMs / 1000).toFixed(1)}s` : null;
+    const lines = [
+      `Generated music track saved to: ${savedPath}`,
+      `Track: ${generated.filename} (${generated.mimeType}, ${generated.data.length} bytes${durSec ? `, ${durSec}` : ''})`,
+      ...(savedCoverPath ? [`Cover art saved to: ${savedCoverPath} (${generated.cover.width}x${generated.cover.height})`] : []),
+      ...(coverWarning ? [`Warning: ${coverWarning}`] : []),
+      ...(generated.attribution ? [`Model: ${generated.attribution}`] : []),
+    ];
+    const content = [{ type: 'text', text: lines.join('\n') }];
+    if (generated.cover && generated.cover.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
+      content.push({
+        type: 'image',
+        data: generated.cover.data.toString('base64'),
+        mimeType: generated.cover.mimeType,
+      });
+    }
+    return {
+      content,
+      _meta: {
+        path: savedPath,
+        ...(savedCoverPath ? { coverPath: savedCoverPath } : {}),
+        ...(coverWarning ? { coverWarning } : {}),
+        format: generated.format,
+        mimeType: generated.mimeType,
+        filename: generated.filename,
+        bytes: generated.data.length,
+        ...(generated.durationMs ? { durationMs: generated.durationMs } : {}),
+        model: generated.model,
+        ...(generated.attribution ? { attribution: generated.attribution } : {}),
+      },
+    };
+  }
+
   async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const stBefore = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
     const backfillEmail =
@@ -1515,6 +1684,7 @@ export function createMcpToolHandlers({
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
       if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });
       if (name === 'gemini_generate_image') return await handleGeminiGenerateImage(args, { signal });
+      if (name === 'gemini_generate_music') return await handleGeminiGenerateMusic(args, { signal });
       if (name === 'gemini_quota') return await handleGeminiQuota(args, { signal });
       if (name === 'gemini_account') return await handleGeminiAccount(args, { signal });
       if (name === 'gemini_account_ui_action') {
@@ -1558,10 +1728,12 @@ export function createMcpToolHandlers({
     runGeminiSearch,
     runGeminiYoutube,
     runGeminiGenerateImage,
+    runGeminiGenerateMusic,
     handleAskGemini,
     handleGeminiSearch,
     handleGeminiYoutube,
     handleGeminiGenerateImage,
+    handleGeminiGenerateMusic,
     handleGeminiQuota,
     handleGeminiAccount,
     handleGeminiAccountUiAction,

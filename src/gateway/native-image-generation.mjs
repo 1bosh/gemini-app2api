@@ -260,15 +260,16 @@ export function normalizeImageGenerationRequest(
   };
 }
 
-export function classifyNativeTurnEnd(endEvent, { signal } = {}) {
+export function classifyNativeTurnEnd(endEvent, { signal, mediaLabel = 'image' } = {}) {
+  const labelCap = mediaLabel.charAt(0).toUpperCase() + mediaLabel.slice(1);
   if (signal?.aborted) {
     const err = fault('REQUEST_CANCELLED', 499);
-    err.publicMessage = 'Image generation request was cancelled.';
+    err.publicMessage = `${labelCap} generation request was cancelled.`;
     return err;
   }
   if (!endEvent) {
     const err = fault('NATIVE_TURN_FAILED', 502);
-    err.publicMessage = 'Upstream Gemini image generation stream ended without a terminal status.';
+    err.publicMessage = `Upstream Gemini ${mediaLabel} generation stream ended without a terminal status.`;
     return err;
   }
   const { httpStatus, grpcStatus } = endEvent;
@@ -276,12 +277,12 @@ export function classifyNativeTurnEnd(endEvent, { signal } = {}) {
 
   if (httpStatus === 429 || grpcStatus === 8) {
     const err = fault('NATIVE_QUOTA_EXHAUSTED', 429);
-    err.publicMessage = 'Google Gemini image generation quota is temporarily exhausted.';
+    err.publicMessage = `Google Gemini ${mediaLabel} generation quota is temporarily exhausted.`;
     return err;
   }
   if (httpStatus === 401 || httpStatus === 403 || grpcStatus === 7 || grpcStatus === 16) {
     const err = fault('NATIVE_PERMISSION_OR_AUTH', 403);
-    err.publicMessage = 'Google rejected OAuth authorization for image generation.';
+    err.publicMessage = `Google rejected OAuth authorization for ${mediaLabel} generation.`;
     return err;
   }
   if (grpcStatus === 9) {
@@ -291,12 +292,12 @@ export function classifyNativeTurnEnd(endEvent, { signal } = {}) {
   }
   if (grpcStatus === 4) {
     const err = fault('NATIVE_TURN_TIMEOUT', 504);
-    err.publicMessage = 'Upstream Gemini image generation timed out (DEADLINE_EXCEEDED).';
+    err.publicMessage = `Upstream Gemini ${mediaLabel} generation timed out (DEADLINE_EXCEEDED).`;
     return err;
   }
   if (grpcStatus === 1) {
     const err = fault('REQUEST_CANCELLED', 499);
-    err.publicMessage = 'Upstream Gemini image generation was cancelled.';
+    err.publicMessage = `Upstream Gemini ${mediaLabel} generation was cancelled.`;
     return err;
   }
   if (httpStatus === 503 || grpcStatus === 14) {
@@ -305,7 +306,7 @@ export function classifyNativeTurnEnd(endEvent, { signal } = {}) {
     return err;
   }
   const err = fault('NATIVE_TURN_FAILED', 502);
-  err.publicMessage = `Upstream Gemini image generation turn failed (HTTP ${httpStatus ?? 'unknown'}, gRPC ${grpcStatus ?? 'unknown'}).`;
+  err.publicMessage = `Upstream Gemini ${mediaLabel} generation turn failed (HTTP ${httpStatus ?? 'unknown'}, gRPC ${grpcStatus ?? 'unknown'}).`;
   return err;
 }
 
@@ -487,7 +488,7 @@ export async function downloadGeneratedImage(
   }
 }
 
-function extractClientGeneratePayload(frameBytes) {
+export function extractClientGeneratePayload(frameBytes) {
   let outer;
   try {
     outer = parse(frameBytes);
@@ -507,7 +508,7 @@ function extractClientGeneratePayload(frameBytes) {
   return { status: 'present', payload: inner.payload };
 }
 
-function extractModelDisplayName(fields) {
+export function extractModelDisplayName(fields) {
   const f = fields.find(item => item.number === 52 && item.wire === 2);
   if (!f || !f.payload.length) return null;
   try {
@@ -529,6 +530,7 @@ export async function generateNativeImageAsset(
     timeoutMs = DEFAULT_IMAGE_GEN_TIMEOUT_MS,
     uploadImages = defaultUploadNativeImages,
     openTurn = defaultOpenDirectTurn,
+    onGenerationCommitted,
     now = Date.now,
   } = {},
 ) {
@@ -609,6 +611,9 @@ export async function generateNativeImageAsset(
         if (detailed.malformed) hadMalformedFrame = true;
         if (detailed.images.length > 0) {
           latestImages = detailed.images;
+          if (typeof onGenerationCommitted === 'function') {
+            try { onGenerationCommitted(); } catch {}
+          }
         }
       } else if (ev.type === 'end') {
         endEvent = ev;
@@ -673,6 +678,7 @@ export async function runNativeImageGeneration(
     uploadImages = defaultUploadNativeImages,
     openTurn = defaultOpenDirectTurn,
     downloadImage = downloadGeneratedImage,
+    onGenerationCommitted,
     now = Date.now,
   } = {},
 ) {
@@ -683,6 +689,7 @@ export async function runNativeImageGeneration(
     timeoutMs,
     uploadImages,
     openTurn,
+    onGenerationCommitted,
     now,
   });
 

@@ -1,6 +1,6 @@
 ---
 name: gemini-app-cli
-description: Use the non-interactive `gemini-app` CLI (`gemini-app-cli`) to ask Google Gemini (512k context Gemini Neon / Carbon (Pro/Ultra) / Hydrogen / Flash Lite / Auto), run read-only codebase reviews (`--tools readonly`), enforce JSON Schema structured outputs (`--schema`), inspect local images (`-i`), generate or edit images (`image`), run Google Search-grounded queries (`search`), or check Gemini quota without running an MCP server.
+description: Use the non-interactive `gemini-app` CLI (`gemini-app-cli`) to ask Google Gemini (512k context Gemini Neon / Carbon (Pro/Ultra) / Hydrogen / Flash Lite / Auto), run read-only codebase reviews (`--tools readonly`), enforce JSON Schema structured outputs (`--schema`), inspect local images (`-i`), generate or edit images (`image`), generate music tracks (`music`), run Google Search-grounded queries (`search`), or check Gemini quota without running an MCP server.
 ---
 
 # gemini-app CLI Skill
@@ -34,6 +34,11 @@ Use `gemini-app` (installed via `npm i -g gemini-app-cli` or run with `npx -y ge
   ```bash
   gemini-app image -a 16:9 -o banner.jpg "Minimalist blueprint of an HTTP/2 multiplexer"
   gemini-app image -r draft.png -o refined.jpg "Clean up the typography and contrast"
+  ```
+- **Generate music tracks (Lyria 3.5)**:
+  ```bash
+  gemini-app music -o synthwave.mp3 "Upbeat 80s synthwave driving bassline, 118 BPM"
+  gemini-app music --format mp4 -o track.mp4 --cover cover.jpg "Lo-fi rainy Tokyo night piano"
   ```
 - **Check models, auth status, or remaining quota**:
   ```bash

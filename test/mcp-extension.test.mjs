@@ -94,7 +94,7 @@ test('MCP stdio server handles initialize, ping, tools/list, invalid JSON, unkno
   assert.deepEqual(lines.find((l) => l.id === 2).result, {});
   assert.deepEqual(
     lines.find((l) => l.id === 3).result.tools.map((t) => t.name),
-    ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account'],
+    ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_generate_music', 'gemini_quota', 'gemini_account'],
   );
   assert.equal(lines.find((l) => l.id === 4).error.code, -32601);
   assert.equal(lines.find((l) => l.id === null).error.code, -32700);
@@ -918,7 +918,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   const initPlain = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
   assert.deepEqual(initPlain.result.capabilities, { tools: { listChanged: true }, resources: {} });
   const plainTools = await serverPlain.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.deepEqual(plainTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account']);
+  assert.deepEqual(plainTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_generate_music', 'gemini_quota', 'gemini_account']);
   const blockedUiCall = await serverPlain.handleMessage({
     jsonrpc: '2.0',
     id: 3,
@@ -940,7 +940,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   });
   assert.deepEqual(initApp.result.capabilities, { tools: { listChanged: true }, resources: {} });
   const appTools = await server.handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
-  assert.deepEqual(appTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action']);
+  assert.deepEqual(appTools.result.tools.map((tool) => tool.name), ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_generate_music', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action']);
 
   const listRes = await server.handleMessage({ jsonrpc: '2.0', id: 12, method: 'resources/list' });
   assert.equal(listRes.result.resources.length, 1);
@@ -1152,6 +1152,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   const defaultStore = createMcpFeatureSettingsStore({ settingsPath, profile: 'default' });
   assert.deepEqual(agyStore.readState().features, {
     image: true,
+    music: true,
     search: true,
     youtube: false,
   });
@@ -1164,6 +1165,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   // Separate profile stays at defaults
   assert.deepEqual(defaultStore.readState().features, {
     image: true,
+    music: true,
     search: true,
     youtube: false,
   });
@@ -1172,6 +1174,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   const agyReloaded = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
   assert.deepEqual(agyReloaded.readState().features, {
     image: false,
+    music: true,
     search: true,
     youtube: true,
   });
@@ -1191,13 +1194,13 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
 
   const corruptProfileState = agyStore.readState();
   assert.equal(corruptProfileState.corrupt, true);
-  assert.deepEqual(corruptProfileState.features, { image: false, search: false, youtube: false });
+  assert.deepEqual(corruptProfileState.features, { image: false, music: false, search: false, youtube: false });
   assert.throws(() => agyStore.setFeature('search', true), { code: 'SETTINGS_CORRUPT' });
   assert.throws(() => agyStore.setDefaultModel('gemini-neon'), { code: 'SETTINGS_CORRUPT' });
   // resetFeatures recovers antigravity (including defaultModel) while preserving valid sibling profile "default"
   const recovered = agyStore.resetFeatures();
   assert.equal(recovered.corrupt, false);
-  assert.deepEqual(recovered.features, { image: true, search: true, youtube: false });
+  assert.deepEqual(recovered.features, { image: true, music: true, search: true, youtube: false });
   assert.equal(recovered.defaultModel, 'auto');
   assert.equal(defaultStore.readState().features.image, false);
 
@@ -1205,7 +1208,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   const corruptPayload = '{corrupt json payload';
   fs.writeFileSync(settingsPath, corruptPayload, { mode: 0o600 });
   assert.equal(agyStore.readState().corrupt, true);
-  assert.deepEqual(agyStore.readState().features, { image: false, search: false, youtube: false });
+  assert.deepEqual(agyStore.readState().features, { image: false, music: false, search: false, youtube: false });
   assert.throws(() => agyStore.setFeature('image', true), { code: 'SETTINGS_CORRUPT' });
   const resetAfterCorrupt = agyStore.resetFeatures();
   assert.equal(resetAfterCorrupt.corrupt, false);
@@ -1352,14 +1355,14 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   assert.deepEqual(byId(1).result.capabilities, { tools: { listChanged: true }, resources: {} });
   assert.deepEqual(
     byId(2).result.tools.map((tool) => tool.name),
-    ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
+    ['ask_gemini', 'gemini_search', 'gemini_generate_image', 'gemini_generate_music', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
   );
   assert.equal(byId(3).result.isError, undefined);
   assert.equal(byId(3).result.structuredContent.features.items.find((f) => f.id === 'image').enabled, false);
   assert.equal(byId(4).result.structuredContent.features.items.find((f) => f.id === 'youtube').enabled, true);
   assert.deepEqual(
     byId(5).result.tools.map((tool) => tool.name),
-    ['ask_gemini', 'gemini_search', 'gemini_youtube', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
+    ['ask_gemini', 'gemini_search', 'gemini_youtube', 'gemini_generate_music', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
   );
 
   // Disabled tool returns [FEATURE_DISABLED] immediately without touching auth

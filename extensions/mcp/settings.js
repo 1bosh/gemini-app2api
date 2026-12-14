@@ -35,6 +35,13 @@ export const FEATURE_DEFINITIONS = Object.freeze([
     defaultEnabled: true,
   }),
   Object.freeze({
+    id: 'music',
+    toolName: 'gemini_generate_music',
+    label: 'Music Generation (Lyria)',
+    description: 'Use Gemini App native Lyria 3.5 to generate full MP3/MP4 music tracks with album cover art.',
+    defaultEnabled: true,
+  }),
+  Object.freeze({
     id: 'search',
     toolName: 'gemini_search',
     label: 'Google Search',
