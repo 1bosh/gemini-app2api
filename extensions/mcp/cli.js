@@ -54,6 +54,13 @@ export async function runMcpCli(
   const auth = authManager ?? createMcpAuthManager({ env });
 
   if (command === 'login') {
+    const allowedLoginFlags = new Set(['--remote', '--accept-terms', '--no-accept-terms']);
+    for (const arg of args) {
+      if (!allowedLoginFlags.has(arg)) {
+        stderr.write(`Unknown argument for \`login\`: ${arg}\n`);
+        return 1;
+      }
+    }
     const remote = args.includes('--remote');
     const explicitAccept = args.includes('--accept-terms');
     const noAccept = args.includes('--no-accept-terms');

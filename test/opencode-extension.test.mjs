@@ -1658,3 +1658,42 @@ test('OpenCode surfaces sanitized upstream grpc-message on NATIVE_PRECONDITION_R
   assert.match(sseText, /Midstream precondition for \[email redacted\]/);
   assert.doesNotMatch(sseText, /alice@example\.com/);
 });
+
+test('OpenCode V2: cancelling login during scoped token exchange aborts before submitting Terms acceptance', async () => {
+  let resolveRefresh;
+  let termsCalls = 0;
+  let observedRefreshSignal = null;
+  const plugin = createGeminiAppOpenCodeV2Plugin({
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=abort-test',
+      done: Promise.resolve({ refreshToken: 'r-abort-1', expiresInSeconds: 3600 }),
+      close() {},
+    }),
+    refreshNativeCredential: async (_cfg, _refresh, opts) => {
+      observedRefreshSignal = opts?.signal ?? null;
+      return await new Promise((resolve) => { resolveRefresh = resolve; });
+    },
+    acceptGoogleMainTerms: async () => { termsCalls++; },
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: async () => ({ email: 'abort@example.com' }),
+  });
+
+  const mock = createMockOpenCodeV2Context();
+  const cleanup = await plugin.setup(mock.ctx);
+  try {
+    const method = mock.oauthMethods.get(PROVIDER_ID)[0];
+    const abortCtrl = new AbortController();
+    const attempt = await method.authorize({ signal: abortCtrl.signal });
+    while (!resolveRefresh) {
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.ok(observedRefreshSignal instanceof AbortSignal, 'refreshNativeCredential must receive loginSignal');
+    abortCtrl.abort(new Error('user cancelled login'));
+    resolveRefresh({ accessToken: 'late-access-token', refreshToken: 'r-abort-1', expiresInSeconds: 3600 });
+    await assert.rejects(attempt.callback, /user cancelled login/);
+    assert.equal(termsCalls, 0, 'cancelled V2 login must not submit native Gemini Terms acceptance');
+  } finally {
+    await cleanup();
+  }
+});

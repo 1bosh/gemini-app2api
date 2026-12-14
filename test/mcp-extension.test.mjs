@@ -660,6 +660,50 @@ test('MCP CLI --version, --help, and unknown command return expected exit codes'
   assert.match(bad.err, /Unknown command/);
 });
 
+test('MCP CLI login validates flags strictly so malformed opt-out flags fail closed before OAuth', async () => {
+  const calls = [];
+  const authManager = {
+    login: async (opts) => {
+      calls.push({ remote: opts.remote, acceptTerms: opts.acceptTerms });
+      return { subscriptionTier: 'pro', accountEmail: 'dev@example.com', authPath: '/tmp/auth.json' };
+    },
+  };
+  const run = async (argv) => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let out = '', err = '';
+    stdout.on('data', (c) => { out += c.toString('utf8'); });
+    stderr.on('data', (c) => { err += c.toString('utf8'); });
+    const code = await runMcpCli(argv, { stdout, stderr, env: {}, authManager });
+    return { code, out, err };
+  };
+
+  assert.equal((await run(['login'])).code, 0);
+  assert.equal((await run(['login', '--no-accept-terms'])).code, 0);
+  assert.equal((await run(['login', '--remote', '--accept-terms'])).code, 0);
+  assert.deepEqual(calls, [
+    { remote: false, acceptTerms: true },
+    { remote: false, acceptTerms: false },
+    { remote: true, acceptTerms: true },
+  ]);
+
+  const conflict = await run(['login', '--accept-terms', '--no-accept-terms']);
+  assert.equal(conflict.code, 1);
+  assert.match(conflict.err, /Cannot combine --accept-terms and --no-accept-terms/);
+
+  for (const badArgv of [
+    ['login', '--accept-terms=false'],
+    ['login', '--no-accept-term'],
+    ['login', '--no-accept-terms=true'],
+    ['login', '--accept-terms', 'false'],
+  ]) {
+    const res = await run(badArgv);
+    assert.equal(res.code, 1, `expected failure for ${badArgv.join(' ')}`);
+    assert.match(res.err, /Unknown argument for `login`/);
+  }
+  assert.equal(calls.length, 3, 'invalid or conflicting login flags must never invoke auth.login');
+});
+
 test('MCP gemini_quota retries GetUserStatus once on SUBSCRIPTION_AUTH_REJECTED and auth refresh drops un-provenanced legacy tier on outage', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-sub-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

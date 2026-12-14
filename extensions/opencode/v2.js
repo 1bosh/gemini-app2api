@@ -478,25 +478,37 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
 
       // Pure credential builder — NEVER mutates activeTier/tierState directly, because the login or
       // refreshed credential may belong to a secondary saved account or precede credential.switched.
-      async function finalizeOAuthCredential(config, tokens, previousMetadata = {}) {
+      async function finalizeOAuthCredential(config, tokens, previousMetadata = {}, { signal } = {}) {
+        const throwIfAborted = () => {
+          if (signal?.aborted) {
+            throw (signal.reason instanceof Error
+              ? signal.reason
+              : Object.assign(new Error('Google OAuth login cancelled'), { code: 'LOGIN_CANCELLED' }));
+          }
+        };
+        throwIfAborted();
         if (!tokens || typeof tokens.refreshToken !== 'string' || !tokens.refreshToken) {
           throw new Error('Google OAuth login did not return a refresh token');
         }
-        const scoped = await refreshNativeCredential(config, tokens.refreshToken);
+        const scoped = await refreshNativeCredential(config, tokens.refreshToken, ...(signal ? [{ signal }] : []));
+        throwIfAborted();
         if (!scoped?.accessToken) {
           throw new Error('Google OAuth token exchange did not return an access token');
         }
         if (acceptTerms === true) {
           try {
-            await acceptGoogleMainTerms(scoped.accessToken, { timeoutMs: 15_000 });
-          } catch {
+            await acceptGoogleMainTerms(scoped.accessToken, { ...(signal ? { signal } : {}), timeoutMs: 15_000 });
+          } catch (err) {
+            if (signal?.aborted) throw err;
             // Non-fatal: accounts with already-accepted terms proceed cleanly.
           }
+          throwIfAborted();
         }
         const [tier, accountId] = await Promise.all([
-          detectSubscriptionTier(scoped.accessToken),
+          detectSubscriptionTier(scoped.accessToken, ...(signal ? [{ signal }] : [])),
           detectAccountId(scoped.accessToken),
         ]);
+        throwIfAborted();
         const refresh = scoped.refreshToken || tokens.refreshToken;
         const priorTier = verifiedMetaTier(previousMetadata);
         const resolvedTier = tier !== 'unknown' ? tier : (priorTier || 'unknown');
@@ -841,7 +853,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
               const callback = (async () => {
                 try {
                   const tokens = await session.done;
-                  return await finalizeOAuthCredential(config, tokens);
+                  return await finalizeOAuthCredential(config, tokens, {}, { signal: loginSignal });
                 } finally {
                   activeLoginSessions.delete(session);
                   try { session.close('LOGIN_CLEANUP'); } catch {}
