@@ -13,6 +13,7 @@ import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.m
 import { resolveOAuthConfig } from '../pi/auth.js';
 import { PROVIDER_ID, PROVIDER_NAME, buildOpenCodeV2Models, isModelExcludedForTier } from './models.js';
 import { createOpenCodeFetch } from './fetch.js';
+import { resolveOpenCodeAcceptTerms } from './auth.js';
 
 export const OPENCODE_V2_PLUGIN_ID = 'opencode-gemini-app';
 export const OPENCODE_V2_OAUTH_METHOD_ID = 'google-gemini-oauth';
@@ -410,7 +411,7 @@ export async function startOpenCodeV2Bridge({
 export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
   const {
     env = process.env,
-    acceptTerms = env?.GEMINI_OPENCODE_ACCEPT_TERMS === '1',
+    acceptTerms = resolveOpenCodeAcceptTerms(env),
     startLoopbackLogin = defaultStartLoopbackLogin,
     refreshNativeCredential = defaultRefreshNativeCredential,
     acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
@@ -818,7 +819,9 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
             method: {
               id: OPENCODE_V2_OAUTH_METHOD_ID,
               type: 'oauth',
-              label: 'Google Gemini OAuth (Browser or Paste Redirect URL)',
+              label: acceptTerms
+                ? 'Google Gemini OAuth (Browser or Paste Redirect URL — accepts native Gemini Terms)'
+                : 'Google Gemini OAuth (Browser or Paste Redirect URL)',
             },
             authorize: async (input) => {
               const config = resolveOAuthConfig({ defaultProfile, env });
@@ -848,8 +851,9 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
               callback.catch(() => {});
               return {
                 url: authUrl,
-                instructions:
-                  'Complete Google sign-in in your browser, or paste the full localhost redirect URL (containing code=...) if running remotely. Sign-in does not auto-accept native Gemini Terms of Service (web acceptance at https://gemini.google.com/ may not cover the native mobile endpoint); to opt in, start OpenCode with GEMINI_OPENCODE_ACCEPT_TERMS=1 before running /connect.',
+                instructions: acceptTerms
+                  ? 'Complete Google sign-in in your browser, or paste the full localhost redirect URL (containing code=...) if running remotely. Completing sign-in also accepts native Gemini Terms of Service on your behalf (set GEMINI_OPENCODE_ACCEPT_TERMS=0 to opt out).'
+                  : 'Complete Google sign-in in your browser, or paste the full localhost redirect URL (containing code=...) if running remotely. Native Gemini Terms of Service acceptance is disabled (GEMINI_OPENCODE_ACCEPT_TERMS=0).',
                 mode: 'auto',
                 callback,
                 async submit(redirect) {
