@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="agy-gemini-app" width="112" />
+</p>
+
 # `agy-gemini-app` — Gemini App Bridge Plugin for Antigravity
 
 Single-account, zero-server Antigravity plugin backed by [`mcp-gemini-app`](../mcp/README.md). Works in **Antigravity App (2.0)**, **Antigravity IDE**, and **`agy` CLI**.

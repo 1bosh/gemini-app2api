@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="extensions/antigravity/assets/logo.png" alt="Gemini App2API" width="120" />
+
 # Gemini App2API
 
 **你的開發工具、你的 Gemini 訂閱帳戶、零依賴原生 HTTP/2。**

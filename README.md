@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="extensions/antigravity/assets/logo.png" alt="Gemini App2API" width="120" />
+
 # Gemini App2API
 
 **Your coding agents. Your Gemini subscriptions. Zero-dependency native HTTP/2.**

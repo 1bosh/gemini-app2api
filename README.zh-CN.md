@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="extensions/antigravity/assets/logo.png" alt="Gemini App2API" width="120" />
+
 # Gemini App2API
 
 **你的编码 Agent、你的 Gemini 订阅账户、零依赖原生 HTTP/2。**
