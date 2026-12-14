@@ -45,6 +45,7 @@ import {
   runNativeImageGeneration,
   downloadGeneratedImage as defaultDownloadGeneratedImage,
   MAX_IMAGE_GEN_PROMPT_BYTES,
+  MAX_IMAGE_GEN_REFERENCE_IMAGES,
   MAX_HTTP_MCP_INLINE_IMAGE_BYTES,
 } from './native-image-generation.mjs';
 const uiRoot = new URL("../admin-v2/", import.meta.url);
@@ -242,7 +243,7 @@ export function errorPayload(error) {
         : code === 'MALFORMED_TOOL_CALL' && toolProtocolReason === 'hallucinated_caller_result' ? `${code}: upstream emitted a synthetic caller tool result marker. No tool call was released.`
         : code === 'MALFORMED_TOOL_CALL' && toolProtocolReason ? `${code}: invalid ${toolProtocolReason} layout. No tool call was released.`
         : code === 'UNSUPPORTED_PARAMETER' && param ? `UNSUPPORTED_PARAMETER: ${param}`
-        : code === 'UNSUPPORTED_MODEL' ? 'UNSUPPORTED_MODEL: supported models are gemini-neon, gemini-carbon, gemini-hydrogen, gemini-flash-lite (alias: gemini-argon -> gemini-neon)'
+        : code === 'UNSUPPORTED_MODEL' ? (typeof error?.publicMessage === 'string' && error.publicMessage.length > 0 ? `${code}: ${error.publicMessage}` : 'UNSUPPORTED_MODEL: supported models are gemini-neon, gemini-carbon, gemini-hydrogen, gemini-flash-lite (alias: gemini-argon -> gemini-neon)')
         : code === 'NATIVE_UPSTREAM_UNAVAILABLE' ? 'NATIVE_UPSTREAM_UNAVAILABLE: upstream Google service temporarily unavailable (HTTP 503 / gRPC UNAVAILABLE)'
         : code === 'SERVER_SHUTDOWN' ? 'SERVER_SHUTDOWN: gateway is restarting; retry the request'
         : code === 'IMAGE_COUNT_EXCEEDED' ? 'IMAGE_COUNT_EXCEEDED: Request exceeds the context window image/media attachment limit (context_length_exceeded). Reduce attached files or compact conversation history, or raise maxRequestImages in gateway settings.'
@@ -282,6 +283,10 @@ function json(res, value, status = 200, extraHeaders = null) {
 function effectiveMaxImages(settings) {
   const limit = settings?.maxRequestImages;
   return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+}
+function effectiveImageGenMaxRefs(settings) {
+  const opMax = effectiveMaxImages(settings);
+  return opMax !== undefined ? Math.min(opMax, MAX_IMAGE_GEN_REFERENCE_IMAGES) : MAX_IMAGE_GEN_REFERENCE_IMAGES;
 }
 async function readJson(req, limit, { distinguishNonObject = false, budget = null } = {}) {
   if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""))
@@ -1010,10 +1015,14 @@ export function createGateway({
     if (closing) throw fault("SERVER_SHUTDOWN", 503);
     const settings = store.settings();
     if (active >= settings.maxConcurrent) throw fault("GATEWAY_BUSY", 429);
+    if (!preNormalized && body) assertPromptByteLimit(body);
     const maxPromptBytes = settings.maxPromptBytes > 0
       ? Math.min(settings.maxPromptBytes, MAX_IMAGE_GEN_PROMPT_BYTES)
       : MAX_IMAGE_GEN_PROMPT_BYTES;
-    const normalized = preNormalized ?? normalizeImageGenerationRequest(body, { maxPromptBytes });
+    const normalized = preNormalized ?? normalizeImageGenerationRequest(body, {
+      maxPromptBytes,
+      maxReferenceImages: effectiveImageGenMaxRefs(settings),
+    });
 
     active++;
     totalRequests++;
@@ -1682,10 +1691,14 @@ export function createGateway({
           const settings = store.settings();
           const body = await readJson(req, settings.maxBodyBytes, { budget: bodyBudget });
           if (req.aborted || res.destroyed) return;
+          assertPromptByteLimit(body);
           const maxPromptBytes = settings.maxPromptBytes > 0
             ? Math.min(settings.maxPromptBytes, MAX_IMAGE_GEN_PROMPT_BYTES)
             : MAX_IMAGE_GEN_PROMPT_BYTES;
-          const normalized = normalizeImageGenerationRequest(body, { maxPromptBytes });
+          const normalized = normalizeImageGenerationRequest(body, {
+            maxPromptBytes,
+            maxReferenceImages: effectiveImageGenMaxRefs(settings),
+          });
           const result = await executeImageGeneration(req, res, body, { owner, normalized });
           return json(res, {
             created: result.created,
@@ -1884,6 +1897,7 @@ export function createGateway({
                 const normalized = normalizeGeminiGenerateImageArgs(args, {
                   allowOutputPath: false,
                   maxPromptBytes,
+                  maxReferenceImages: effectiveImageGenMaxRefs(settings),
                 });
                 const result = await executeImageGeneration(req, res, null, {
                   owner,
@@ -1934,9 +1948,10 @@ export function createGateway({
                 mcpShutdownError = err;
               }
               const code = err?.code ? `[${err.code}] ` : "";
+              const msg = err?.publicMessage || err?.message || "Tool execution failed";
               return {
                 isError: true,
-                content: [{ type: "text", text: `${code}${err?.message || "Tool execution failed"}` }],
+                content: [{ type: "text", text: `${code}${msg}` }],
               };
             }
           },
@@ -1975,7 +1990,7 @@ export function createGateway({
         error.status <= 599
           ? error.status
           : 500;
-      const extraHeaders = status === 413
+      const extraHeaders = status === 413 || error?.generationCommitted === true
         ? { "X-Should-Retry": "false" }
         : (Number.isInteger(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
           ? { "Retry-After": String(error.retryAfterSeconds) }

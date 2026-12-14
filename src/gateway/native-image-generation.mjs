@@ -614,12 +614,22 @@ export async function generateNativeImageAsset(
         endEvent = ev;
       }
     }
+  } catch (err) {
+    if (latestImages.length > 0 && err && typeof err === 'object') {
+      err.generationCommitted = true;
+    }
+    throw err;
   } finally {
     try { turn.cancel?.(); } catch {}
   }
 
   const terminalError = classifyNativeTurnEnd(endEvent, { signal });
-  if (terminalError) throw terminalError;
+  if (terminalError) {
+    if (latestImages.length > 0 && typeof terminalError === 'object') {
+      terminalError.generationCommitted = true;
+    }
+    throw terminalError;
+  }
 
   if (!latestImages.length) {
     if (hadMalformedFrame) {

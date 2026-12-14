@@ -8,6 +8,7 @@ import { runNativeToolTurn } from '../../src/gateway/native-search-diagnostic.mj
 import {
   runNativeImageGeneration,
   downloadGeneratedImage as defaultDownloadGeneratedImage,
+  MAX_IMAGE_GEN_REFERENCE_IMAGES,
 } from '../../src/gateway/native-image-generation.mjs';
 import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
@@ -118,6 +119,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
           accept_terms: { type: 'boolean' },
           confirmed: { type: 'boolean' },
           expected_account_epoch: { type: 'integer', minimum: 0 },
+          expected_server_instance_id: { type: 'string' },
           flow_id: { type: 'string' },
           callback_url: { type: 'string' },
           feature: {
@@ -143,6 +145,13 @@ function eligibleModelsForTier(tier, subscriptionRpc) {
   if (confirmed === 'free') return ['gemini-auto'];
   if (confirmed === 'unknown') return [];
   return ALLOWED_DIRECT_MODELS.filter((model) => !isModelExcludedForTier(model, confirmed));
+}
+
+function autoResolvedModelForTier(tier, subscriptionRpc) {
+  const confirmed = subscriptionRpc === 'GetUserStatus' ? tier : 'unknown';
+  if (confirmed === 'unknown') return null;
+  if (confirmed === 'free') return 'gemini-auto';
+  return isModelExcludedForTier('gemini-neon', confirmed) ? 'gemini-hydrogen' : 'gemini-neon';
 }
 
 function toStructuredQuotaRows(usageInfo) {
@@ -321,13 +330,13 @@ async function readLocalImageBoundedAsync(filePath) {
   }
 }
 
-function validateImageEntryList(images) {
+function validateImageEntryList(images, { maxImages = MAX_MCP_TOOL_IMAGES } = {}) {
   if (images === undefined) return null;
   if (!Array.isArray(images)) {
     throw Object.assign(new Error('`images` must be an array'), { code: 'INVALID_ARGUMENTS' });
   }
-  if (images.length > MAX_MCP_TOOL_IMAGES) {
-    throw Object.assign(new Error(`Too many images (max ${MAX_MCP_TOOL_IMAGES})`), { code: 'IMAGE_COUNT_EXCEEDED' });
+  if (images.length > maxImages) {
+    throw Object.assign(new Error(`Too many images (max ${maxImages})`), { code: 'IMAGE_COUNT_EXCEEDED' });
   }
   return images;
 }
@@ -416,7 +425,7 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
   const upstreamMessage = extractSafeUpstreamMessage(err, { singleLine: true });
   if (code === 'NATIVE_PRECONDITION_REQUIRED') {
     const detail = upstreamMessage ? ` (upstream: ${upstreamMessage})` : '';
-    return `Google rejected the request (${code})${detail}. Click "Accept Gemini Terms" in the Gemini App panel or reconnect with \`${loginCommand} --accept-terms\` if native Gemini Terms of Service have not been accepted.`;
+    return `Google rejected the request (${code})${detail}. Click "Accept terms" in the Gemini App panel or reconnect with \`${loginCommand} --accept-terms\` if native Gemini Terms of Service have not been accepted.`;
   }
   const msg = err?.publicMessage || err?.message || String(err || 'Unknown error');
   const base = code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
@@ -517,6 +526,8 @@ export function createMcpToolHandlers({
   const youtubeEnabled = enableYoutube === true;
   const usageFetch = fetchGoogleUsageInfo || defaultFetchGoogleUsageInfo;
   const subFetch = fetchGoogleSubscription || (fetchGoogleUsageInfo ? null : defaultFetchGoogleSubscription);
+  const serverInstanceId = crypto.randomBytes(8).toString('hex');
+  let accountStateSeq = 0;
   const imageBlobCache = createImageBlobCache();
   const toolsChangedListeners = new Set();
   const emitToolsChanged = () => {
@@ -908,12 +919,17 @@ export function createMcpToolHandlers({
       const retrySub = await fetchSubOnly(refreshed.access);
       quota = { ...quota, subscriptionInfo: retrySub.subscriptionInfo };
     }
+    const liveTier = quota.subscriptionInfo?.tier;
+    if (typeof liveTier === 'string' && liveTier && liveTier !== 'unknown') {
+      authManager.recordVerifiedSubscription?.(liveTier, { expectedAccountEpoch: cred.accountEpoch });
+    }
     return { ...quota, accountEpoch: cred.accountEpoch };
   }
 
   function buildAccountStructuredState({
     quota = null,
     quotaError = null,
+    quotaErrorEpoch = undefined,
     notice = null,
     noticeKind = 'info',
     errorMessage = null,
@@ -926,6 +942,13 @@ export function createMcpToolHandlers({
       (st.accountEpoch === undefined || quota.accountEpoch === undefined || quota.accountEpoch === st.accountEpoch),
     );
     const matchedQuota = quotaMatchesEpoch ? quota : null;
+    const quotaErrorMatchesEpoch = Boolean(
+      quotaError &&
+      st.signedIn &&
+      (st.accountEpoch === undefined || quotaErrorEpoch === undefined || quotaErrorEpoch === st.accountEpoch),
+    );
+    const matchedQuotaError = quotaErrorMatchesEpoch ? quotaError : null;
+    const quotaIncluded = Boolean(matchedQuota || matchedQuotaError);
     const tier = matchedQuota?.subscriptionInfo?.tier && matchedQuota.subscriptionInfo.tier !== 'unknown'
       ? matchedQuota.subscriptionInfo.tier
       : (st.subscriptionTier || 'unknown');
@@ -935,10 +958,12 @@ export function createMcpToolHandlers({
     const tierLabel = SUBSCRIPTION_LABELS[tier] || (tier === 'unknown' ? 'Unknown' : tier);
     const derivedError =
       errorMessage ||
-      (!st.pendingLogin && st.lastLoginOutcome && (st.lastLoginOutcome.state === 'failed' || st.lastLoginOutcome.state === 'expired')
+      (!notice && !st.signedIn && !st.pendingLogin && st.lastLoginOutcome && (st.lastLoginOutcome.state === 'failed' || st.lastLoginOutcome.state === 'expired')
         ? st.lastLoginOutcome.errorMessage || 'Google OAuth sign-in did not complete.'
         : null);
     return {
+      stateSeq: ++accountStateSeq,
+      serverInstanceId,
       signedIn: Boolean(st.signedIn),
       readOnlyExternal: Boolean(st.readOnlyExternal),
       accountEpoch: typeof st.accountEpoch === 'number' ? st.accountEpoch : 0,
@@ -949,9 +974,12 @@ export function createMcpToolHandlers({
       subscriptionTier: tier,
       tierLabel,
       tierConfirmed: subRpc === 'GetUserStatus' && tier !== 'unknown',
+      availableModels: [...ALLOWED_DIRECT_MODELS],
       eligibleModels: st.signedIn ? eligibleModelsForTier(tier, subRpc) : [],
+      autoResolvedModel: st.signedIn ? autoResolvedModelForTier(tier, subRpc) : null,
+      quotaIncluded,
       quotaRows: matchedQuota ? toStructuredQuotaRows(matchedQuota.usageInfo) : [],
-      quotaError: quotaError || null,
+      quotaError: matchedQuotaError || null,
       quotaUpdatedAt: matchedQuota ? new Date().toISOString() : null,
       pendingLogin: st.pendingLogin || null,
       lastLoginOutcome: st.lastLoginOutcome || null,
@@ -970,7 +998,7 @@ export function createMcpToolHandlers({
     const rawImages = Array.isArray(args?.images) ? args.images : undefined;
     let loadedImages;
     if (rawImages !== undefined) {
-      const list = validateImageEntryList(rawImages);
+      const list = validateImageEntryList(rawImages, { maxImages: MAX_IMAGE_GEN_REFERENCE_IMAGES });
       loadedImages = [];
       for (const item of list) {
         const entry = parseImageEntry(item);
@@ -1196,7 +1224,12 @@ export function createMcpToolHandlers({
     } else {
       await backfillEmail;
     }
-    const structuredContent = buildAccountStructuredState({ quota, quotaError, includeLoginUrl: false });
+    const structuredContent = buildAccountStructuredState({
+      quota,
+      quotaError,
+      quotaErrorEpoch: st.accountEpoch,
+      includeLoginUrl: false,
+    });
     const quotaMatched = Boolean(quota && structuredContent.quotaUpdatedAt);
     const emailPrefix = structuredContent.accountEmail ? `Account: ${structuredContent.accountEmail}\n` : '';
     const emailClause = structuredContent.accountEmail ? ` as ${structuredContent.accountEmail}` : '';
@@ -1220,6 +1253,12 @@ export function createMcpToolHandlers({
     }
     if (action === 'set_default_model') {
       const modelId = typeof args?.model === 'string' ? args.model.trim() : '';
+      if (!modelId) {
+        throw Object.assign(
+          new Error(`Invalid default model. Supported values: ${ALLOWED_WORKER_DEFAULT_MODELS.join(', ')}`),
+          { code: 'INVALID_MODEL' },
+        );
+      }
       const next = settingsStore.setDefaultModel(modelId);
       const label = next.defaultModel === DEFAULT_WORKER_MODEL_AUTO ? 'Auto (by plan)' : next.defaultModel;
       const structuredContent = buildAccountStructuredState({
@@ -1243,6 +1282,17 @@ export function createMcpToolHandlers({
         throw Object.assign(new Error('Expected account snapshot (`expected_account_epoch`) is required to confirm Terms of Service acceptance.'), {
           code: 'INVALID_TOS_CONSENT',
         });
+      }
+      if (
+        args?.expected_server_instance_id !== undefined &&
+        args.expected_server_instance_id !== serverInstanceId
+      ) {
+        const msg = 'MCP server reconnected since this panel loaded. Review the active account and confirm again if needed.';
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `[OAUTH_ACCOUNT_CHANGED] ${msg}` }],
+          structuredContent: buildAccountStructuredState({ errorMessage: msg }),
+        };
       }
       if (typeof authManager.acceptTermsNow !== 'function') {
         throw Object.assign(new Error('Gemini Terms of Service acceptance is unavailable.'), {
@@ -1354,6 +1404,7 @@ export function createMcpToolHandlers({
       const structuredContent = buildAccountStructuredState({
         quota,
         quotaError,
+        quotaErrorEpoch: stAfterLogin.accountEpoch,
         notice: signedInNotice,
         noticeKind: 'ok',
       });
@@ -1363,6 +1414,26 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'logout') {
+      if (
+        args?.expected_server_instance_id !== undefined &&
+        args.expected_server_instance_id !== serverInstanceId
+      ) {
+        const msg = 'MCP server reconnected since this panel loaded. Review the active account and confirm sign-out again if needed.';
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `[OAUTH_ACCOUNT_CHANGED] ${msg}` }],
+          structuredContent: buildAccountStructuredState({ errorMessage: msg }),
+        };
+      }
+      const expectedAccountEpoch = args?.expected_account_epoch;
+      if (
+        expectedAccountEpoch !== undefined &&
+        (!Number.isSafeInteger(expectedAccountEpoch) || expectedAccountEpoch < 0)
+      ) {
+        throw Object.assign(new Error('Invalid expected account snapshot (`expected_account_epoch`) for sign-out.'), {
+          code: 'INVALID_ACCOUNT_SNAPSHOT',
+        });
+      }
       const st = typeof authManager.status === 'function' ? authManager.status() : { signedIn: false };
       if (st.readOnlyExternal) {
         const msg = 'Cannot sign out of a read-only external auth file (GEMINI_MCP_AUTH_PATH).';
@@ -1372,7 +1443,24 @@ export function createMcpToolHandlers({
           structuredContent: buildAccountStructuredState({ errorMessage: msg }),
         };
       }
-      authManager.logout?.();
+      try {
+        authManager.logout?.(
+          expectedAccountEpoch !== undefined ? { expectedAccountEpoch } : undefined,
+        );
+      } catch (err) {
+        if (err?.code === 'OAUTH_ACCOUNT_CHANGED' || err?.code === 'OAUTH_LOGGED_OUT') {
+          const msg =
+            err.code === 'OAUTH_LOGGED_OUT'
+              ? 'Google Gemini session was already signed out.'
+              : 'Active Google account changed before sign-out completed. Review the active account and confirm again if needed.';
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `[${err.code}] ${msg}` }],
+            structuredContent: buildAccountStructuredState({ errorMessage: msg }),
+          };
+        }
+        throw err;
+      }
       const structuredContent = buildAccountStructuredState({
         notice: 'Signed out of Google Gemini.',
         noticeKind: 'info',
@@ -1403,7 +1491,7 @@ export function createMcpToolHandlers({
         content: [
           {
             type: 'text',
-            text: '[FEATURE_DISABLED] (NATIVE_YOUTUBE_DISABLED) YouTube Summary is disabled in Gemini App settings. Enable it in the Gemini App panel under Features (or set GEMINI_MCP_NATIVE_YOUTUBE=1 / --enable-youtube).',
+            text: '[FEATURE_DISABLED] (NATIVE_YOUTUBE_DISABLED) YouTube Summary is disabled in Gemini App settings. Enable it in the Gemini App panel under Tool Routing (or set GEMINI_MCP_NATIVE_YOUTUBE=1 / --enable-youtube).',
           },
         ],
       };
@@ -1413,7 +1501,7 @@ export function createMcpToolHandlers({
       content: [
         {
           type: 'text',
-          text: `[FEATURE_DISABLED] ${def.label} is disabled in Gemini App settings. Enable it in the Gemini App panel under Features, or fall back to built-in tools.`,
+          text: `[FEATURE_DISABLED] ${def.label} is disabled in Gemini App settings. Enable it in the Gemini App panel under Tool Routing, or fall back to built-in tools.`,
         },
       ],
     };

@@ -1734,3 +1734,248 @@ test('MCP App post-login accept_terms requires explicit UI confirmation, persist
   );
   assert.equal(retryAttempt, 2);
 });
+
+test('Review regressions: quota preservation, verified tier sync, logout/login CAS, and strict model validation', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-mcp-review-reg-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const authPath = path.join(dir, 'auth.json');
+  const settingsPath = path.join(dir, 'settings.json');
+
+  // 1. Start with managed auth recording Pro, while live GetUserStatus now reports Plus
+  writeStoredCredential(authPath, {
+    refresh: 'ref-tier-sync-a',
+    access: 'tok-tier-sync-a',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'pro',
+    subscriptionRpc: 'GetUserStatus',
+    accountEmail: 'sync@example.com',
+  });
+
+  let liveTier = 'plus';
+  let capturedModeCategory = null;
+  let capturedOpenTurnCount = 0;
+  const auth = createMcpAuthManager({
+    authPath,
+    env: {},
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-sub') }),
+    decodeSubscription: () => ({ tier: liveTier }),
+  });
+  t.after(() => auth.dispose());
+  const settingsStore = createMcpFeatureSettingsStore({
+    settingsPath,
+    profile: 'antigravity',
+    persist: true,
+  });
+  const handlers = createMcpToolHandlers({
+    authManager: auth,
+    featureSettings: settingsStore,
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('mock-usage') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock-sub') }),
+    decodeUsageInfo: () => ({ usageRows: [{ label: 'Rolling Window', providerPercent: 30, percentMeaning: 'used' }] }),
+    decodeSubscription: () => ({ tier: liveTier }),
+    openTurn: (_token, opts) => {
+      capturedOpenTurnCount += 1;
+      capturedModeCategory = opts.modeCategory;
+      return {
+        events: (async function* () {
+          yield { type: 'end', grpcStatus: '0', httpStatus: 200 };
+        })(),
+        cancel() {},
+      };
+    },
+  });
+  t.after(() => handlers.dispose());
+  const server = createMcpServer({ toolHandlers: handlers, version: '0.1.17' });
+  await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  });
+
+  // Live refresh_quota syncs Plus back into authManager and sets quotaIncluded: true + stateSeq
+  const refreshRes = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'refresh_quota' } },
+  });
+  const s1 = refreshRes.result.structuredContent;
+  assert.equal(s1.quotaIncluded, true);
+  assert.equal(s1.quotaRows.length, 1);
+  assert.equal(s1.subscriptionTier, 'plus');
+  assert.equal(s1.autoResolvedModel, 'gemini-hydrogen');
+  assert.ok(Array.isArray(s1.availableModels) && s1.availableModels.includes('gemini-neon'));
+  assert.equal(typeof s1.stateSeq, 'number');
+  assert.equal(typeof s1.serverInstanceId, 'string');
+  assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).subscriptionTier, 'plus');
+
+  // Settings toggle does NOT claim quotaIncluded and increments stateSeq monotonically; tier stays Plus
+  const toggleRes = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'set_feature', feature: 'search', enabled: false } },
+  });
+  const s2 = toggleRes.result.structuredContent;
+  assert.equal(s2.quotaIncluded, false);
+  assert.ok(s2.stateSeq > s1.stateSeq);
+  assert.equal(s2.subscriptionTier, 'plus');
+  assert.equal(s2.autoResolvedModel, 'gemini-hydrogen');
+
+  // Calling ask_gemini without explicit model now routes to gemini-hydrogen (modeCategory 1), not Neon (modeCategory 3)
+  await handlers.callTool('ask_gemini', { prompt: 'hello' }).catch(() => {});
+  assert.equal(capturedOpenTurnCount, 1);
+  assert.equal(capturedModeCategory, 1);
+
+  // Reverse sync: Plus -> Pro recovers Neon routing (modeCategory 3)
+  liveTier = 'pro';
+  await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'refresh_quota' } },
+  });
+  assert.equal(auth.status().subscriptionTier, 'pro');
+  await handlers.callTool('ask_gemini', { prompt: 'hello again' }).catch(() => {});
+  assert.equal(capturedOpenTurnCount, 2);
+  assert.equal(capturedModeCategory, 3);
+
+  // 2. set_default_model rejects missing or non-string model instead of resetting to auto
+  await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'set_default_model', model: 'gemini-carbon' } },
+  });
+  assert.equal(settingsStore.readState().defaultModel, 'gemini-carbon');
+  const badModelRes = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: { name: 'gemini_account_ui_action', arguments: { action: 'set_default_model' } },
+  });
+  assert.equal(badModelRes.result.isError, true);
+  assert.match(badModelRes.result.content[0].text, /INVALID_MODEL/);
+  assert.equal(settingsStore.readState().defaultModel, 'gemini-carbon');
+
+  // 3. logout rejects stale expected_server_instance_id or stale expected_account_epoch without deleting Account B
+  const staleServerLogout = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/call',
+    params: {
+      name: 'gemini_account_ui_action',
+      arguments: {
+        action: 'logout',
+        expected_account_epoch: auth.status().accountEpoch,
+        expected_server_instance_id: 'old-server-id',
+      },
+    },
+  });
+  assert.equal(staleServerLogout.result.isError, true);
+  assert.match(staleServerLogout.result.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.equal(fs.existsSync(authPath), true);
+
+  const epochBeforeExternalSwitch = auth.status().accountEpoch;
+  writeStoredCredential(authPath, {
+    refresh: 'ref-account-b-logout',
+    access: 'tok-account-b-logout',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'pro',
+    subscriptionRpc: 'GetUserStatus',
+    accountEmail: 'b@example.com',
+  });
+  const staleEpochLogout = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'tools/call',
+    params: {
+      name: 'gemini_account_ui_action',
+      arguments: {
+        action: 'logout',
+        expected_account_epoch: epochBeforeExternalSwitch,
+        expected_server_instance_id: s1.serverInstanceId,
+      },
+    },
+  });
+  assert.equal(staleEpochLogout.result.isError, true);
+  assert.match(staleEpochLogout.result.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).accountEmail, 'b@example.com');
+
+  // 4. Cross-process pending OAuth login CAS: Process A must NOT overwrite Process B's newer login
+  const casAuthPath = path.join(dir, 'cas-auth.json');
+  let resolveFlowA;
+  const authA = createMcpAuthManager({
+    authPath: casAuthPath,
+    env: {},
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=flowA',
+      done: new Promise((resolve) => { resolveFlowA = resolve; }),
+      completeCallbackUrl: async () => {},
+      close() {},
+    }),
+    refreshNativeCredential: async (_cfg, refresh) => ({
+      accessToken: `access-${refresh}`,
+      refreshToken: refresh,
+      expiresInSeconds: 3600,
+    }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('mock') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  t.after(() => authA.dispose());
+  const flowA = await authA.beginLogin();
+  assert.equal(flowA.state, 'pending');
+  // Process B completes a fresh login on the same authPath while Flow A is still pending
+  writeStoredCredential(casAuthPath, {
+    refresh: 'ref-process-b',
+    access: 'tok-process-b',
+    expires: Date.now() + 600_000,
+    subscriptionTier: 'ultra',
+    subscriptionRpc: 'GetUserStatus',
+    accountEmail: 'process.b@example.com',
+    loginId: 'login-b-id',
+  });
+  resolveFlowA({ refreshToken: 'ref-process-a', expiresInSeconds: 3600 });
+  // Wait for flowA completion handler to finish
+  for (let i = 0; i < 50 && authA.getLoginFlow(flowA.flowId)?.state !== 'failed'; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(authA.getLoginFlow(flowA.flowId)?.state, 'failed');
+  assert.equal(authA.getLoginFlow(flowA.flowId)?.errorCode, 'OAUTH_ACCOUNT_CHANGED');
+  assert.equal(JSON.parse(fs.readFileSync(casAuthPath, 'utf8')).accountEmail, 'process.b@example.com');
+
+  // 5. External auth file verified subscription stays memory-only (never touches disk or creates .lock)
+  const extPath = path.join(dir, 'external-pi-auth.json');
+  const extInitial = JSON.stringify({
+    'gemini-app': {
+      refresh: 'ref-ext-tier',
+      access: 'tok-ext-tier',
+      expires: Date.now() + 600_000,
+    },
+  });
+  fs.writeFileSync(extPath, extInitial, { mode: 0o600 });
+  const extAuth = createMcpAuthManager({ authPath: extPath, env: {} });
+  t.after(() => extAuth.dispose());
+  const extEpoch = extAuth.status().accountEpoch;
+  assert.equal(extAuth.recordVerifiedSubscription('plus', { expectedAccountEpoch: extEpoch }), true);
+  assert.equal(extAuth.status().subscriptionTier, 'plus');
+  assert.equal(extAuth.status().subscriptionRpc, 'GetUserStatus');
+  assert.equal(fs.readFileSync(extPath, 'utf8'), extInitial);
+  assert.equal(fs.existsSync(`${extPath}.lock`), false);
+
+  // 6. UI HTML uses server-driven models/snapshots without duplicated model tables
+  const html = (await server.handleMessage({ jsonrpc: '2.0', id: 99, method: 'resources/read', params: { uri: 'ui://gemini-app/account.html' } }))
+    .result.contents[0].text;
+  assert.match(html, /stateSeq/);
+  assert.match(html, /quotaIncluded/);
+  assert.match(html, /confirmTermsSnapshot/);
+  assert.match(html, /confirmLogoutSnapshot/);
+  assert.match(html, /expected_server_instance_id/);
+  assert.match(html, /activePendingFlowHasUrl/);
+  assert.doesNotMatch(html, /ALL_MODEL_OPTIONS/);
+  assert.doesNotMatch(html, /tierAutoDefaultModel/);
+});

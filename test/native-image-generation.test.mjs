@@ -559,6 +559,7 @@ test('Gateway POST /v1/images/generations and POST /mcp enforce prompt limit, ou
   const gw = createGateway({
     store,
     accounts,
+    allowFailover: true,
     openTurn: (_token, opts) => {
       openTurnCount++;
       capturedTurnOpts = opts;
@@ -589,14 +590,58 @@ test('Gateway POST /v1/images/generations and POST /mcp enforce prompt limit, ou
   assert.equal(capturedTurnOpts.thinkingLevel, 0);
   assert.equal(capturedTurnOpts.temporaryChat, true);
 
-  // 2. Gateway maxPromptBytes (256) is enforced on /v1/images/generations (P2-4)
+  // 2. Gateway maxPromptBytes (256) is enforced on raw UTF-8 body for /v1/images/generations
   const longPromptRes = await fetch(`${base}/v1/images/generations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawKey}` },
     body: JSON.stringify({ prompt: 'a'.repeat(300) }),
   });
   assert.equal(longPromptRes.status, 413);
-  assert.equal((await longPromptRes.json()).error.code, 'PROMPT_TOO_LARGE');
+  assert.equal((await longPromptRes.json()).error.code, 'PROMPT_SIZE_LIMIT');
+  assert.equal(longPromptRes.headers.get('x-should-retry'), 'false');
+
+  // 2b. Short text prompt + inline image pushing raw HTTP body > 256 bytes also hits 413 PROMPT_SIZE_LIMIT with 0 upstream calls
+  const turnsBeforeInlineLimit = openTurnCount;
+  const inlineOverLimitRes = await fetch(`${base}/v1/images/generations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawKey}` },
+    body: JSON.stringify({
+      prompt: 'Edit this',
+      images: [`data:image/png;base64,${TINY_PNG.toString('base64')}`, `data:image/png;base64,${TINY_PNG.toString('base64')}`],
+    }),
+  });
+  assert.equal(inlineOverLimitRes.status, 413);
+  assert.equal((await inlineOverLimitRes.json()).error.code, 'PROMPT_SIZE_LIMIT');
+  assert.equal(openTurnCount, turnsBeforeInlineLimit);
+
+  // 2c. Unsupported model on /v1/images/generations reports image models (not text-only models like gemini-carbon)
+  const badModelRes = await fetch(`${base}/v1/images/generations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawKey}` },
+    body: JSON.stringify({ prompt: 'A star', model: 'not-a-model' }),
+  });
+  assert.equal(badModelRes.status, 400);
+  const badModelBody = await badModelRes.json();
+  assert.equal(badModelBody.error.code, 'UNSUPPORTED_MODEL');
+  assert.match(badModelBody.error.message, /nano-banana/);
+  assert.doesNotMatch(badModelBody.error.message, /gemini-carbon/);
+
+  // 2d. Gateway maxRequestImages < 4 caps reference images on /v1/images/generations
+  store.updateSettings({ maxPromptBytes: 65536, maxRequestImages: 1 });
+  const tooManyRefsRes = await fetch(`${base}/v1/images/generations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawKey}` },
+    body: JSON.stringify({
+      prompt: 'Combine',
+      images: [
+        `data:image/png;base64,${TINY_PNG.toString('base64')}`,
+        `data:image/png;base64,${TINY_PNG.toString('base64')}`,
+      ],
+    }),
+  });
+  assert.equal(tooManyRefsRes.status, 413);
+  assert.equal((await tooManyRefsRes.json()).error.code, 'IMAGE_COUNT_EXCEEDED');
+  store.updateSettings({ maxPromptBytes: 256, maxRequestImages: 16 });
 
   // 3. response_format=url returns 400 UNSUPPORTED_RESPONSE_FORMAT
   const badRes = await fetch(`${base}/v1/images/generations`, {
@@ -761,4 +806,82 @@ test('standalone mcp-gemini-app enforces create-only output_path, hardlink/symli
   assert.equal(cancelRes.isError, true);
   assert.match(cancelRes.content[0].text, /REQUEST_CANCELLED/);
   assert.equal(fs.existsSync(cancelOut), false);
+
+  // 6. Standalone MCP rejects >4 reference images BEFORE reading any local files or calling upstream
+  const turnsBeforeTooMany = turnCalls;
+  const authBeforeTooMany = authCalls;
+  const tooManyLocalRes = await handlers.callTool('gemini_generate_image', {
+    prompt: 'Too many refs',
+    images: [
+      { path: path.join(dir, 'nonexistent-1.png') },
+      { path: path.join(dir, 'nonexistent-2.png') },
+      { path: path.join(dir, 'nonexistent-3.png') },
+      { path: path.join(dir, 'nonexistent-4.png') },
+      { path: path.join(dir, 'nonexistent-5.png') },
+    ],
+  });
+  assert.equal(tooManyLocalRes.isError, true);
+  assert.match(tooManyLocalRes.content[0].text, /IMAGE_COUNT_EXCEEDED/);
+  assert.equal(turnCalls, turnsBeforeTooMany);
+  assert.equal(authCalls, authBeforeTooMany);
+});
+
+test('Post-image stream failure marks generationCommitted, blocks Gateway failover replay, and sets X-Should-Retry: false', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-imggen-commit-')));
+  fs.chmodSync(dir, 0o700);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new StateStore({
+    directory: dir,
+    adminPassword: 'synthetic-commit-password',
+  });
+  const createdKey = store.createKey('test');
+  const rawKey = createdKey.key ?? createdKey;
+
+  const accounts = {
+    list: () => [
+      { id: 'acc_a', enabled: true, status: 'ready', subscription: { tier: 'pro', rpc: 'GetUserStatus' } },
+      { id: 'acc_b', enabled: true, status: 'ready', subscription: { tier: 'pro', rpc: 'GetUserStatus' } },
+    ],
+    get: (id) => ({ id, enabled: true, status: 'ready', subscription: { tier: 'pro', rpc: 'GetUserStatus' } }),
+    getValidAccessToken: async (id) => `tok-${id}`,
+    recordProviderSuccess: () => {},
+    close: () => {},
+  };
+
+  let openTurnCount = 0;
+  const gw = createGateway({
+    store,
+    accounts,
+    allowFailover: true,
+    openTurn: () => {
+      openTurnCount += 1;
+      return {
+        events: (async function* () {
+          yield { type: 'frame', bytes: buildImageGenResponseFrame() };
+          throw Object.assign(new Error('Late stream reset'), {
+            code: 'NATIVE_STREAM_FAILED',
+            status: 502,
+          });
+        })(),
+        cancel() {},
+      };
+    },
+    downloadGeneratedImage: async () => ({
+      data: TINY_PNG,
+      mimeType: 'image/png',
+      width: 1024,
+      height: 1024,
+    }),
+  });
+  const base = await gw.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => gw.close());
+
+  const res = await fetch(`${base}/v1/images/generations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawKey}` },
+    body: JSON.stringify({ prompt: 'A crystal dragon' }),
+  });
+  assert.equal(res.status, 502);
+  assert.equal(res.headers.get('x-should-retry'), 'false');
+  assert.equal(openTurnCount, 1);
 });

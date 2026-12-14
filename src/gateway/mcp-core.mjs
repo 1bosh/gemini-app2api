@@ -342,7 +342,14 @@ export function normalizeGeminiYoutubeArgs(args) {
 
 export function normalizeGeminiGenerateImageArgs(
   args,
-  { allowOutputPath = false, allowAutoModel = false, maxPromptBytes, defaultModel = 'nano-banana', loadReferenceImages } = {},
+  {
+    allowOutputPath = false,
+    allowAutoModel = false,
+    maxPromptBytes,
+    maxReferenceImages = MAX_IMAGE_GEN_REFERENCE_IMAGES,
+    defaultModel = 'nano-banana',
+    loadReferenceImages,
+  } = {},
 ) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
@@ -360,14 +367,18 @@ export function normalizeGeminiGenerateImageArgs(
       { code: 'OUTPUT_PATH_DISABLED' },
     );
   }
+  const effectiveMaxRefs =
+    Number.isSafeInteger(maxReferenceImages) && maxReferenceImages > 0
+      ? Math.min(maxReferenceImages, MAX_IMAGE_GEN_REFERENCE_IMAGES)
+      : MAX_IMAGE_GEN_REFERENCE_IMAGES;
   let rawImages;
   if (args.images !== undefined) {
     if (!Array.isArray(args.images)) {
       throw Object.assign(new Error('`images` must be an array'), { code: 'INVALID_ARGUMENTS' });
     }
-    if (args.images.length > MAX_IMAGE_GEN_REFERENCE_IMAGES) {
+    if (args.images.length > effectiveMaxRefs) {
       throw Object.assign(
-        new Error(`Too many reference images (max ${MAX_IMAGE_GEN_REFERENCE_IMAGES})`),
+        new Error(`Too many reference images (max ${effectiveMaxRefs})`),
         { code: 'IMAGE_COUNT_EXCEEDED' },
       );
     }
@@ -383,7 +394,7 @@ export function normalizeGeminiGenerateImageArgs(
       ...(rawImages !== undefined ? { images: rawImages } : {}),
     },
     {
-      maxReferenceImages: MAX_IMAGE_GEN_REFERENCE_IMAGES,
+      maxReferenceImages: effectiveMaxRefs,
       defaultModel,
       allowAutoModel,
       ...(maxPromptBytes !== undefined ? { maxPromptBytes } : {}),

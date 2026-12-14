@@ -388,6 +388,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   let nextId = 1;
   let snapshotSeq = 0;
+  let lastServerSeq = 0;
   const pendingRpc = new Map();
   let trustedHostOrigin = null;
   let initialized = false;
@@ -398,12 +399,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   let pollInFlight = false;
   let resizeObserver = null;
   let activePendingFlowDomId = null;
+  let activePendingFlowHasUrl = false;
 
   let state = {
     loading: true,
     busy: false,
     signedIn: false,
     readOnlyExternal: false,
+    serverInstanceId: null,
     accountEpoch: 0,
     accountEmail: null,
     termsAccepted: false,
@@ -411,15 +414,17 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     subscriptionTier: 'unknown',
     tierLabel: 'Unknown',
     tierConfirmed: false,
+    availableModels: [],
     eligibleModels: [],
+    autoResolvedModel: null,
     quotaRows: [],
     quotaError: null,
     pendingLogin: null,
     features: null,
     acceptTerms: false,
-    confirmTerms: false,
+    confirmTermsSnapshot: null,
     callbackInput: '',
-    confirmLogout: false,
+    confirmLogoutSnapshot: null,
     banner: null,
   };
 
@@ -552,18 +557,29 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   function applyStructured(data, seq) {
     if (disposed || !data || typeof data !== 'object') return;
-    if (seq !== undefined && seq < snapshotSeq) return;
-    if (seq !== undefined) snapshotSeq = seq;
+    const incomingServerId = typeof data.serverInstanceId === 'string' && data.serverInstanceId ? data.serverInstanceId : null;
+    if (typeof data.stateSeq === 'number') {
+      if (incomingServerId && state.serverInstanceId && incomingServerId !== state.serverInstanceId) {
+        lastServerSeq = 0;
+      }
+      if (data.stateSeq < lastServerSeq) return;
+      lastServerSeq = data.stateSeq;
+    } else {
+      if (seq !== undefined && seq < snapshotSeq) return;
+      if (seq !== undefined) snapshotSeq = seq;
+    }
 
     const prevFlowId = state.pendingLogin && state.pendingLogin.flowId;
     const prevFlowState = state.pendingLogin && state.pendingLogin.state;
     const prevEpoch = state.accountEpoch;
+    const prevServerId = state.serverInstanceId;
     const wasPending = prevFlowState === 'pending' || prevFlowState === 'finalizing';
     const wasSignedIn = state.signedIn;
 
     state.loading = false;
     if (typeof data.signedIn === 'boolean') state.signedIn = data.signedIn;
     if (typeof data.readOnlyExternal === 'boolean') state.readOnlyExternal = data.readOnlyExternal;
+    if (incomingServerId) state.serverInstanceId = incomingServerId;
     if (typeof data.accountEpoch === 'number') state.accountEpoch = data.accountEpoch;
     if ('accountEmail' in data) state.accountEmail = typeof data.accountEmail === 'string' && data.accountEmail ? data.accountEmail : null;
     if (typeof data.termsAccepted === 'boolean') state.termsAccepted = data.termsAccepted;
@@ -571,14 +587,31 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (typeof data.subscriptionTier === 'string') state.subscriptionTier = data.subscriptionTier;
     if (typeof data.tierLabel === 'string') state.tierLabel = data.tierLabel;
     if (typeof data.tierConfirmed === 'boolean') state.tierConfirmed = data.tierConfirmed;
+    if (Array.isArray(data.availableModels)) state.availableModels = data.availableModels;
     if (Array.isArray(data.eligibleModels)) state.eligibleModels = data.eligibleModels;
-    if (Array.isArray(data.quotaRows)) state.quotaRows = data.quotaRows;
-    if ('quotaError' in data) state.quotaError = data.quotaError || null;
+    if ('autoResolvedModel' in data) state.autoResolvedModel = typeof data.autoResolvedModel === 'string' && data.autoResolvedModel ? data.autoResolvedModel : null;
+
+    const serverSwitched = Boolean(state.serverInstanceId && prevServerId && state.serverInstanceId !== prevServerId);
+    const epochChanged = state.accountEpoch !== prevEpoch || serverSwitched;
+    if (!state.signedIn || epochChanged) {
+      state.quotaRows = [];
+      state.quotaError = null;
+      state.confirmTermsSnapshot = null;
+      state.confirmLogoutSnapshot = null;
+    }
+    if (data.quotaIncluded === true) {
+      state.quotaRows = Array.isArray(data.quotaRows) ? data.quotaRows : [];
+      state.quotaError = data.quotaError || null;
+    } else if (data.quotaIncluded === undefined) {
+      if (Array.isArray(data.quotaRows) && data.quotaRows.length > 0) state.quotaRows = data.quotaRows;
+      if ('quotaError' in data && data.quotaError) state.quotaError = data.quotaError;
+    }
     if ('pendingLogin' in data) state.pendingLogin = data.pendingLogin || null;
     if (data.features && typeof data.features === 'object') state.features = data.features;
 
     const nextFlowId = state.pendingLogin && state.pendingLogin.flowId;
     const nextPending = Boolean(state.pendingLogin && (state.pendingLogin.state === 'pending' || state.pendingLogin.state === 'finalizing'));
+    const nextFlowHasUrl = Boolean(nextPending && isTrustedGoogleAuthUrl(state.pendingLogin.authorizationUrl || ''));
 
     if (!nextPending || nextFlowId !== prevFlowId) {
       state.callbackInput = '';
@@ -588,11 +621,11 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.accountEmail = null;
       state.termsAccepted = false;
       state.termsVersion = null;
-      state.confirmTerms = false;
-      state.confirmLogout = false;
+      state.confirmTermsSnapshot = null;
+      state.confirmLogoutSnapshot = null;
     }
     if (state.termsAccepted) {
-      state.confirmTerms = false;
+      state.confirmTermsSnapshot = null;
     }
 
     if (data.errorMessage) {
@@ -610,7 +643,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       nextPending &&
       activePendingFlowDomId !== null &&
       activePendingFlowDomId === nextFlowId &&
-      prevFlowState === (state.pendingLogin && state.pendingLogin.state);
+      prevFlowState === (state.pendingLogin && state.pendingLogin.state) &&
+      activePendingFlowHasUrl === nextFlowHasUrl;
 
     if (!samePendingFlow) {
       render();
@@ -620,7 +654,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
     scheduleNextPoll();
 
-    const accountChanged = state.signedIn && (!wasSignedIn || state.accountEpoch !== prevEpoch);
+    const accountChanged = state.signedIn && (!wasSignedIn || epochChanged);
     if (wasPending && accountChanged && !state.quotaRows.length) {
       callTool('gemini_account_ui_action', { action: 'refresh_quota' }, { silent: true }).catch(() => {});
     }
@@ -717,29 +751,51 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     await callTool('gemini_account_ui_action', { action: 'cancel_login', ...(flowId ? { flow_id: flowId } : {}) });
   }
 
+  function snapshotMatchesCurrent(snap) {
+    if (!snap || !state.signedIn) return false;
+    if (snap.accountEpoch !== state.accountEpoch) return false;
+    if (snap.serverInstanceId && state.serverInstanceId && snap.serverInstanceId !== state.serverInstanceId) return false;
+    return true;
+  }
+
   async function onLogout() {
-    if (!state.confirmLogout) {
-      state.confirmLogout = true;
+    if (state.busy) return;
+    if (!snapshotMatchesCurrent(state.confirmLogoutSnapshot)) {
+      state.confirmLogoutSnapshot = {
+        accountEpoch: state.accountEpoch,
+        serverInstanceId: state.serverInstanceId,
+      };
+      state.confirmTermsSnapshot = null;
       render();
       return;
     }
-    state.confirmLogout = false;
-    await callTool('gemini_account_ui_action', { action: 'logout' });
+    const snap = state.confirmLogoutSnapshot;
+    state.confirmLogoutSnapshot = null;
+    await callTool('gemini_account_ui_action', {
+      action: 'logout',
+      expected_account_epoch: snap.accountEpoch,
+      ...(snap.serverInstanceId ? { expected_server_instance_id: snap.serverInstanceId } : {}),
+    });
   }
 
   async function onAcceptTerms() {
     if (state.busy) return;
-    if (!state.confirmTerms) {
-      state.confirmTerms = true;
-      state.confirmLogout = false;
+    if (!snapshotMatchesCurrent(state.confirmTermsSnapshot)) {
+      state.confirmTermsSnapshot = {
+        accountEpoch: state.accountEpoch,
+        serverInstanceId: state.serverInstanceId,
+      };
+      state.confirmLogoutSnapshot = null;
       render();
       return;
     }
-    state.confirmTerms = false;
+    const snap = state.confirmTermsSnapshot;
+    state.confirmTermsSnapshot = null;
     await callTool('gemini_account_ui_action', {
       action: 'accept_terms',
       confirmed: true,
-      expected_account_epoch: state.accountEpoch,
+      expected_account_epoch: snap.accountEpoch,
+      ...(snap.serverInstanceId ? { expected_server_instance_id: snap.serverInstanceId } : {}),
     });
   }
 
@@ -765,23 +821,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     await callTool('gemini_account_ui_action', { action: 'reset_features' });
   }
 
-  const ALL_MODEL_OPTIONS = ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto'];
-
-  function tierAutoDefaultModel() {
-    if (!state.signedIn || !state.tierConfirmed) return null;
-    if (state.subscriptionTier === 'free') return 'gemini-auto';
-    if (state.subscriptionTier === 'plus') return 'gemini-hydrogen';
-    return 'gemini-neon';
-  }
-
   function renderWorkerCard() {
     const features = state.features;
     if (!features) return null;
     const savedDefault = typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto';
     const eligible = state.signedIn && state.tierConfirmed && state.eligibleModels.length
       ? state.eligibleModels
-      : ALL_MODEL_OPTIONS;
-    const autoResolved = tierAutoDefaultModel();
+      : state.availableModels;
+    const autoResolved = state.signedIn && state.tierConfirmed ? state.autoResolvedModel : null;
     const autoLabel = autoResolved ? 'Auto (by plan: ' + autoResolved + ')' : 'Auto (by plan)';
     const savedUnavailable = savedDefault !== 'auto' && eligible.indexOf(savedDefault) === -1;
 
@@ -909,6 +956,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     root.textContent = '';
     const isPending = Boolean(state.pendingLogin && (state.pendingLogin.state === 'pending' || state.pendingLogin.state === 'finalizing'));
     activePendingFlowDomId = isPending ? (state.pendingLogin.flowId || null) : null;
+    activePendingFlowHasUrl = Boolean(isPending && isTrustedGoogleAuthUrl(state.pendingLogin.authorizationUrl || ''));
 
     const pillClass = isPending ? 'info' : state.signedIn ? 'ok' : 'muted';
     const pillText = isPending
@@ -1034,12 +1082,15 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         ? el('div', { class: 'quota-list' }, ...state.quotaRows.map(renderQuotaRow))
         : el('div', { class: 'subtitle' }, state.quotaError || 'Click Refresh to fetch live Google Gemini rolling usage windows.');
 
+      const confirmingLogout = snapshotMatchesCurrent(state.confirmLogoutSnapshot);
+      const confirmingTerms = snapshotMatchesCurrent(state.confirmTermsSnapshot);
+
       const accountActions = state.readOnlyExternal
         ? el('div', { class: 'banner info' }, 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.')
         : el('div', { class: 'btn-row' },
-            el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, state.confirmLogout ? 'Confirm Sign Out' : 'Sign Out'),
-            state.confirmLogout
-              ? el('button', { type: 'button', class: 'sm', onclick: () => { state.confirmLogout = false; render(); } }, 'Keep Signed In')
+            el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, confirmingLogout ? 'Confirm Sign Out' : 'Sign Out'),
+            confirmingLogout
+              ? el('button', { type: 'button', class: 'sm', onclick: () => { state.confirmLogoutSnapshot = null; render(); } }, 'Keep Signed In')
               : null,
           );
 
@@ -1058,16 +1109,16 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           ? el('div', { class: 'btn-row' },
               el('button', {
                 type: 'button',
-                class: state.confirmTerms ? 'primary sm' : 'sm',
+                class: confirmingTerms ? 'primary sm' : 'sm',
                 disabled: state.busy,
                 onclick: onAcceptTerms,
-              }, state.confirmTerms ? 'I agree · accept terms' : 'Accept terms'),
-              state.confirmTerms
+              }, confirmingTerms ? 'I agree · accept terms' : 'Accept terms'),
+              confirmingTerms
                 ? el('button', {
                     type: 'button',
                     class: 'sm',
                     disabled: state.busy,
-                    onclick: () => { state.confirmTerms = false; render(); },
+                    onclick: () => { state.confirmTermsSnapshot = null; render(); },
                   }, 'Cancel')
                 : null,
             )
