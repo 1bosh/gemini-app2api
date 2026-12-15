@@ -134,14 +134,25 @@ export function createConnectTunnel(
   signal?.addEventListener('abort', onAbort, { once: true });
 
   const transport = proxyUrl.protocol === 'https:' ? https : http;
+  const proxyHost = stripBrackets(proxyUrl.hostname);
   const req = transport.request({
-    host: stripBrackets(proxyUrl.hostname),
+    host: proxyHost,
     port: Number(proxyUrl.port) || Number(defaultPort(proxyUrl.protocol)),
     method: 'CONNECT',
     path: authority,
     headers,
     timeout: timeoutMs,
-    ...(proxyUrl.protocol === 'https:' ? { rejectUnauthorized, ...(ca ? { ca } : {}) } : {}),
+    ...(proxyUrl.protocol === 'https:'
+      ? {
+          agent: false,
+          // TLS to an https:// proxy must validate against the proxy host, never the
+          // CONNECT authority carried in headers.Host. Empty string disables SNI for IP
+          // literals per RFC 6066 while still validating against `host`.
+          servername: net.isIP(proxyHost) ? '' : proxyHost,
+          rejectUnauthorized,
+          ...(ca ? { ca } : {}),
+        }
+      : {}),
   });
 
   req.on('connect', (res, socket, head) => {
@@ -290,6 +301,11 @@ export async function fetchWithProxy(url, init = {}, { env = process.env, fetchI
       ALPNProtocols: ['http/1.1'],
       rejectUnauthorized: tlsOptions.rejectUnauthorized ?? true,
       ...(tlsOptions.ca ? { ca: tlsOptions.ca } : {}),
+    });
+    tunnel.on('error', (err) => done(err));
+    socket.on('error', (err) => done(err));
+    socket.on('close', () => {
+      if (!settled) done(new Error('PROXY_SOCKET_CLOSED'));
     });
     // Omit `agent` so Node uses `createConnection` directly instead of constructing a per-request Agent that ignores it.
     const req = https.request({

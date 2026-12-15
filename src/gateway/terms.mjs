@@ -16,15 +16,27 @@ export async function termsRpc(accessToken, rpc, payload, { signal, timeoutMs = 
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) throw fail("TOS_INVALID_RESPONSE", 400);
   if (signal?.aborted) throw fail("TOS_CANCELLED", 499);
   return new Promise((resolve, reject) => {
-    let client, request, timer, settled = false, httpStatus = null, grpcStatus = null, upstreamMessage = null, received = 0;
+    let client, request, timer, settled = false, httpStatus = null, grpcStatus = null, upstreamMessage = null, rstCode = null, transportClosedEarly = false, received = 0;
     const payloads = [], reader = new GrpcMessageReader({ maxBytes: 512 * 1024 });
     const finish = (error, result) => {
       if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", abort);
       try { request?.close(); } catch {} try { client?.destroy(); } catch {}
-      if (error) { error.termsEvidence = safeTermsEvidence({ operation: rpc === TERMS_VERSION_RPC ? "version" : "accept", upstreamHttpStatus: httpStatus, grpcStatus, upstreamMessage }); reject(error); } else resolve(result);
+      if (error) { error.termsEvidence = safeTermsEvidence({ operation: rpc === TERMS_VERSION_RPC ? "version" : "accept", upstreamHttpStatus: httpStatus, grpcStatus, upstreamMessage, rstCode }); reject(error); } else resolve(result);
     };
     const abort = () => finish(fail("TOS_CANCELLED", 499));
-    const reset = () => { if (Number.isInteger(request?.rstCode) && request.rstCode > 0) { finish(fail("TOS_STREAM_RESET")); return true; } return false; };
+    const watchSocket = socket => {
+      if (!socket || typeof socket.prependOnceListener !== "function") return;
+      socket.prependOnceListener("close", () => { if (!settled) transportClosedEarly = true; });
+    };
+    const reset = () => {
+      if (transportClosedEarly) { finish(fail("TOS_STREAM_CLOSED_EARLY")); return true; }
+      if (Number.isInteger(request?.rstCode) && request.rstCode > 0) {
+        rstCode = request.rstCode;
+        finish(fail("TOS_STREAM_RESET"));
+        return true;
+      }
+      return false;
+    };
     const status = headers => {
       if (headers["grpc-message"] !== undefined) upstreamMessage = decodeGrpcMessage(headers["grpc-message"]);
       if (headers[":status"] !== undefined) {
@@ -44,7 +56,10 @@ export async function termsRpc(accessToken, rpc, payload, { signal, timeoutMs = 
     };
     signal?.addEventListener("abort", abort, { once: true }); timer = setTimeout(() => finish(fail("TOS_TIMEOUT", 504)), timeoutMs);
     try {
-      client = connect(origin); client.on("error", () => finish(fail("TOS_CONNECTION_FAILED")));
+      client = connect(origin);
+      watchSocket(client?.socket);
+      client.once?.("connect", (_session, socket) => watchSocket(socket));
+      client.on("error", () => finish(fail("TOS_CONNECTION_FAILED")));
       request = client.request({ ":method": "POST", ":path": rpc, authorization: "Bearer " + accessToken, "content-type": "application/grpc", te: "trailers", "grpc-timeout": timeoutMs + "m", "user-agent": GATEWAY_USER_AGENT });
       request.on("response", status); request.on("trailers", status);
       request.on("data", chunk => {
@@ -124,5 +139,12 @@ export function safeTerms(value) {
 export function safeTermsEvidence(value) {
   if (!value || !["version", "accept"].includes(value.operation)) return null;
   const bounded = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max ? v : null;
-  return { operation: value.operation, upstreamHttpStatus: bounded(value.upstreamHttpStatus, 100, 599), grpcStatus: bounded(value.grpcStatus, 0, 16), upstreamMessage: sanitizeUpstreamMessage(value.upstreamMessage) };
+  const rstCode = bounded(value.rstCode, 1, 0xffffffff);
+  return {
+    operation: value.operation,
+    upstreamHttpStatus: bounded(value.upstreamHttpStatus, 100, 599),
+    grpcStatus: bounded(value.grpcStatus, 0, 16),
+    upstreamMessage: sanitizeUpstreamMessage(value.upstreamMessage),
+    ...(rstCode !== null ? { rstCode } : {}),
+  };
 }

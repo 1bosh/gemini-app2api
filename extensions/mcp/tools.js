@@ -437,7 +437,7 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
   const upstreamMessage = extractSafeUpstreamMessage(err, { singleLine: true });
   if (code === 'NATIVE_PRECONDITION_REQUIRED') {
     const detail = upstreamMessage ? ` (upstream: ${upstreamMessage})` : '';
-    return `Google rejected the request (${code})${detail}. Click "Accept terms" in the Gemini App panel or reconnect with \`${loginCommand} --accept-terms\` if native Gemini Terms of Service have not been accepted.`;
+    return `Google rejected the request (${code})${detail}. Check account/model eligibility, or if native Gemini Terms of Service have not been accepted yet, open "Troubleshooting & Gemini Terms" in the Gemini App panel or reconnect with \`${loginCommand} --accept-terms\`.`;
   }
   const msg = err?.publicMessage || err?.message || String(err || 'Unknown error');
   const base = code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
@@ -1498,7 +1498,7 @@ export function createMcpToolHandlers({
     }
     const flow = await authManager.beginLogin({ acceptTerms: acceptTerms === true });
     const structuredContent = buildAccountStructuredState({
-      notice: 'Google OAuth sign-in started. Finish sign-in in your browser.',
+      notice: 'Google OAuth sign-in ready. Click "Open Google Sign-In" or "Copy Link" to continue in your browser.',
       noticeKind: 'info',
       includeLoginUrl: true,
     });

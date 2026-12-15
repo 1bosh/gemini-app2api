@@ -1159,10 +1159,19 @@ export function createMcpAuthManager({
           throw err;
         }
         const safeCode = termsFailureCode(err);
-        throw Object.assign(new Error(`Could not submit Gemini Terms of Service acceptance (${safeCode}).`), {
-          code: safeCode,
-          cause: err,
-        });
+        const ev = err?.termsEvidence ?? null;
+        const detailParts = [];
+        if (ev?.operation) detailParts.push(`during ${ev.operation}`);
+        if (Number.isSafeInteger(ev?.rstCode) && ev.rstCode > 0) detailParts.push(`rstCode=${ev.rstCode}`);
+        const detail = detailParts.length ? ` (${safeCode}, ${detailParts.join(', ')})` : ` (${safeCode})`;
+        throw Object.assign(
+          new Error(`Could not submit Gemini Terms of Service acceptance${detail}. Your Google sign-in is still active; if Gemini already works with this account, no action is needed.`),
+          {
+            code: safeCode,
+            ...(ev ? { termsEvidence: ev } : {}),
+            cause: err,
+          },
+        );
       }
     };
     try {
