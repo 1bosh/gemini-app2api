@@ -1226,6 +1226,8 @@ export function createMcpToolHandlers({
         signal,
         deadlineAt,
         timeoutMs: Math.max(1, deadlineAt - Date.now()),
+        accountId: cred.accountKey || 'mcp',
+        blobCache: imageBlobCache,
         ...(allowDownloadRefresh ? { refreshAccessToken: refreshSameAccount } : {}),
         ...(uploadImages ? { uploadImages } : {}),
         openTurn,
@@ -1268,15 +1270,22 @@ export function createMcpToolHandlers({
       throw Object.assign(new Error('Image generation was cancelled before saving file.'), {
         code: 'REQUEST_CANCELLED',
         status: 499,
+        generationCommitted: true,
       });
     }
 
-    const savedPath = await saveGeneratedImageFile(
-      generated.data,
-      generated.mimeType,
-      generated.outputPath,
-      defaultOutputDir,
-    );
+    let savedPath;
+    try {
+      savedPath = await saveGeneratedImageFile(
+        generated.data,
+        generated.mimeType,
+        generated.outputPath,
+        defaultOutputDir,
+      );
+    } catch (saveErr) {
+      if (saveErr && typeof saveErr === 'object') saveErr.generationCommitted = true;
+      throw saveErr;
+    }
     const lines = [
       `Generated image saved to: ${savedPath}`,
       `Dimensions: ${generated.width}x${generated.height} (${generated.mimeType}, ${generated.data.length} bytes)`,
@@ -1388,16 +1397,23 @@ export function createMcpToolHandlers({
       throw Object.assign(new Error('Music generation was cancelled before saving file.'), {
         code: 'REQUEST_CANCELLED',
         status: 499,
+        generationCommitted: true,
       });
     }
 
-    const savedPath = await saveGeneratedMediaFile(
-      generated.data,
-      generated.mimeType,
-      generated.outputPath,
-      defaultMusicOutputDir,
-      { filenamePrefix: 'gemini-music', mediaLabel: 'music', saveErrorCode: 'MUSIC_SAVE_FAILED' },
-    );
+    let savedPath;
+    try {
+      savedPath = await saveGeneratedMediaFile(
+        generated.data,
+        generated.mimeType,
+        generated.outputPath,
+        defaultMusicOutputDir,
+        { filenamePrefix: 'gemini-music', mediaLabel: 'music', saveErrorCode: 'MUSIC_SAVE_FAILED' },
+      );
+    } catch (saveErr) {
+      if (saveErr && typeof saveErr === 'object') saveErr.generationCommitted = true;
+      throw saveErr;
+    }
     let savedCoverPath = null;
     let coverWarning = null;
     if (generated.cover && (generated.coverOutputPath || args?.include_cover === true)) {

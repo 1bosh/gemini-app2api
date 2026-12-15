@@ -269,6 +269,7 @@ export function decodeGeneratedImagesDetailed(fields) {
   const images = [];
   const seenUrls = new Set();
   let malformed = false;
+  let hasGeneratedImageEvidence = false;
   for (const model of fields) {
     if (model.number !== 1 || model.wire !== 2) continue;
     const modelParsed = parseMessageStrict(model.payload);
@@ -309,14 +310,30 @@ export function decodeGeneratedImagesDetailed(fields) {
               malformed = true;
             }
             const url = optionalString(img, 1) || optionalString(asset3114.fields, 4);
-            if (!url || seenUrls.has(url)) continue;
-            seenUrls.add(url);
+            const altDownloadUrl = optionalString(img, 2);
             const mimeType = optionalString(fileMeta8.fields, 12) || optionalString(asset3114.fields, 12);
             const imageId = optionalString(img, 10) || optionalString(content31.fields, 9);
             const generator = optionalString(meta314.fields, 19);
             const width = optionalScalar(dims.fields, 1);
             const height = optionalScalar(dims.fields, 2);
             const fileSize = optionalScalar(dims.fields, 3);
+            // Any recognized non-empty image attribute proves upstream started/committed
+            // an image generation (even if URL is absent or in an unrecognized field),
+            // preventing quota double-burn on transient retry.
+            if (
+              url ||
+              altDownloadUrl ||
+              imageId ||
+              generator ||
+              mimeType ||
+              (Number.isSafeInteger(width) && width > 0) ||
+              (Number.isSafeInteger(height) && height > 0) ||
+              (Number.isSafeInteger(fileSize) && fileSize > 0)
+            ) {
+              hasGeneratedImageEvidence = true;
+            }
+            if (!url || seenUrls.has(url)) continue;
+            seenUrls.add(url);
             images.push({
               url,
               ...(mimeType ? { mimeType } : {}),
@@ -331,7 +348,7 @@ export function decodeGeneratedImagesDetailed(fields) {
       }
     }
   }
-  return { images, malformed };
+  return { images, malformed, hasGeneratedImageEvidence };
 }
 
 export function decodeGeneratedImagesFromResponseFields(fields) {

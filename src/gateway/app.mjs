@@ -51,6 +51,10 @@ import {
   MAX_HTTP_MCP_INLINE_IMAGE_BYTES,
 } from './native-image-generation.mjs';
 import {
+  createMediaDiagnostics,
+  formatMediaTimeoutMessage,
+} from './native-media-turn.mjs';
+import {
   normalizeMusicGenerationRequest,
   runNativeMusicGeneration,
   downloadGeneratedMusic as defaultDownloadGeneratedMusic,
@@ -1035,6 +1039,36 @@ export function createGateway({
       resolveInFlight();
     }
   }
+  function awaitWithAbort(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) {
+      promise.catch(() => {});
+      return Promise.reject(signal.reason || fault("REQUEST_CANCELLED", 499));
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(signal.reason || fault("REQUEST_CANCELLED", 499));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
   async function executeCommittedNativeMedia(
     req,
     res,
@@ -1043,6 +1077,7 @@ export function createGateway({
       mcp = false,
       signal: outerSignal = null,
       httpPath,
+      mediaLabel = "media",
       model,
       routingModel,
       excludeConfirmedFree = false,
@@ -1087,6 +1122,7 @@ export function createGateway({
     let errorCode = null;
     let providerAttempts = 0;
     let generationCommitted = false;
+    let lastDiagnostics = null;
     const onGenerationCommitted = () => {
       generationCommitted = true;
     };
@@ -1106,14 +1142,31 @@ export function createGateway({
         async (acc) => {
           accountId = acc;
           providerAttempts++;
-          const accessToken = await accounts.getValidAccessToken(acc);
-          return await runAccount({
-            acc,
-            accessToken,
-            signal: controller.signal,
-            deadlineAt,
-            onGenerationCommitted,
-          });
+          const attemptDiagnostics = createMediaDiagnostics();
+          lastDiagnostics = attemptDiagnostics;
+          attemptDiagnostics.setPhase("auth");
+          try {
+            const accessToken = await awaitWithAbort(
+              accounts.getValidAccessToken(acc),
+              controller.signal,
+            );
+            return await runAccount({
+              acc,
+              accessToken,
+              signal: controller.signal,
+              deadlineAt,
+              onGenerationCommitted,
+              diagnostics: attemptDiagnostics,
+            });
+          } catch (attemptErr) {
+            if (generationCommitted && attemptErr && typeof attemptErr === "object") {
+              attemptErr.generationCommitted = true;
+            }
+            if (attemptErr && typeof attemptErr === "object" && !attemptErr.mediaDiagnostics) {
+              attemptErr.mediaDiagnostics = attemptDiagnostics.snapshot();
+            }
+            throw attemptErr;
+          }
         },
       );
       // If the runner already produced a complete result (e.g. optional cover timed out
@@ -1136,8 +1189,23 @@ export function createGateway({
       if (error?.generationCommitted === true) {
         generationCommitted = true;
       }
+      const diagSnapshot = error?.mediaDiagnostics || lastDiagnostics?.snapshot?.() || null;
+      if (diagSnapshot && generationCommitted) {
+        diagSnapshot.generationCommitted = true;
+      }
       if (controller.signal.reason?.code === "NATIVE_TURN_TIMEOUT") {
-        error = fault("NATIVE_TURN_TIMEOUT", 504);
+        const genericCancelOrTimeout =
+          !error?.code ||
+          error.code === "REQUEST_CANCELLED" ||
+          error.code === "NATIVE_IMAGE_UPLOAD_CANCELLED" ||
+          error.code === "NATIVE_TRANSPORT_TIMEOUT" ||
+          error.code === "NATIVE_TURN_TIMEOUT";
+        if (genericCancelOrTimeout) {
+          const timeoutErr = fault("NATIVE_TURN_TIMEOUT", 504);
+          timeoutErr.publicMessage = error?.publicMessage || formatMediaTimeoutMessage(mediaLabel, diagSnapshot);
+          if (diagSnapshot) timeoutErr.mediaDiagnostics = diagSnapshot;
+          error = timeoutErr;
+        }
       } else if (controller.signal.reason?.code === "SERVER_SHUTDOWN") {
         error = fault("SERVER_SHUTDOWN", 503);
       }
@@ -1163,6 +1231,8 @@ export function createGateway({
       if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
       req.off("aborted", disconnect);
       res.off("close", disconnect);
+      const finalDiag = lastDiagnostics?.snapshot?.() || null;
+      if (finalDiag && generationCommitted) finalDiag.generationCommitted = true;
       requests.unshift({
         id,
         at,
@@ -1172,8 +1242,19 @@ export function createGateway({
         status,
         durationMs: Math.max(0, Date.now() - at),
         errorCode,
+        ...(controller.signal.aborted
+          ? {
+              cancellationSource:
+                controller.signal.reason?.code === "NATIVE_TURN_TIMEOUT"
+                  ? "request_deadline"
+                  : controller.signal.reason?.code === "SERVER_SHUTDOWN"
+                    ? "server_shutdown"
+                    : "client_disconnect",
+            }
+          : {}),
         providerAttempts,
         imageCount,
+        ...(finalDiag ? { mediaDiagnostics: finalDiag } : {}),
       });
       requests.length = Math.min(200, requests.length);
       inFlightTasks.delete(inFlightPromise);
@@ -1201,19 +1282,24 @@ export function createGateway({
       mcp,
       signal: outerSignal,
       httpPath: "/v1/images/generations",
+      mediaLabel: "image",
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
       imageCount: normalized.images.length,
-      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted }) =>
+      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) =>
         runNativeImageGeneration(accessToken, normalized, {
           signal,
           deadlineAt,
           timeoutMs: Math.max(1000, deadlineAt - Date.now()),
-          refreshAccessToken: () => accounts.getValidAccessToken(acc, { forceRefresh: true }),
+          accountId: acc,
+          blobCache: provider.blobCache ?? null,
+          refreshAccessToken: () =>
+            awaitWithAbort(accounts.getValidAccessToken(acc, { forceRefresh: true }), signal),
           ...(uploadImages ? { uploadImages } : {}),
           openTurn,
           downloadImage: downloadGeneratedImage,
           onGenerationCommitted,
+          diagnostics,
         }),
     });
   }
@@ -1235,20 +1321,23 @@ export function createGateway({
       mcp,
       signal: outerSignal,
       httpPath: "/v1/music/generations",
+      mediaLabel: "music",
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
       imageCount: 0,
-      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted }) =>
+      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) =>
         runNativeMusicGeneration(accessToken, normalized, {
           signal,
           deadlineAt,
           timeoutMs: Math.max(1000, deadlineAt - Date.now()),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
-          refreshAccessToken: () => accounts.getValidAccessToken(acc, { forceRefresh: true }),
+          refreshAccessToken: () =>
+            awaitWithAbort(accounts.getValidAccessToken(acc, { forceRefresh: true }), signal),
           openTurn,
           downloadMusic: downloadGeneratedMusic,
           downloadCover: downloadGeneratedImage,
           onGenerationCommitted,
+          diagnostics,
         }),
     });
   }
@@ -1273,18 +1362,21 @@ export function createGateway({
       mcp,
       signal: outerSignal,
       httpPath: "/v1/videos/generations",
+      mediaLabel: "video",
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
       excludeConfirmedFree: true,
       imageCount: normalized.images.length,
-      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted }) =>
-        runNativeVideoGeneration(accessToken, normalized, {
+      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) => {
+        diagnostics?.setPhase?.("generating");
+        return runNativeVideoGeneration(accessToken, normalized, {
           signal,
           deadlineAt,
           timeoutMs: Math.max(1000, deadlineAt - Date.now()),
           ...(videoPollIntervalMs !== undefined ? { pollIntervalMs: videoPollIntervalMs } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
-          refreshAccessToken: () => accounts.getValidAccessToken(acc, { forceRefresh: true }),
+          refreshAccessToken: () =>
+            awaitWithAbort(accounts.getValidAccessToken(acc, { forceRefresh: true }), signal),
           ...(uploadImages ? { uploadImages } : {}),
           openTurn,
           pollTurn: pollVideoTurn,
@@ -1292,7 +1384,8 @@ export function createGateway({
           downloadThumbnail: downloadGeneratedImage,
           ...(deleteConversation ? { deleteConversation } : {}),
           onGenerationCommitted,
-        }),
+        });
+      },
     });
   }
   const server = http.createServer(async (req, res) => {
@@ -2157,6 +2250,7 @@ export function createGateway({
                 const first = result.images[0];
                 if (first.data.length > MAX_HTTP_MCP_INLINE_IMAGE_BYTES) {
                   const err = fault("MCP_IMAGE_RESPONSE_TOO_LARGE", 502);
+                  err.generationCommitted = true;
                   err.publicMessage = `Generated image (${first.data.length} bytes) exceeds HTTP /mcp inline delivery limit (${MAX_HTTP_MCP_INLINE_IMAGE_BYTES} bytes).`;
                   throw err;
                 }
@@ -2380,11 +2474,12 @@ export function createGateway({
               if (committed) {
                 mcpNonRetryable = true;
               }
-              const code = err?.code ? `[${err.code}] ` : "";
+              const code = err?.code || "";
               const msg = err?.publicMessage || err?.message || "Tool execution failed";
+              const text = code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
               return {
                 isError: true,
-                content: [{ type: "text", text: `${code}${msg}` }],
+                content: [{ type: "text", text }],
                 ...(committed ? { _meta: { retryable: false, generationCommitted: true } } : {}),
               };
             }
