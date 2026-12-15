@@ -458,6 +458,171 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '未知錯誤',
     'zh-CN': '未知错误',
   }),
+  headerSubtitleGateway: Object.freeze({
+    en: 'Gateway Mode · Multi-account pool & failover',
+    'zh-HK': 'Gateway 模式 · 多帳號池與自動故障轉移',
+    'zh-CN': 'Gateway 模式 · 多账号池与自动故障转移',
+  }),
+  connectionModeLabel: Object.freeze({
+    en: 'Connection Mode',
+    'zh-HK': '連線模式',
+    'zh-CN': '连接模式',
+  }),
+  modeDirectOAuth: Object.freeze({
+    en: 'Direct OAuth',
+    'zh-HK': '直連 OAuth',
+    'zh-CN': '直连 OAuth',
+  }),
+  modeGateway: Object.freeze({
+    en: 'Gateway',
+    'zh-HK': 'Gateway',
+    'zh-CN': 'Gateway',
+  }),
+  pillGatewayConnected: Object.freeze({
+    en: 'Gateway connected',
+    'zh-HK': 'Gateway 已連線',
+    'zh-CN': 'Gateway 已连接',
+  }),
+  pillGatewayPoolNotReady: Object.freeze({
+    en: 'Pool not ready',
+    'zh-HK': '帳號池未就緒',
+    'zh-CN': '账号池未就绪',
+  }),
+  pillGatewayError: Object.freeze({
+    en: 'Connection error',
+    'zh-HK': '連線錯誤',
+    'zh-CN': '连接错误',
+  }),
+  pillGatewayConfigured: Object.freeze({
+    en: 'Gateway configured',
+    'zh-HK': '已設定 Gateway',
+    'zh-CN': '已配置 Gateway',
+  }),
+  pillGatewayNotConfigured: Object.freeze({
+    en: 'Not configured',
+    'zh-HK': '尚未設定',
+    'zh-CN': '未配置',
+  }),
+  gatewaySection: Object.freeze({
+    en: 'Gateway Connection',
+    'zh-HK': 'Gateway 連線',
+    'zh-CN': 'Gateway 连接',
+  }),
+  gatewayBadge: Object.freeze({
+    en: 'Multi-account pool',
+    'zh-HK': '多帳號池',
+    'zh-CN': '多账号池',
+  }),
+  gatewayIntro: Object.freeze({
+    en: 'Connect to a local or remote gemini-app2api Gateway (or compatible OpenAI /v1 endpoint) to share its multi-account pool, automatic failover, and quota.',
+    'zh-HK': '連線至本機或遠端 gemini-app2api Gateway（或相容的 OpenAI /v1 端點），即可使用多帳號池、自動故障轉移與共用額度。',
+    'zh-CN': '连接到本地或远程 gemini-app2api Gateway（或兼容的 OpenAI /v1 端点），即可使用多账号池、自动故障转移与共享额度。',
+  }),
+  gatewayUrlLabel: Object.freeze({
+    en: 'Gateway URL',
+    'zh-HK': 'Gateway 網址',
+    'zh-CN': 'Gateway 地址',
+  }),
+  gatewayApiKeyLabel: Object.freeze({
+    en: 'API Key',
+    'zh-HK': 'API 金鑰',
+    'zh-CN': 'API 密钥',
+  }),
+  gatewayApiKeySavedPlaceholder: Object.freeze({
+    en: 'Saved ({mask}) — leave blank to keep',
+    'zh-HK': '已儲存（{mask}）— 留空以保留現有金鑰',
+    'zh-CN': '已保存（{mask}）— 留空以保留现有密钥',
+  }),
+  gatewayApiKeyOptionalPlaceholder: Object.freeze({
+    en: 'Bearer API key (optional for keyless gateways)',
+    'zh-HK': 'Bearer API 金鑰（無金鑰 Gateway 可留空）',
+    'zh-CN': 'Bearer API 密钥（无密钥 Gateway 可留空）',
+  }),
+  gatewaySaveAndTest: Object.freeze({
+    en: 'Save & Test',
+    'zh-HK': '儲存並測試',
+    'zh-CN': '保存并测试',
+  }),
+  gatewaySaving: Object.freeze({
+    en: 'Connecting…',
+    'zh-HK': '連線中…',
+    'zh-CN': '连接中…',
+  }),
+  gatewayTestBtn: Object.freeze({
+    en: 'Test',
+    'zh-HK': '測試連線',
+    'zh-CN': '测试连接',
+  }),
+  gatewayClearBtn: Object.freeze({
+    en: 'Clear',
+    'zh-HK': '清除',
+    'zh-CN': '清除',
+  }),
+  gatewayClearKeyCheckbox: Object.freeze({
+    en: 'Remove saved API key on save',
+    'zh-HK': '儲存時移除已儲存的 API 金鑰',
+    'zh-CN': '保存时移除已保存的 API 密钥',
+  }),
+  gatewayUrlRequired: Object.freeze({
+    en: 'Enter a Gateway URL (for example http://127.0.0.1:18989).',
+    'zh-HK': '請輸入 Gateway 網址（例如 http://127.0.0.1:18989）。',
+    'zh-CN': '请输入 Gateway 地址（例如 http://127.0.0.1:18989）。',
+  }),
+  gatewayPoolSection: Object.freeze({
+    en: 'Pool Status & Models',
+    'zh-HK': '帳號池狀態與模型',
+    'zh-CN': '账号池状态与模型',
+  }),
+  gatewayReadyLabel: Object.freeze({
+    en: 'Pool ready',
+    'zh-HK': '帳號池就緒',
+    'zh-CN': '账号池就绪',
+  }),
+  gatewayReadyYes: Object.freeze({
+    en: 'Yes',
+    'zh-HK': '是',
+    'zh-CN': '是',
+  }),
+  gatewayReadyNo: Object.freeze({
+    en: 'No',
+    'zh-HK': '否',
+    'zh-CN': '否',
+  }),
+  gatewayAccountsLabel: Object.freeze({
+    en: 'Eligible accounts',
+    'zh-HK': '可用帳號',
+    'zh-CN': '可用账号',
+  }),
+  gatewayAccountsValue: Object.freeze({
+    en: '{eligible} / {total} total ({verified} verified)',
+    'zh-HK': '{eligible} / 共 {total} 個（{verified} 個已驗證）',
+    'zh-CN': '{eligible} / 共 {total} 个（{verified} 个已验证）',
+  }),
+  gatewayTiersLabel: Object.freeze({
+    en: 'Subscription tiers',
+    'zh-HK': '訂閱方案分佈',
+    'zh-CN': '订阅方案分布',
+  }),
+  gatewayClickRefresh: Object.freeze({
+    en: 'Click Test or Refresh to check Gateway connection and pool status.',
+    'zh-HK': '點擊「測試連線」或「重新整理」以檢查 Gateway 連線與帳號池狀態。',
+    'zh-CN': '点击“测试连接”或“刷新”以检查 Gateway 连接与账号池状态。',
+  }),
+  gatewayDirectPreservedHint: Object.freeze({
+    en: 'Your Direct OAuth sign-in is kept intact — you can switch back anytime.',
+    'zh-HK': '您的直連 OAuth 登入狀態仍會保留，隨時可切換返回。',
+    'zh-CN': '你的直连 OAuth 登录状态仍会保留，随时可切换返回。',
+  }),
+  workerAutoGatewayDefault: Object.freeze({
+    en: 'Auto (Gateway default)',
+    'zh-HK': '自動（依 Gateway 預設）',
+    'zh-CN': '自动（按 Gateway 默认）',
+  }),
+  footerNoteGateway: Object.freeze({
+    en: 'Gateway mode forwards requests to your configured Gateway (/v1/* & optional /mcp quota). Credentials stay on the Gateway.',
+    'zh-HK': 'Gateway 模式會將請求轉發至您設定的 Gateway（/v1/* 與選用 /mcp 額度查詢），Google 憑證僅保留於 Gateway 端。',
+    'zh-CN': 'Gateway 模式会将请求转发至你配置的 Gateway（/v1/* 与可选 /mcp 额度查询），Google 凭据仅保留在 Gateway 端。',
+  }),
 });
 
 const SERIALIZED_I18N = JSON.stringify(ACCOUNT_APP_I18N).replace(/<\//g, '<\\/');
@@ -714,7 +879,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   details { border-top: 1px solid var(--border-subtle); padding-top: 8px; }
   summary { font-size: 12px; color: var(--fg-muted); cursor: pointer; user-select: none; }
   .input-row { display: flex; gap: 6px; margin-top: 8px; }
-  input[type="text"] {
+  input[type="text"],
+  input[type="password"] {
     flex: 1;
     min-width: 0;
     border: 1px solid var(--border);
@@ -725,7 +891,76 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     font: inherit;
     font-size: 12px;
   }
-  input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type="text"]:focus,
+  input[type="password"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .mode-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 11px;
+    border-radius: var(--radius);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+  }
+  .mode-switch {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .mode-btn {
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    cursor: pointer;
+  }
+  .mode-btn:hover:not(:disabled) {
+    color: var(--fg);
+    border-color: transparent;
+  }
+  .mode-btn[aria-pressed="true"] {
+    background: var(--bg);
+    color: var(--fg);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  }
+  .field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg-muted);
+  }
+  .gw-metrics {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .gw-metric-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+    font-size: 12px;
+  }
+  .gw-metric-label { color: var(--fg-muted); font-weight: 500; }
+  .gw-metric-val { font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; text-align: right; }
   .foot { font-size: 11px; color: var(--fg-faint); line-height: 1.45; }
   .account-identity {
     display: flex;
@@ -972,6 +1207,25 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   let state = {
     loading: true,
     busy: false,
+    connectionMode: 'direct',
+    gateway: {
+      configured: false,
+      url: null,
+      hasApiKey: false,
+      apiKeyMask: null,
+      connected: false,
+      models: [],
+      mcpAvailable: null,
+      mcpNote: null,
+      quotaText: null,
+      quotaParsed: null,
+      quotaUpdatedAt: null,
+      error: null,
+    },
+    gatewayUrlInput: '',
+    gatewayApiKeyInput: '',
+    gatewayClearApiKey: false,
+    gatewayDirty: false,
     signedIn: false,
     readOnlyExternal: false,
     serverInstanceId: null,
@@ -1142,10 +1396,15 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   }
 
   function canAutoRefreshQuota() {
-    if (disposed || !initialized || !state.signedIn || state.loading || state.busy) return false;
+    if (disposed || !initialized || state.loading || state.busy) return false;
     if (pollInFlight || autoRefreshInFlight || isPendingOAuthFlow()) return false;
-    if (snapshotMatchesCurrent(state.confirmLogoutSnapshot) || snapshotMatchesCurrent(state.confirmTermsSnapshot)) return false;
     if (typeof document.hidden === 'boolean' && document.hidden) return false;
+    if (state.connectionMode === 'gateway') {
+      if (!state.gateway || !state.gateway.configured || !state.gateway.connected || state.gatewayDirty) return false;
+      return true;
+    }
+    if (!state.signedIn) return false;
+    if (snapshotMatchesCurrent(state.confirmLogoutSnapshot) || snapshotMatchesCurrent(state.confirmTermsSnapshot)) return false;
     return true;
   }
 
@@ -1168,7 +1427,12 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   function scheduleAutoRefresh() {
     clearAutoRefresh();
-    if (disposed || !initialized || !state.signedIn || isPendingOAuthFlow()) return;
+    if (disposed || !initialized || isPendingOAuthFlow()) return;
+    if (state.connectionMode === 'gateway') {
+      if (!state.gateway || !state.gateway.configured || !state.gateway.connected) return;
+    } else if (!state.signedIn) {
+      return;
+    }
     if (typeof document.hidden === 'boolean' && document.hidden) return;
     const elapsed = lastQuotaSyncedAt > 0 ? Math.max(0, Date.now() - lastQuotaSyncedAt) : 0;
     const delayMs = Math.max(1000, AUTO_REFRESH_INTERVAL_MS - elapsed);
@@ -1257,10 +1521,45 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const prevFlowState = state.pendingLogin && state.pendingLogin.state;
     const prevEpoch = state.accountEpoch;
     const prevServerId = state.serverInstanceId;
+    const prevMode = state.connectionMode;
+    const prevGwUrl = state.gateway && state.gateway.url;
     const wasPending = prevFlowState === 'pending' || prevFlowState === 'finalizing';
     const wasSignedIn = state.signedIn;
 
     state.loading = false;
+    if (data.connectionMode === 'direct' || data.connectionMode === 'gateway') {
+      state.connectionMode = data.connectionMode;
+    }
+    if (data.gateway && typeof data.gateway === 'object') {
+      state.gateway = {
+        configured: Boolean(data.gateway.configured),
+        url: typeof data.gateway.url === 'string' && data.gateway.url ? data.gateway.url : null,
+        hasApiKey: Boolean(data.gateway.hasApiKey),
+        apiKeyMask: typeof data.gateway.apiKeyMask === 'string' && data.gateway.apiKeyMask ? data.gateway.apiKeyMask : null,
+        connected: Boolean(data.gateway.connected),
+        models: Array.isArray(data.gateway.models) ? data.gateway.models : [],
+        mcpAvailable: typeof data.gateway.mcpAvailable === 'boolean' ? data.gateway.mcpAvailable : null,
+        mcpNote: typeof data.gateway.mcpNote === 'string' && data.gateway.mcpNote ? data.gateway.mcpNote : null,
+        quotaText: typeof data.gateway.quotaText === 'string' && data.gateway.quotaText ? data.gateway.quotaText : null,
+        quotaParsed: data.gateway.quotaParsed && typeof data.gateway.quotaParsed === 'object' ? data.gateway.quotaParsed : null,
+        quotaUpdatedAt: typeof data.gateway.quotaUpdatedAt === 'string' && data.gateway.quotaUpdatedAt ? data.gateway.quotaUpdatedAt : null,
+        error: typeof data.gateway.error === 'string' && data.gateway.error ? data.gateway.error : null,
+      };
+      if (!state.gatewayDirty || state.gateway.url !== prevGwUrl) {
+        state.gatewayUrlInput = state.gateway.url || '';
+        if (state.gateway.url !== prevGwUrl) {
+          state.gatewayApiKeyInput = '';
+          state.gatewayClearApiKey = false;
+        }
+        state.gatewayDirty = false;
+      }
+      if (state.gateway.connected && state.gateway.quotaUpdatedAt) {
+        lastQuotaSyncedAt = Date.now();
+      }
+    }
+    if (state.connectionMode !== prevMode) {
+      lastQuotaSyncedAt = 0;
+    }
     if (typeof data.signedIn === 'boolean') state.signedIn = data.signedIn;
     if (typeof data.readOnlyExternal === 'boolean') state.readOnlyExternal = data.readOnlyExternal;
     if (incomingServerId) state.serverInstanceId = incomingServerId;
@@ -1636,15 +1935,294 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     await callTool('gemini_account_ui_action', { action: 'reset_features' });
   }
 
+  async function onSetConnectionMode(mode) {
+    if (state.busy || (mode !== 'direct' && mode !== 'gateway') || state.connectionMode === mode) return;
+    state.confirmLogoutSnapshot = null;
+    state.confirmTermsSnapshot = null;
+    await callTool('gemini_account_ui_action', {
+      action: 'set_connection_mode',
+      connection_mode: mode,
+    });
+  }
+
+  async function onSaveGatewayConfig() {
+    if (state.busy) return;
+    const urlVal = (state.gatewayUrlInput || '').trim();
+    if (!urlVal) {
+      state.banner = { kind: 'err', key: 'gatewayUrlRequired' };
+      render();
+      return;
+    }
+    const keyVal = (state.gatewayApiKeyInput || '').trim();
+    const clearKey = Boolean(state.gatewayClearApiKey && !keyVal);
+    const res = await callTool('gemini_account_ui_action', {
+      action: 'save_gateway_config',
+      gateway_url: urlVal,
+      ...(keyVal ? { gateway_api_key: keyVal } : {}),
+      ...(clearKey ? { clear_api_key: true } : {}),
+      test_connection: true,
+    });
+    if (res && res.structuredContent && res.structuredContent.gateway && res.structuredContent.gateway.configured) {
+      state.gatewayApiKeyInput = '';
+      state.gatewayClearApiKey = false;
+      state.gatewayDirty = false;
+      render();
+    }
+  }
+
+  async function onTestGatewayConnection() {
+    if (state.busy) return;
+    await callTool('gemini_account_ui_action', { action: 'test_gateway_connection' });
+  }
+
+  async function onClearGatewayConfig() {
+    if (state.busy) return;
+    const res = await callTool('gemini_account_ui_action', { action: 'clear_gateway_config' });
+    if (res && !res.isError) {
+      state.gatewayUrlInput = '';
+      state.gatewayApiKeyInput = '';
+      state.gatewayClearApiKey = false;
+      state.gatewayDirty = false;
+      render();
+    }
+  }
+
+  function renderConnectionModeBar(disabled) {
+    return el('div', { class: 'mode-bar', 'data-role': 'connection-mode-bar' },
+      el('span', { class: 'section-title' }, t('connectionModeLabel')),
+      el('div', { class: 'mode-switch', role: 'group', 'aria-label': t('connectionModeLabel'), 'data-role': 'connection-mode-switch' },
+        el('button', {
+          type: 'button',
+          class: 'mode-btn',
+          'data-role': 'mode-btn',
+          'data-mode': 'direct',
+          'aria-pressed': state.connectionMode === 'direct' ? 'true' : 'false',
+          disabled: Boolean(disabled),
+          onclick: () => onSetConnectionMode('direct'),
+        }, t('modeDirectOAuth')),
+        el('button', {
+          type: 'button',
+          class: 'mode-btn',
+          'data-role': 'mode-btn',
+          'data-mode': 'gateway',
+          'aria-pressed': state.connectionMode === 'gateway' ? 'true' : 'false',
+          disabled: Boolean(disabled),
+          onclick: () => onSetConnectionMode('gateway'),
+        }, t('modeGateway')),
+      ),
+    );
+  }
+
+  function renderGatewayConfigCard() {
+    const gw = state.gateway || {};
+    const urlInput = el('input', {
+      type: 'text',
+      'data-role': 'gateway-url-input',
+      'aria-label': t('gatewayUrlLabel'),
+      placeholder: 'http://127.0.0.1:18989',
+      value: state.gatewayUrlInput,
+      disabled: state.busy || Boolean(state.features && state.features.corrupt),
+      oninput: (e) => {
+        state.gatewayUrlInput = e.target.value;
+        state.gatewayDirty = true;
+      },
+      onkeydown: (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onSaveGatewayConfig();
+        }
+      },
+    });
+    const keyPlaceholder = gw.hasApiKey && gw.apiKeyMask
+      ? t('gatewayApiKeySavedPlaceholder', { mask: gw.apiKeyMask })
+      : t('gatewayApiKeyOptionalPlaceholder');
+    const keyInput = el('input', {
+      type: 'password',
+      'data-role': 'gateway-apikey-input',
+      'aria-label': t('gatewayApiKeyLabel'),
+      autocomplete: 'off',
+      placeholder: keyPlaceholder,
+      value: state.gatewayApiKeyInput,
+      disabled: state.busy || Boolean(state.features && state.features.corrupt),
+      oninput: (e) => {
+        state.gatewayApiKeyInput = e.target.value;
+        state.gatewayDirty = true;
+        if (state.gatewayApiKeyInput) {
+          state.gatewayClearApiKey = false;
+        }
+        const clearRowEl = root.querySelector('[data-role="gateway-clear-key-row"]');
+        if (clearRowEl) {
+          clearRowEl.style.display = state.gatewayApiKeyInput ? 'none' : '';
+          const cb = clearRowEl.querySelector('[data-role="gateway-clear-key-checkbox"]');
+          if (cb && state.gatewayApiKeyInput) cb.checked = false;
+        }
+      },
+      onkeydown: (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onSaveGatewayConfig();
+        }
+      },
+    });
+    const clearKeyRow = gw.hasApiKey
+      ? el('label', {
+          class: 'check-row',
+          'data-role': 'gateway-clear-key-row',
+          ...(state.gatewayApiKeyInput ? { style: 'display:none' } : {}),
+        },
+          el('input', {
+            type: 'checkbox',
+            'data-role': 'gateway-clear-key-checkbox',
+            checked: state.gatewayClearApiKey,
+            disabled: state.busy,
+            onchange: (e) => {
+              state.gatewayClearApiKey = Boolean(e.target.checked);
+              state.gatewayDirty = true;
+            },
+          }),
+          el('span', null, t('gatewayClearKeyCheckbox')),
+        )
+      : null;
+
+    return el('div', { class: 'card', 'data-role': 'gateway-config-card' },
+      el('div', { class: 'section-head' },
+        el('span', { class: 'section-title' }, t('gatewaySection')),
+        el('span', { class: 'subtitle' }, t('gatewayBadge')),
+      ),
+      el('div', { class: 'subtitle' }, t('gatewayIntro')),
+      el('div', { class: 'field-group' },
+        el('label', { class: 'field-label' }, t('gatewayUrlLabel')),
+        urlInput,
+      ),
+      el('div', { class: 'field-group' },
+        el('label', { class: 'field-label' }, t('gatewayApiKeyLabel')),
+        keyInput,
+      ),
+      clearKeyRow,
+      el('div', { class: 'btn-row' },
+        el('button', {
+          type: 'button',
+          class: 'primary',
+          'data-role': 'gateway-save-btn',
+          disabled: state.busy || Boolean(state.features && state.features.corrupt),
+          onclick: onSaveGatewayConfig,
+        }, state.busy ? t('gatewaySaving') : t('gatewaySaveAndTest')),
+        gw.configured
+          ? el('button', {
+              type: 'button',
+              'data-role': 'gateway-test-btn',
+              disabled: state.busy,
+              onclick: onTestGatewayConnection,
+            }, t('gatewayTestBtn'))
+          : null,
+        gw.configured
+          ? el('button', {
+              type: 'button',
+              class: 'danger sm',
+              'data-role': 'gateway-clear-btn',
+              disabled: state.busy,
+              onclick: onClearGatewayConfig,
+            }, t('gatewayClearBtn'))
+          : null,
+      ),
+      state.signedIn ? el('div', { class: 'subtitle' }, t('gatewayDirectPreservedHint')) : null,
+    );
+  }
+
+  function renderGatewayPoolCard() {
+    const gw = state.gateway || {};
+    if (!gw.configured) return null;
+    const parsed = gw.quotaParsed;
+    const metricNodes = [];
+    if (parsed && typeof parsed.ready === 'boolean') {
+      metricNodes.push(
+        el('div', { class: 'gw-metric-row' },
+          el('span', { class: 'gw-metric-label' }, t('gatewayReadyLabel')),
+          el('span', { class: 'pill ' + (parsed.ready ? 'ok' : 'warn') }, parsed.ready ? t('gatewayReadyYes') : t('gatewayReadyNo')),
+        ),
+      );
+    }
+    if (parsed && typeof parsed.eligibleAccounts === 'number' && typeof parsed.totalAccounts === 'number') {
+      metricNodes.push(
+        el('div', { class: 'gw-metric-row' },
+          el('span', { class: 'gw-metric-label' }, t('gatewayAccountsLabel')),
+          el('span', { class: 'gw-metric-val' }, t('gatewayAccountsValue', {
+            eligible: parsed.eligibleAccounts,
+            total: parsed.totalAccounts,
+            verified: typeof parsed.verifiedAccounts === 'number' ? parsed.verifiedAccounts : 0,
+          })),
+        ),
+      );
+    }
+    if (parsed && parsed.subscriptionTiers) {
+      metricNodes.push(
+        el('div', { class: 'gw-metric-row' },
+          el('span', { class: 'gw-metric-label' }, t('gatewayTiersLabel')),
+          el('span', { class: 'gw-metric-val' }, String(parsed.subscriptionTiers)),
+        ),
+      );
+    }
+    const poolQuotaRows = parsed && Array.isArray(parsed.quotaRows) && parsed.quotaRows.length
+      ? el('div', { class: 'quota-list' }, ...parsed.quotaRows.map(renderQuotaRow))
+      : null;
+    const modelsSection = Array.isArray(gw.models) && gw.models.length
+      ? el('details', {
+          class: 'models-details',
+          'data-role': 'models-details',
+          ...(state.openDetails.models ? { open: true } : {}),
+          ontoggle: (e) => {
+            state.openDetails.models = Boolean(e.target && e.target.open);
+            reportSize();
+          },
+        },
+          el('summary', null, t('availableModelsSummary', { count: gw.models.length })),
+          el('div', { class: 'chips' }, ...gw.models.map((m) => el('span', { class: 'chip' }, String(m)))),
+        )
+      : null;
+
+    let bodyNode = null;
+    if (gw.error) {
+      bodyNode = el('div', { class: 'subtitle' }, gw.error);
+    } else if (gw.connected) {
+      bodyNode = el('div', { class: 'gw-metrics' },
+        ...metricNodes,
+        poolQuotaRows,
+        parsed && parsed.snapshotNote ? el('div', { class: 'subtitle' }, String(parsed.snapshotNote)) : null,
+        !parsed && gw.mcpNote ? el('div', { class: 'subtitle' }, String(gw.mcpNote)) : null,
+      );
+    } else {
+      bodyNode = el('div', { class: 'subtitle' }, t('gatewayClickRefresh'));
+    }
+
+    return el('div', { class: 'card', 'data-role': 'gateway-pool-card' },
+      el('div', { class: 'section-head' },
+        el('span', { class: 'section-title' }, t('gatewayPoolSection')),
+        el('button', {
+          type: 'button',
+          class: 'sm',
+          disabled: state.busy,
+          onclick: () => callTool('gemini_account_ui_action', { action: 'refresh_quota' }),
+        }, state.busy ? t('refreshing') : t('refresh')),
+      ),
+      bodyNode,
+      modelsSection,
+    );
+  }
+
   function renderWorkerCard() {
     const features = state.features;
     if (!features) return null;
     const savedDefault = typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto';
-    const eligible = state.signedIn && state.tierConfirmed && state.eligibleModels.length
+    const isGateway = state.connectionMode === 'gateway';
+    const eligible = !isGateway && state.signedIn && state.tierConfirmed && state.eligibleModels.length
       ? state.eligibleModels
       : state.availableModels;
-    const autoResolved = state.signedIn && state.tierConfirmed ? state.autoResolvedModel : null;
-    const autoLabel = autoResolved ? t('workerAutoByPlanResolved', { model: autoResolved }) : t('workerAutoByPlan');
+    const autoResolved = !isGateway && state.signedIn && state.tierConfirmed ? state.autoResolvedModel : null;
+    const autoLabel = isGateway
+      ? t('workerAutoGatewayDefault')
+      : autoResolved
+        ? t('workerAutoByPlanResolved', { model: autoResolved })
+        : t('workerAutoByPlan');
     const savedUnavailable = savedDefault !== 'auto' && eligible.indexOf(savedDefault) === -1;
 
     const optionSpecs = [{ value: 'auto', label: autoLabel }];
@@ -1796,17 +2374,42 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function render() {
     syncDocumentLang();
     root.textContent = '';
-    const isPending = Boolean(state.pendingLogin && (state.pendingLogin.state === 'pending' || state.pendingLogin.state === 'finalizing'));
+    const isGatewayMode = state.connectionMode === 'gateway';
+    const isPending = !isGatewayMode && Boolean(state.pendingLogin && (state.pendingLogin.state === 'pending' || state.pendingLogin.state === 'finalizing'));
     activePendingFlowDomId = isPending ? (state.pendingLogin.flowId || null) : null;
     activePendingFlowHasUrl = Boolean(isPending && isTrustedGoogleAuthUrl(state.pendingLogin.authorizationUrl || ''));
 
     const hasKnownTier = Boolean(state.tierConfirmed && state.subscriptionTier && state.subscriptionTier !== 'unknown' && state.tierLabel);
-    const pillClass = isPending ? 'info' : state.signedIn ? 'ok' : 'muted';
-    const pillText = isPending
-      ? (state.pendingLogin.state === 'finalizing' ? t('pillFinishingSignIn') : t('pillSigningIn'))
-      : state.signedIn
-        ? (hasKnownTier ? state.tierLabel : t('pillSignedIn'))
-        : t('pillNotSignedIn');
+    let pillClass;
+    let pillText;
+    if (isGatewayMode) {
+      const gw = state.gateway || {};
+      if (!gw.configured) {
+        pillClass = 'muted';
+        pillText = t('pillGatewayNotConfigured');
+      } else if (gw.connected) {
+        if (gw.quotaParsed && gw.quotaParsed.ready === false) {
+          pillClass = 'warn';
+          pillText = t('pillGatewayPoolNotReady');
+        } else {
+          pillClass = 'ok';
+          pillText = t('pillGatewayConnected');
+        }
+      } else if (gw.error) {
+        pillClass = 'warn';
+        pillText = t('pillGatewayError');
+      } else {
+        pillClass = 'info';
+        pillText = t('pillGatewayConfigured');
+      }
+    } else {
+      pillClass = isPending ? 'info' : state.signedIn ? 'ok' : 'muted';
+      pillText = isPending
+        ? (state.pendingLogin.state === 'finalizing' ? t('pillFinishingSignIn') : t('pillSigningIn'))
+        : state.signedIn
+          ? (hasKnownTier ? state.tierLabel : t('pillSignedIn'))
+          : t('pillNotSignedIn');
+    }
 
     root.appendChild(
       el('div', { class: 'header' },
@@ -1814,7 +2417,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           el('img', { class: 'logo', src: AVATAR_DATA_URI, alt: 'Gemini App' }),
           el('div', null,
             el('div', { class: 'title' }, 'Gemini App'),
-            el('div', { class: 'subtitle' }, t('headerSubtitle')),
+            el('div', { class: 'subtitle' }, isGatewayMode ? t('headerSubtitleGateway') : t('headerSubtitle')),
           ),
         ),
         el('div', { class: 'header-right' },
@@ -1838,7 +2441,17 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       return;
     }
 
-    if (isPending) {
+    root.appendChild(renderConnectionModeBar(state.busy || isPending || Boolean(state.features && state.features.corrupt)));
+
+    if (isGatewayMode) {
+      root.appendChild(renderGatewayConfigCard());
+      const poolCard = renderGatewayPoolCard();
+      if (poolCard) root.appendChild(poolCard);
+      const featuresCard = renderFeaturesCard();
+      if (featuresCard) root.appendChild(featuresCard);
+      const workerCard = renderWorkerCard();
+      if (workerCard) root.appendChild(workerCard);
+    } else if (isPending) {
       const flowId = state.pendingLogin.flowId || '';
       const rawUrl = state.pendingLogin.authorizationUrl || '';
       const safeAuthUrl = isTrustedGoogleAuthUrl(rawUrl) ? rawUrl : '';
@@ -2039,7 +2652,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
 
     root.appendChild(
-      el('div', { class: 'foot' }, t('footerNote')),
+      el('div', { class: 'foot' }, isGatewayMode ? t('footerNoteGateway') : t('footerNote')),
     );
     reportSize();
   }

@@ -1,0 +1,850 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import {
+  CONNECTION_MODE_DIRECT,
+  CONNECTION_MODE_GATEWAY,
+  createMcpFeatureSettingsStore,
+  maskGatewayApiKey,
+  normalizeConnectionMode,
+  normalizeGatewayApiKey,
+  normalizeGatewayUrl,
+} from '../extensions/mcp/settings.js';
+import { parseGatewayPoolQuotaSummary } from '../extensions/mcp/gateway-client.js';
+import { createMcpToolHandlers } from '../extensions/mcp/tools.js';
+import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
+
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+const TINY_PDF = Buffer.from(
+  '%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+  'latin1',
+);
+const TINY_MP3 = Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00fake-mp3-payload', 'latin1');
+const TINY_MP4 = Buffer.from('\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2fake-mp4', 'latin1');
+const TINY_GIF = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1');
+
+function startMockGateway(handler) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(async (req, res) => {
+      try {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        let jsonBody = null;
+        if (rawBody.trim()) {
+          try {
+            jsonBody = JSON.parse(rawBody);
+          } catch {}
+        }
+        await handler(req, res, { rawBody, jsonBody });
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'MOCK_ERROR', message: err.message } }));
+        }
+      }
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        url: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => server.close(() => r())),
+      });
+    });
+  });
+}
+
+function createFakeAuthManager({ signedIn = true } = {}) {
+  let getCredCalls = 0;
+  return {
+    get getCredCalls() {
+      return getCredCalls;
+    },
+    status() {
+      return {
+        signedIn,
+        readOnlyExternal: false,
+        accountEpoch: 1,
+        accountEmail: signedIn ? 'direct@example.com' : null,
+        termsAccepted: true,
+        termsVersion: 2,
+        subscriptionTier: 'pro',
+        subscriptionRpc: 'GetUserStatus',
+        pendingLogin: null,
+        lastLoginOutcome: null,
+      };
+    },
+    async getValidCredential() {
+      getCredCalls += 1;
+      throw Object.assign(new Error('Direct OAuth must not be called in Gateway mode'), {
+        code: 'UNEXPECTED_DIRECT_CALL',
+      });
+    },
+  };
+}
+
+test('Gateway settings validation, URL normalization, secret masking, profile isolation, and fail-closed recovery', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-gw-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const settingsPath = path.join(dir, 'settings.json');
+
+  // URL normalization strips trailing slashes & known endpoint suffixes
+  assert.equal(normalizeGatewayUrl('http://127.0.0.1:18989/'), 'http://127.0.0.1:18989');
+  assert.equal(normalizeGatewayUrl('http://localhost:18989/v1'), 'http://localhost:18989');
+  assert.equal(normalizeGatewayUrl('http://192.168.1.50:18989/mcp/'), 'http://192.168.1.50:18989');
+  assert.equal(normalizeGatewayUrl('http://100.80.1.2:18989/v1/chat/completions'), 'http://100.80.1.2:18989');
+  assert.equal(normalizeGatewayUrl('http://[::1]:18989/v1/models'), 'http://[::1]:18989');
+  assert.equal(normalizeGatewayUrl('http://gateway:18989/'), 'http://gateway:18989');
+  assert.equal(normalizeGatewayUrl('https://gw.example.com/gemini/v1'), 'https://gw.example.com/gemini');
+
+  // URL rejection: plaintext public internet, bad scheme, userinfo, query/hash
+  for (const bad of [
+    '',
+    'http://api.example.com',
+    'http://8.8.8.8:18989',
+    'http://[::ffff:8.8.8.8]:18989',
+    'ftp://127.0.0.1:18989',
+    'http://user:pass@127.0.0.1:18989',
+    'http://127.0.0.1:18989?foo=bar',
+    'http://127.0.0.1:18989#frag',
+    'http://127.0.0.1:18989\r\nX-Injected: 1',
+  ]) {
+    assert.throws(() => normalizeGatewayUrl(bad), { code: 'INVALID_GATEWAY_URL' }, `Expected reject for: ${bad}`);
+  }
+
+  // API key validation & masking
+  assert.equal(normalizeGatewayApiKey(''), null);
+  assert.equal(normalizeGatewayApiKey('  sk-test-12345678  '), 'sk-test-12345678');
+  assert.throws(() => normalizeGatewayApiKey('sk-bad\r\nX-Test: 1'), { code: 'INVALID_GATEWAY_API_KEY' });
+  assert.throws(() => normalizeGatewayApiKey('sk-has space'), { code: 'INVALID_GATEWAY_API_KEY' });
+  assert.throws(() => normalizeGatewayApiKey('sk-smart—“quote”'), { code: 'INVALID_GATEWAY_API_KEY' });
+  assert.equal(maskGatewayApiKey(null), null);
+  assert.equal(maskGatewayApiKey('short'), '••••');
+  assert.equal(maskGatewayApiKey('sk-test-12345678'), '••••5678');
+  assert.equal(normalizeConnectionMode('gateway'), CONNECTION_MODE_GATEWAY);
+  assert.throws(() => normalizeConnectionMode('proxy'), { code: 'INVALID_CONNECTION_MODE' });
+
+  // Profile isolation + preserving secret on URL update + never leaking raw key in snapshotForUi()
+  const agy = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  const def = createMcpFeatureSettingsStore({ settingsPath, profile: 'default' });
+  assert.equal(agy.readState().connectionMode, CONNECTION_MODE_DIRECT);
+  assert.equal(agy.readState().gateway, null);
+
+  agy.setGatewayConfig({
+    url: 'http://127.0.0.1:18989/v1',
+    apiKey: 'sk-super-secret-9876',
+    mode: CONNECTION_MODE_GATEWAY,
+  });
+  assert.equal(agy.readState().connectionMode, CONNECTION_MODE_GATEWAY);
+  assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:18989');
+  assert.equal(agy.readState().gateway.apiKey, 'sk-super-secret-9876');
+  assert.equal(def.readState().connectionMode, CONNECTION_MODE_DIRECT);
+  assert.equal(def.readState().gateway, null);
+
+  // Updating URL without passing apiKey keeps existing key
+  agy.setGatewayConfig({ url: 'http://127.0.0.1:49688/mcp' });
+  assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:49688');
+  assert.equal(agy.readState().gateway.apiKey, 'sk-super-secret-9876');
+
+  const uiSnap = agy.snapshotForUi();
+  assert.equal(uiSnap.connectionMode, CONNECTION_MODE_GATEWAY);
+  assert.equal(uiSnap.gateway.configured, true);
+  assert.equal(uiSnap.gateway.hasApiKey, true);
+  assert.equal(uiSnap.gateway.apiKeyMask, '••••9876');
+  assert.equal(JSON.stringify(uiSnap).includes('sk-super-secret-9876'), false);
+
+  // Explicit clearApiKey removes only the key
+  agy.setGatewayConfig({ url: 'http://127.0.0.1:49688', clearApiKey: true });
+  assert.equal(agy.readState().gateway.apiKey, null);
+  assert.equal(agy.snapshotForUi().gateway.hasApiKey, false);
+
+  // Switching back to direct preserves gateway config
+  agy.setConnectionMode(CONNECTION_MODE_DIRECT);
+  assert.equal(agy.readState().connectionMode, CONNECTION_MODE_DIRECT);
+  assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:49688');
+
+  // Corrupt gateway entry fails closed and resets cleanly
+  const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  raw.profiles.antigravity.gateway = { url: 'http://public-plaintext.example.com' };
+  fs.writeFileSync(settingsPath, JSON.stringify(raw));
+  assert.equal(agy.readState().corrupt, true);
+  assert.equal(agy.readState().connectionMode, CONNECTION_MODE_DIRECT);
+  agy.resetFeatures();
+  assert.equal(agy.readState().corrupt, false);
+  assert.equal(agy.readState().gateway, null);
+});
+
+test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and quota end-to-end with local file bridges', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-gw-e2e-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const refImgPath = path.join(dir, 'ref.png');
+  const refPdfPath = path.join(dir, 'doc.pdf');
+  fs.writeFileSync(refImgPath, TINY_PNG);
+  fs.writeFileSync(refPdfPath, TINY_PDF);
+
+  const apiKey = 'sk-gateway-test-key-4321';
+  const requests = [];
+  let mcpEnabled = true;
+
+  const mockGw = await startMockGateway((req, res, { jsonBody }) => {
+    requests.push({
+      method: req.method,
+      url: req.url,
+      auth: req.headers.authorization || null,
+      mcpProto: req.headers['mcp-protocol-version'] || null,
+      body: jsonBody,
+    });
+    if (req.headers.authorization !== `Bearer ${apiKey}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid API key' } }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'gemini-neon', object: 'model' },
+          { id: 'gemini-hydrogen', object: 'model' },
+          { id: 'claude-sonnet-4', object: 'model' },
+        ],
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/mcp') {
+      if (!mcpEnabled) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'MCP_DISABLED', message: 'MCP endpoint disabled' } }));
+        return;
+      }
+      const poolText = [
+        'Gemini App2API Pool Status (v1.16.3)',
+        '- Ready: yes',
+        '- Eligible accounts: 3 / 4 total (4 verified)',
+        '- Subscription tiers: plus: 1, pro: 3',
+        '- Saved remaining quota (avg across 3 account(s)): 82%',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: jsonBody?.id ?? 1,
+        result: { content: [{ type: 'text', text: poolText }] },
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      if (jsonBody?.native_search) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'gemini-hydrogen',
+          choices: [{
+            message: {
+              content: 'Latest release summary.',
+              annotations: [{ url_citation: { url: 'https://example.com/news', title: 'Example News' } }],
+            },
+          }],
+        }));
+        return;
+      }
+      if (jsonBody?.native_youtube) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: jsonBody.model || 'gemini-hydrogen',
+          native_youtube: { conversationCleanedUp: true },
+          choices: [{ message: { content: 'Video summary content.' } }],
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: jsonBody?.model || 'gemini-neon',
+        choices: [{ message: { content: `Answered via ${jsonBody?.model}` } }],
+        usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/images/generations') {
+      if (jsonBody?.prompt?.includes('FAIL_COMMITTED')) {
+        res.writeHead(502, { 'Content-Type': 'application/json', 'X-Should-Retry': 'false' });
+        res.end(JSON.stringify({ error: { code: 'GENERATED_IMAGE_DOWNLOAD_FAILED', message: 'Post-commit failure' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: jsonBody?.model || 'nano-banana',
+        attribution: 'Nano Banana Gateway',
+        data: [{
+          b64_json: TINY_PNG.toString('base64'),
+          mime_type: 'image/png',
+          width: 1,
+          height: 1,
+        }],
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/music/generations') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'lyria',
+        attribution: 'Lyria Gateway',
+        data: [{
+          b64_json: TINY_MP3.toString('base64'),
+          format: 'mp3',
+          mime_type: 'audio/mpeg',
+          filename: 'track.mp3',
+          duration_ms: 30000,
+          cover_b64_json: TINY_PNG.toString('base64'),
+          cover_mime_type: 'image/png',
+          cover_width: 1,
+          cover_height: 1,
+        }],
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/videos/generations') {
+      const isGif = jsonBody?.format === 'gif';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'veo',
+        attribution: 'Veo Gateway',
+        conversation_cleaned_up: true,
+        data: [{
+          b64_json: (isGif ? TINY_GIF : TINY_MP4).toString('base64'),
+          format: isGif ? 'gif' : 'mp4',
+          aspect_ratio: jsonBody?.aspect_ratio || '16:9',
+          mime_type: isGif ? 'image/gif' : 'video/mp4',
+          filename: isGif ? 'clip.gif' : 'clip.mp4',
+          width: 1280,
+          height: 720,
+          duration_ms: 8000,
+          ...(jsonBody?.include_thumbnail
+            ? {
+                thumbnail_b64_json: TINY_PNG.toString('base64'),
+                thumbnail_mime_type: 'image/png',
+                thumbnail_width: 1,
+                thumbnail_height: 1,
+              }
+            : {}),
+        }],
+      }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'ENDPOINT_NOT_FOUND', message: 'Not found' } }));
+  });
+  t.after(() => mockGw.close());
+
+  const settingsStore = createMcpFeatureSettingsStore({
+    settingsPath: path.join(dir, 'settings.json'),
+    profile: 'antigravity',
+    youtubeDefault: true,
+  });
+  const authManager = createFakeAuthManager({ signedIn: true });
+  const handlers = createMcpToolHandlers({
+    authManager,
+    featureSettings: settingsStore,
+    defaultOutputDir: path.join(dir, 'out-img'),
+    defaultMusicOutputDir: path.join(dir, 'out-music'),
+    defaultVideoOutputDir: path.join(dir, 'out-video'),
+  });
+
+  // 1. Switching to Gateway mode without URL yields clear [GATEWAY_NOT_CONFIGURED]
+  await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_connection_mode', connection_mode: 'gateway' },
+    { clientSupportsMcpApps: true },
+  );
+  const unconfiguredRes = await handlers.callTool('ask_gemini', { prompt: 'hello' });
+  assert.equal(unconfiguredRes.isError, true);
+  assert.match(unconfiguredRes.content[0].text, /GATEWAY_NOT_CONFIGURED/);
+
+  // 2. Save & Test Gateway config via UI action
+  const saveRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    {
+      action: 'save_gateway_config',
+      gateway_url: `${mockGw.url}/v1`,
+      gateway_api_key: apiKey,
+      test_connection: true,
+    },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(saveRes.isError, undefined);
+  assert.equal(saveRes.structuredContent.connectionMode, 'gateway');
+  assert.equal(saveRes.structuredContent.gateway.connected, true);
+  assert.deepEqual(saveRes.structuredContent.gateway.models, ['gemini-neon', 'gemini-hydrogen', 'claude-sonnet-4']);
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.eligibleAccounts, 3);
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.avgRemainingPercent, 82);
+  assert.equal(JSON.stringify(saveRes).includes(apiKey), false, 'Raw API key must never appear in structuredContent');
+
+  // 3. ask_gemini with local image + PDF path preload & defaultModel honor
+  settingsStore.setDefaultModel('gemini-hydrogen');
+  const askRes = await handlers.callTool('ask_gemini', {
+    prompt: 'Describe image and PDF',
+    images: [{ path: refImgPath }],
+    documents: [{ path: refPdfPath }],
+  });
+  assert.equal(askRes.isError, undefined, `askRes error: ${JSON.stringify(askRes)}`);
+  assert.equal(askRes.content[0].text, 'Answered via gemini-hydrogen');
+  const chatReq = requests.find((r) => r.url === '/v1/chat/completions');
+  assert.equal(chatReq.body.model, 'gemini-hydrogen');
+  const userContent = chatReq.body.messages[0].content;
+  assert.equal(userContent[1].type, 'image_url');
+  assert.match(userContent[1].image_url.url, /^data:image\/png;base64,/);
+  assert.equal(userContent[2].type, 'file');
+  assert.match(userContent[2].file.file_data, /^data:application\/pdf;base64,/);
+
+  // 4. ask_gemini allows custom Gateway models (e.g. claude-sonnet-4)
+  const customModelRes = await handlers.callTool('ask_gemini', {
+    prompt: 'Hello custom',
+    model: 'claude-sonnet-4',
+  });
+  assert.equal(customModelRes.isError, undefined);
+  assert.equal(customModelRes.content[0].text, 'Answered via claude-sonnet-4');
+
+  // 5. gemini_search forwards native_search and formats citations
+  const searchRes = await handlers.callTool('gemini_search', { query: 'latest news' });
+  assert.equal(searchRes.isError, undefined);
+  assert.match(searchRes.content[0].text, /Latest release summary/);
+  assert.match(searchRes.content[0].text, /https:\/\/example\.com\/news/);
+  assert.equal(searchRes._meta.citations, 1);
+
+  // 6. gemini_youtube forwards native_youtube and preserves conversationCleanedUp
+  const ytRes = await handlers.callTool('gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+  assert.equal(ytRes.isError, undefined);
+  assert.equal(ytRes.content[0].text, 'Video summary content.');
+  assert.equal(ytRes._meta.conversationCleanedUp, true);
+
+  // 7. gemini_generate_image preloads local reference image & saves to local output_path (never sending paths over HTTP)
+  const imgOut = path.join(dir, 'generated.png');
+  const imgRes = await handlers.callTool('gemini_generate_image', {
+    prompt: 'A glowing prism',
+    aspect_ratio: '16:9',
+    images: [{ path: refImgPath }],
+    output_path: imgOut,
+  });
+  assert.equal(imgRes.isError, undefined);
+  assert.equal(fs.existsSync(imgOut), true);
+  assert.deepEqual(fs.readFileSync(imgOut), TINY_PNG);
+  const imgReq = requests.find((r) => r.url === '/v1/images/generations');
+  assert.equal(imgReq.body.output_path, undefined);
+  assert.match(imgReq.body.images[0], /^data:image\/png;base64,/);
+
+  // Committed error header X-Should-Retry: false propagates generationCommitted: true
+  const committedErrRes = await handlers.callTool('gemini_generate_image', { prompt: 'FAIL_COMMITTED' });
+  assert.equal(committedErrRes.isError, true);
+  assert.equal(committedErrRes._meta?.generationCommitted, true);
+  assert.equal(committedErrRes._meta?.retryable, false);
+
+  // 8. gemini_generate_music saves MP3 + cover locally
+  const musicOut = path.join(dir, 'song.mp3');
+  const coverOut = path.join(dir, 'cover.png');
+  const musicRes = await handlers.callTool('gemini_generate_music', {
+    prompt: 'Lofi study beat',
+    format: 'mp3',
+    output_path: musicOut,
+    cover_output_path: coverOut,
+  });
+  assert.equal(musicRes.isError, undefined);
+  assert.deepEqual(fs.readFileSync(musicOut), TINY_MP3);
+  assert.deepEqual(fs.readFileSync(coverOut), TINY_PNG);
+
+  // 9. gemini_generate_video saves MP4 + thumbnail & GIF locally with reference image preload
+  const videoOut = path.join(dir, 'clip.mp4');
+  const thumbOut = path.join(dir, 'thumb.png');
+  const videoRes = await handlers.callTool('gemini_generate_video', {
+    prompt: 'Ocean waves',
+    aspect_ratio: '16:9',
+    format: 'mp4',
+    images: [{ path: refImgPath }],
+    output_path: videoOut,
+    thumbnail_output_path: thumbOut,
+  });
+  assert.equal(videoRes.isError, undefined);
+  assert.deepEqual(fs.readFileSync(videoOut), TINY_MP4);
+  assert.deepEqual(fs.readFileSync(thumbOut), TINY_PNG);
+  assert.equal(videoRes._meta.conversationCleanedUp, true);
+
+  const gifOut = path.join(dir, 'clip.gif');
+  const gifRes = await handlers.callTool('gemini_generate_video', {
+    prompt: 'Looping neon wave',
+    format: 'gif',
+    output_path: gifOut,
+  });
+  assert.equal(gifRes.isError, undefined);
+  assert.deepEqual(fs.readFileSync(gifOut), TINY_GIF);
+  assert.equal(gifRes.content[1]?.type, 'image');
+  assert.equal(gifRes.content[1]?.mimeType, 'image/gif');
+
+  // runGeminiGenerateVideo forwards model when allowModel: true
+  await handlers.runGeminiGenerateVideo({ prompt: 'Model test', model: 'veo-3' }, { allowModel: true });
+  assert.equal(requests.at(-1).url, '/v1/videos/generations');
+  assert.equal(requests.at(-1).body.model, 'veo-3');
+
+  // 10. gemini_quota works with /mcp enabled AND degrades cleanly when /mcp is disabled
+  const quotaRes = await handlers.callTool('gemini_quota', {});
+  assert.equal(quotaRes.isError, undefined);
+  assert.match(quotaRes.content[0].text, /Eligible accounts: 3 \/ 4/);
+  assert.equal(quotaRes._meta.mcpAvailable, true);
+
+  mcpEnabled = false;
+  const quotaNoMcp = await handlers.callTool('gemini_quota', {});
+  assert.equal(quotaNoMcp.isError, undefined);
+  assert.equal(quotaNoMcp._meta.mcpAvailable, false);
+  assert.match(quotaNoMcp.content[0].text, /Connected \(3 model\(s\) via \/v1\/models\)/);
+
+  // 11. Failed gemini_quota clears stale connected probe cache
+  await mockGw.close();
+  const downRes = await handlers.callTool('gemini_quota', {});
+  assert.equal(downRes.isError, true);
+  assert.match(downRes.content[0].text, /GATEWAY_UNREACHABLE/);
+  const pollAfterDown = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'poll' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(pollAfterDown.structuredContent.gateway.connected, false);
+
+  // Direct OAuth authManager was NEVER invoked for any Gateway mode call
+  assert.equal(authManager.getCredCalls, 0);
+});
+
+test('Gateway Mode refuses HTTP redirects, never leaks API key on 401, and parses pool quota summaries', async (t) => {
+  const secretKey = 'sk-never-leak-this-secret-key';
+  let sawRedirectTarget = false;
+  const targetServer = await startMockGateway((_req, res) => {
+    sawRedirectTarget = true;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [] }));
+  });
+  t.after(() => targetServer.close());
+
+  let mode = 'redirect';
+  const gwServer = await startMockGateway((_req, res) => {
+    if (mode === 'redirect') {
+      res.writeHead(302, { Location: `${targetServer.url}/v1/models` });
+      res.end();
+      return;
+    }
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: `Bad key: ${secretKey}` } }));
+  });
+  t.after(() => gwServer.close());
+
+  const settingsStore = createMcpFeatureSettingsStore({ persist: false });
+  settingsStore.setGatewayConfig({ url: gwServer.url, apiKey: secretKey, mode: CONNECTION_MODE_GATEWAY });
+  const handlers = createMcpToolHandlers({
+    authManager: createFakeAuthManager(),
+    featureSettings: settingsStore,
+  });
+
+  // Redirect must fail closed without hitting targetServer
+  const redirRes = await handlers.callTool('gemini_quota', {});
+  assert.equal(redirRes.isError, true);
+  assert.equal(sawRedirectTarget, false);
+
+  // 401 must redact secretKey even if gateway echoed it back in error message
+  mode = '401';
+  const authErrRes = await handlers.callTool('gemini_quota', {});
+  assert.equal(authErrRes.isError, true);
+  assert.match(authErrRes.content[0].text, /GATEWAY_AUTH_FAILED/);
+  assert.equal(authErrRes.content[0].text.includes(secretKey), false);
+
+  // parseGatewayPoolQuotaSummary handles both avg-% and no-snapshot summaries
+  const parsed = parseGatewayPoolQuotaSummary([
+    'Gemini App2API Pool Status (v1.16.3)',
+    '- Ready: no',
+    '- Eligible accounts: 0 / 2 total (2 verified)',
+    '- Subscription tiers: free: 2',
+    '- Saved quota snapshots: none recorded yet',
+  ].join('\n'));
+  assert.equal(parsed.ready, false);
+  assert.equal(parsed.eligibleAccounts, 0);
+  assert.equal(parsed.totalAccounts, 2);
+  assert.equal(parsed.quotaRows.length, 0);
+  assert.match(parsed.snapshotNote, /none recorded yet/);
+});
+
+test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key, trilingual formal zh-HK, and dirty-guard auto-refresh', async () => {
+  const html = renderAccountAppHtml();
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline script in account app HTML');
+
+  class MockNode {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.attributes = new Map();
+      this.children = [];
+      this.listeners = new Map();
+      this.style = { setProperty() {} };
+      this._text = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.open = false;
+      this.className = '';
+      this.parentNode = null;
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.get(k) ?? null; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }
+    set textContent(v) {
+      this._text = String(v);
+      this.children = [];
+    }
+    get textContent() {
+      return this._text + this.children.map((c) => c.textContent).join('');
+    }
+    getBoundingClientRect() { return { width: 420, height: 640 }; }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    querySelectorAll(sel) {
+      const results = [];
+      const attrMatches = [...sel.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+      const tagMatch = sel.match(/^([a-z0-9]+)/i);
+      const visit = (node) => {
+        if (node instanceof MockNode) {
+          let ok = true;
+          if (tagMatch && node.tagName !== tagMatch[1].toUpperCase()) ok = false;
+          for (const [, k, v] of attrMatches) {
+            const actual = node.getAttribute(k);
+            if (v === undefined ? actual === null : actual !== v) ok = false;
+          }
+          if (ok) results.push(node);
+          for (const c of node.children) visit(c);
+        }
+      };
+      for (const c of this.children) visit(c);
+      return results;
+    }
+    click() {
+      for (const fn of this.listeners.get('click') || []) fn({ target: this, preventDefault() {} });
+    }
+    fire(type, event = {}) {
+      for (const fn of this.listeners.get(type) || []) fn({ target: this, preventDefault() {}, ...event });
+    }
+  }
+
+  const root = new MockNode('div');
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const sentMessages = [];
+  const toolCalls = [];
+
+  const mockDoc = {
+    hidden: false,
+    documentElement: new MockNode('html'),
+    body: Object.assign(new MockNode('body'), { scrollHeight: 640 }),
+    getElementById: (id) => (id === 'root' ? root : null),
+    createElement: (tag) => new MockNode(tag),
+    createTextNode: (text) => ({ textContent: String(text), children: [] }),
+    addEventListener: (t, fn) => { docListeners.set(t, fn); },
+    removeEventListener: (t) => { docListeners.delete(t); },
+  };
+
+  let stateSeq = 0;
+  let currentMode = 'direct';
+  let savedGw = null;
+
+  const buildMockState = ({ notice = null } = {}) => ({
+    stateSeq: ++stateSeq,
+    serverInstanceId: 'srv-1',
+    connectionMode: currentMode,
+    gateway: {
+      configured: Boolean(savedGw),
+      url: savedGw?.url || null,
+      hasApiKey: Boolean(savedGw?.apiKey),
+      apiKeyMask: savedGw?.apiKey ? maskGatewayApiKey(savedGw.apiKey) : null,
+      connected: Boolean(savedGw),
+      models: savedGw ? ['gemini-neon', 'gemini-hydrogen'] : [],
+      mcpAvailable: Boolean(savedGw),
+      mcpNote: null,
+      quotaText: savedGw ? 'Gemini App2API Pool Status (v1.16.3)\n- Ready: yes\n- Eligible accounts: 2 / 2 total (2 verified)' : null,
+      quotaParsed: savedGw
+        ? {
+            ready: true,
+            eligibleAccounts: 2,
+            totalAccounts: 2,
+            verifiedAccounts: 2,
+            subscriptionTiers: 'pro: 2',
+            quotaRows: [{ label: 'Pool avg remaining (2 acc)', remainingPercent: 88, usedPercent: 12 }],
+          }
+        : null,
+      quotaUpdatedAt: savedGw ? new Date().toISOString() : null,
+      error: null,
+    },
+    signedIn: true,
+    readOnlyExternal: false,
+    accountEpoch: 1,
+    accountEmail: 'user@example.com',
+    termsAccepted: true,
+    subscriptionTier: 'pro',
+    tierLabel: 'Google AI Pro',
+    tierConfirmed: true,
+    availableModels: ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto'],
+    eligibleModels: ['gemini-neon', 'gemini-hydrogen'],
+    autoResolvedModel: 'gemini-neon',
+    quotaIncluded: false,
+    quotaRows: [],
+    features: {
+      profile: 'antigravity',
+      corrupt: false,
+      defaultModel: 'auto',
+      items: [],
+    },
+    ...(notice ? { notice, noticeKind: 'ok' } : {}),
+  });
+
+  const mockWindow = {
+    parent: {
+      postMessage(msg) {
+        sentMessages.push(msg);
+        if (msg.method === 'ui/initialize') {
+          queueMicrotask(() => {
+            winListeners.get('message')?.({
+              source: mockWindow.parent,
+              origin: 'https://host.local',
+              data: { jsonrpc: '2.0', id: msg.id, result: { hostContext: { locale: 'zh-HK' } } },
+            });
+          });
+        } else if (msg.method === 'tools/call') {
+          toolCalls.push(msg.params);
+          const args = msg.params.arguments || {};
+          if (args.action === 'set_connection_mode') {
+            currentMode = args.connection_mode;
+          } else if (args.action === 'save_gateway_config') {
+            currentMode = 'gateway';
+            savedGw = { url: args.gateway_url, apiKey: args.gateway_api_key || savedGw?.apiKey || null };
+          } else if (args.action === 'clear_gateway_config') {
+            savedGw = null;
+          }
+          queueMicrotask(() => {
+            winListeners.get('message')?.({
+              source: mockWindow.parent,
+              origin: 'https://host.local',
+              data: {
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { structuredContent: buildMockState({ notice: 'OK' }) },
+              },
+            });
+          });
+        }
+      },
+    },
+    addEventListener: (t, fn) => { winListeners.set(t, fn); },
+    removeEventListener: (t) => { winListeners.delete(t); },
+  };
+
+  vm.runInNewContext(scriptMatch[1], {
+    window: mockWindow,
+    document: mockDoc,
+    navigator: {},
+    crypto: { getRandomValues: (arr) => arr.fill(42) },
+    URL,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Object,
+    Array,
+    Map,
+    Set,
+    Promise,
+    Error,
+    Math,
+    JSON,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+  });
+
+  // Deliver initial status snapshot
+  await new Promise((r) => setTimeout(r, 20));
+  winListeners.get('message')({
+    source: mockWindow.parent,
+    origin: 'https://host.local',
+    data: {
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: buildMockState() },
+    },
+  });
+
+  // 1. Renders formal Traditional Chinese (zh-HK) mode bar in Direct mode
+  const gwBtn = root.querySelector('[data-role="mode-btn"][data-mode="gateway"]');
+  assert.ok(gwBtn, 'Expected Gateway mode switch button');
+  assert.match(root.textContent, /連線模式/);
+  assert.match(root.textContent, /直連 OAuth/);
+  assert.doesNotMatch(root.textContent, /[嘅唔喺啲咗佢畀俾嚟咩冇]/, 'zh-HK UI must use formal written Chinese only');
+
+  // 2. Click Gateway button -> triggers set_connection_mode and renders Gateway form
+  gwBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(toolCalls.at(-1).arguments.action, 'set_connection_mode');
+  assert.equal(toolCalls.at(-1).arguments.connection_mode, 'gateway');
+
+  const urlInput = root.querySelector('[data-role="gateway-url-input"]');
+  const keyInput = root.querySelector('[data-role="gateway-apikey-input"]');
+  const saveBtn = root.querySelector('[data-role="gateway-save-btn"]');
+  assert.ok(urlInput && keyInput && saveBtn);
+
+  // 3. Enter URL + API key and click Save & Test
+  urlInput.value = 'http://127.0.0.1:18989';
+  urlInput.fire('input');
+  keyInput.value = 'sk-demo-key-9999';
+  keyInput.fire('input');
+  saveBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+
+  const saveCall = toolCalls.find((c) => c.arguments?.action === 'save_gateway_config');
+  assert.ok(saveCall);
+  assert.equal(saveCall.arguments.gateway_url, 'http://127.0.0.1:18989');
+  assert.equal(saveCall.arguments.gateway_api_key, 'sk-demo-key-9999');
+
+  // 4. Pool card renders structured metrics, masked key placeholder, formal zh-HK, and zero colloquialisms
+  assert.match(root.textContent, /Gateway 已連線/);
+  assert.match(root.textContent, /帳號池狀態與模型/);
+  assert.match(root.textContent, /2 \/ 共 2 個/);
+  assert.match(root.textContent, /pro: 2/);
+  assert.doesNotMatch(root.textContent, /sk-demo-key-9999/);
+  assert.doesNotMatch(root.textContent, /[嘅唔喺啲咗佢畀俾嚟咩冇]/);
+  const keyInputAfter = root.querySelector('[data-role="gateway-apikey-input"]');
+  assert.match(keyInputAfter.getAttribute('placeholder') || '', /••••9999/);
+
+  // 5. Typing a new API key hides clear-key checkbox in DOM and marks form dirty (blocking focus auto-refresh)
+  const clearRow = root.querySelector('[data-role="gateway-clear-key-row"]');
+  assert.ok(clearRow, 'Expected clear-key checkbox row when API key is saved');
+  keyInputAfter.value = 'sk-typing-new-key';
+  keyInputAfter.fire('input');
+  assert.equal(clearRow.style.display, 'none');
+  const callsBeforeFocus = toolCalls.length;
+  winListeners.get('focus')?.();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(toolCalls.length, callsBeforeFocus, 'Auto-refresh must pause while Gateway inputs are dirty');
+
+  // Clean up timers via teardown
+  winListeners.get('pagehide')?.();
+});

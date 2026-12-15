@@ -1,0 +1,664 @@
+/** Zero-dependency HTTP client for mcp-gemini-app Gateway Connection Mode.
+ * Speaks standard OpenAI-compatible Gateway endpoints (/v1/models, /v1/chat/completions,
+ * /v1/images/generations, /v1/music/generations, /v1/videos/generations) plus optional
+ * gemini-app2api POST /mcp (gemini_quota) for multi-account pool status.
+ */
+import { DEFAULT_MCP_PROTOCOL_VERSION } from '../../src/gateway/mcp-core.mjs';
+import { normalizeGatewayUrl, normalizeGatewayApiKey } from './settings.js';
+
+const DEFAULT_META_TIMEOUT_MS = 10_000;
+const DEFAULT_CHAT_TIMEOUT_MS = 180_000;
+const DEFAULT_VIDEO_TIMEOUT_MS = 300_000;
+const MAX_META_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_CHAT_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_MEDIA_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_ERROR_MESSAGE_CHARS = 512;
+const MAX_DISCOVERED_MODELS = 200;
+
+function sanitizeGatewayErrorMessage(raw, apiKey) {
+  let msg = typeof raw === 'string' ? raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim() : '';
+  if (apiKey && msg.includes(apiKey)) {
+    msg = msg.split(apiKey).join('[redacted]');
+  }
+  if (msg.length > MAX_ERROR_MESSAGE_CHARS) {
+    msg = `${msg.slice(0, MAX_ERROR_MESSAGE_CHARS - 1)}…`;
+  }
+  return msg;
+}
+
+export function joinGatewayEndpoint(baseUrl, endpointPath) {
+  const normalizedBase = normalizeGatewayUrl(baseUrl);
+  const suffix = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
+  return `${normalizedBase}${suffix}`;
+}
+
+function describeOrigin(rawUrl) {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return 'gateway';
+  }
+}
+
+async function readBoundedText(res, maxBytes) {
+  if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of res.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        try {
+          await res.body.cancel?.();
+        } catch {}
+        throw Object.assign(
+          new Error(`Gateway response exceeded maximum allowed size (${maxBytes} bytes).`),
+          { code: 'GATEWAY_RESPONSE_TOO_LARGE', status: 502 },
+        );
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  }
+  if (typeof res.text === 'function') {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw Object.assign(
+        new Error(`Gateway response exceeded maximum allowed size (${maxBytes} bytes).`),
+        { code: 'GATEWAY_RESPONSE_TOO_LARGE', status: 502 },
+      );
+    }
+    return text;
+  }
+  return '';
+}
+
+function headerIndicatesNonRetryable(res) {
+  const val = typeof res?.headers?.get === 'function' ? res.headers.get('x-should-retry') : null;
+  return typeof val === 'string' && val.trim().toLowerCase() === 'false';
+}
+
+function extractGatewayError(parsed, status, endpointPath, apiKey) {
+  const rawCode =
+    typeof parsed?.error?.code === 'string' && parsed.error.code.trim()
+      ? parsed.error.code.trim()
+      : typeof parsed?.code === 'string' && parsed.code.trim()
+        ? parsed.code.trim()
+        : '';
+  const rawMsg =
+    typeof parsed?.error?.message === 'string' && parsed.error.message.trim()
+      ? parsed.error.message.trim()
+      : typeof parsed?.message === 'string' && parsed.message.trim()
+        ? parsed.message.trim()
+        : '';
+  const cleanMsg = sanitizeGatewayErrorMessage(rawMsg, apiKey);
+
+  if (status === 401 || rawCode === 'UNAUTHORIZED' || rawCode === 'INVALID_API_KEY') {
+    return Object.assign(
+      new Error(cleanMsg || 'Gateway rejected authentication (HTTP 401). Check your Gateway API key in the Gemini App panel.'),
+      { code: 'GATEWAY_AUTH_FAILED', status: 401 },
+    );
+  }
+  if (rawCode === 'MCP_DISABLED') {
+    return Object.assign(
+      new Error(cleanMsg || 'Gateway /mcp endpoint is disabled on the server.'),
+      { code: 'GATEWAY_MCP_DISABLED', status: 403 },
+    );
+  }
+  if (rawCode === 'NATIVE_YOUTUBE_DISABLED') {
+    return Object.assign(
+      new Error(cleanMsg || 'YouTube Summary is disabled on the configured Gateway.'),
+      { code: 'NATIVE_YOUTUBE_DISABLED', status: 403 },
+    );
+  }
+  if (status === 404 || status === 405 || rawCode === 'UNSUPPORTED_ENDPOINT' || rawCode === 'ENDPOINT_NOT_FOUND') {
+    return Object.assign(
+      new Error(cleanMsg || `Configured Gateway does not support ${endpointPath} (HTTP ${status}).`),
+      { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status },
+    );
+  }
+  const code = /^[A-Z0-9_]{2,64}$/.test(rawCode) ? rawCode : `GATEWAY_HTTP_${status}`;
+  return Object.assign(
+    new Error(cleanMsg || `Gateway returned HTTP ${status} for ${endpointPath}.`),
+    { code, status },
+  );
+}
+
+async function requestGatewayJson({
+  url,
+  apiKey,
+  endpointPath,
+  method = 'POST',
+  body,
+  headers: extraHeaders,
+  signal,
+  timeoutMs = DEFAULT_CHAT_TIMEOUT_MS,
+  maxResponseBytes = MAX_CHAT_RESPONSE_BYTES,
+  fetchImpl = fetch,
+}) {
+  if (signal?.aborted) {
+    throw Object.assign(new Error('Gateway request was cancelled.'), {
+      code: 'REQUEST_CANCELLED',
+      status: 499,
+    });
+  }
+  const normalizedKey = normalizeGatewayApiKey(apiKey);
+  const fullUrl = joinGatewayEndpoint(url, endpointPath);
+  const headers = {
+    Accept: 'application/json',
+    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    ...(normalizedKey ? { Authorization: `Bearer ${normalizedKey}` } : {}),
+    ...(extraHeaders || {}),
+  };
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = () => controller.abort(signal.reason);
+  if (signal) {
+    signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort(new Error(`Gateway request timed out after ${timeoutMs}ms`));
+      }, timeoutMs)
+    : null;
+
+  try {
+    let res;
+    try {
+      res = await fetchImpl(fullUrl, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error',
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gateway request was cancelled.'), {
+          code: 'REQUEST_CANCELLED',
+          status: 499,
+          cause: err,
+        });
+      }
+      if (timedOut) {
+        throw Object.assign(
+          new Error(`Gateway request to ${describeOrigin(fullUrl)} timed out after ${Math.round(timeoutMs / 1000)}s.`),
+          { code: 'GATEWAY_TIMEOUT', status: 504, cause: err },
+        );
+      }
+      const detail = sanitizeGatewayErrorMessage(err?.cause?.message || err?.message || '', normalizedKey);
+      throw Object.assign(
+        new Error(`Could not reach Gateway at ${describeOrigin(fullUrl)}${detail ? `: ${detail}` : ''}.`),
+        { code: 'GATEWAY_UNREACHABLE', status: 502, cause: err },
+      );
+    }
+
+    const nonRetryable = headerIndicatesNonRetryable(res);
+    let rawText;
+    try {
+      rawText = await readBoundedText(res, maxResponseBytes);
+    } catch (readErr) {
+      if (nonRetryable && readErr && typeof readErr === 'object') {
+        readErr.generationCommitted = true;
+      }
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gateway request was cancelled.'), {
+          code: 'REQUEST_CANCELLED',
+          status: 499,
+          ...(nonRetryable ? { generationCommitted: true } : {}),
+          cause: readErr,
+        });
+      }
+      if (timedOut) {
+        throw Object.assign(
+          new Error(`Gateway response from ${describeOrigin(fullUrl)} timed out after ${Math.round(timeoutMs / 1000)}s.`),
+          {
+            code: 'GATEWAY_TIMEOUT',
+            status: 504,
+            ...(nonRetryable ? { generationCommitted: true } : {}),
+            cause: readErr,
+          },
+        );
+      }
+      throw readErr;
+    }
+
+    let parsed = null;
+    if (rawText.trim()) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!res.ok) {
+      const err = extractGatewayError(parsed, res.status, endpointPath, normalizedKey);
+      if (nonRetryable) err.generationCommitted = true;
+      throw err;
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      const err = Object.assign(
+        new Error(`Gateway returned an invalid JSON response for ${endpointPath}.`),
+        { code: 'GATEWAY_INVALID_RESPONSE', status: 502 },
+      );
+      if (nonRetryable) err.generationCommitted = true;
+      throw err;
+    }
+    return { data: parsed, nonRetryable, status: res.status };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+export function parseGatewayPoolQuotaSummary(rawText) {
+  const text = typeof rawText === 'string' ? rawText.trim() : '';
+  const lines = text ? text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+  let version = null;
+  let ready = null;
+  let eligibleAccounts = null;
+  let totalAccounts = null;
+  let verifiedAccounts = null;
+  let subscriptionTiers = null;
+  let avgRemainingPercent = null;
+  let avgRemainingAccountCount = null;
+  let snapshotNote = null;
+
+  for (const line of lines) {
+    const verMatch = line.match(/Gemini App2API Pool Status \(v([^)]+)\)/i);
+    if (verMatch) {
+      version = verMatch[1].trim();
+      continue;
+    }
+    const readyMatch = line.match(/^-\s*Ready:\s*(yes|no)$/i);
+    if (readyMatch) {
+      ready = readyMatch[1].toLowerCase() === 'yes';
+      continue;
+    }
+    const eligMatch = line.match(/^-\s*Eligible accounts:\s*(\d+)\s*\/\s*(\d+)\s*total\s*\((\d+)\s*verified\)/i);
+    if (eligMatch) {
+      eligibleAccounts = Number.parseInt(eligMatch[1], 10);
+      totalAccounts = Number.parseInt(eligMatch[2], 10);
+      verifiedAccounts = Number.parseInt(eligMatch[3], 10);
+      continue;
+    }
+    const tiersMatch = line.match(/^-\s*Subscription tiers:\s*(.+)$/i);
+    if (tiersMatch) {
+      subscriptionTiers = tiersMatch[1].trim();
+      continue;
+    }
+    const avgMatch = line.match(/^-\s*Saved remaining quota \(avg across (\d+) account\(s\)\):\s*(\d+)%/i);
+    if (avgMatch) {
+      avgRemainingAccountCount = Number.parseInt(avgMatch[1], 10);
+      avgRemainingPercent = Math.max(0, Math.min(100, Number.parseInt(avgMatch[2], 10)));
+      continue;
+    }
+    const snapMatch = line.match(/^-\s*Saved quota snapshots:\s*(.+)$/i);
+    if (snapMatch) {
+      snapshotNote = snapMatch[1].trim();
+    }
+  }
+
+  const quotaRows = [];
+  if (avgRemainingPercent !== null) {
+    quotaRows.push({
+      label: avgRemainingAccountCount
+        ? `Pool avg remaining (${avgRemainingAccountCount} acc)`
+        : 'Pool avg remaining',
+      remainingPercent: avgRemainingPercent,
+      usedPercent: 100 - avgRemainingPercent,
+      resetText: null,
+      valueText: null,
+    });
+  }
+
+  return {
+    rawText: text,
+    lines,
+    version,
+    ready,
+    eligibleAccounts,
+    totalAccounts,
+    verifiedAccounts,
+    subscriptionTiers,
+    avgRemainingPercent,
+    avgRemainingAccountCount,
+    snapshotNote,
+    quotaRows,
+  };
+}
+
+function decodeBase64Field(b64, label, { maxBytes, generationCommitted = true } = {}) {
+  if (typeof b64 !== 'string' || !b64.trim()) {
+    throw Object.assign(new Error(`Gateway response is missing ${label} payload.`), {
+      code: 'GATEWAY_INVALID_RESPONSE',
+      status: 502,
+      ...(generationCommitted ? { generationCommitted: true } : {}),
+    });
+  }
+  const clean = b64.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(clean) || clean.length % 4 === 1) {
+    throw Object.assign(new Error(`Gateway returned malformed base64 for ${label}.`), {
+      code: 'GATEWAY_INVALID_RESPONSE',
+      status: 502,
+      ...(generationCommitted ? { generationCommitted: true } : {}),
+    });
+  }
+  const buf = Buffer.from(clean, 'base64');
+  if (buf.length === 0) {
+    throw Object.assign(new Error(`Gateway returned empty ${label} bytes.`), {
+      code: 'GATEWAY_INVALID_RESPONSE',
+      status: 502,
+      ...(generationCommitted ? { generationCommitted: true } : {}),
+    });
+  }
+  if (maxBytes && buf.length > maxBytes) {
+    throw Object.assign(new Error(`Gateway ${label} payload exceeded limit (${maxBytes} bytes).`), {
+      code: 'GATEWAY_RESPONSE_TOO_LARGE',
+      status: 502,
+      ...(generationCommitted ? { generationCommitted: true } : {}),
+    });
+  }
+  return buf;
+}
+
+export function createGatewayClient({ fetchImpl = fetch } = {}) {
+  async function listModels({ url, apiKey, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
+    const { data } = await requestGatewayJson({
+      url,
+      apiKey,
+      endpointPath: '/v1/models',
+      method: 'GET',
+      signal,
+      timeoutMs,
+      maxResponseBytes: MAX_META_RESPONSE_BYTES,
+      fetchImpl,
+    });
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const seen = new Set();
+    const models = [];
+    for (const item of list) {
+      const id = typeof item?.id === 'string' ? item.id.trim() : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      models.push(id);
+      if (models.length >= MAX_DISCOVERED_MODELS) break;
+    }
+    return models;
+  }
+
+  async function fetchPoolQuota({ url, apiKey, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
+    const { data } = await requestGatewayJson({
+      url,
+      apiKey,
+      endpointPath: '/mcp',
+      method: 'POST',
+      headers: {
+        'MCP-Protocol-Version': DEFAULT_MCP_PROTOCOL_VERSION,
+      },
+      body: {
+        jsonrpc: '2.0',
+        id: 'mcp-quota-1',
+        method: 'tools/call',
+        params: {
+          name: 'gemini_quota',
+          arguments: {},
+        },
+      },
+      signal,
+      timeoutMs,
+      maxResponseBytes: MAX_META_RESPONSE_BYTES,
+      fetchImpl,
+    });
+    if (data?.error) {
+      throw Object.assign(
+        new Error(sanitizeGatewayErrorMessage(data.error.message || 'Gateway /mcp error', apiKey)),
+        { code: 'GATEWAY_MCP_ERROR', status: 502 },
+      );
+    }
+    const result = data?.result;
+    const text = Array.isArray(result?.content)
+      ? result.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
+      : '';
+    if (result?.isError) {
+      throw Object.assign(
+        new Error(sanitizeGatewayErrorMessage(text || 'Gateway quota query failed.', apiKey)),
+        { code: 'GATEWAY_QUOTA_ERROR', status: 502 },
+      );
+    }
+    if (!text) {
+      throw Object.assign(
+        new Error('Gateway /mcp returned an empty quota response.'),
+        { code: 'GATEWAY_INVALID_RESPONSE', status: 502 },
+      );
+    }
+    return {
+      text,
+      parsed: parseGatewayPoolQuotaSummary(text),
+    };
+  }
+
+  async function testConnection({ url, apiKey, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
+    const models = await listModels({ url, apiKey, signal, timeoutMs });
+    let quota = null;
+    let mcpAvailable = false;
+    let mcpNote = null;
+    try {
+      quota = await fetchPoolQuota({ url, apiKey, signal, timeoutMs });
+      mcpAvailable = true;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (err?.code === 'GATEWAY_AUTH_FAILED') throw err;
+      mcpAvailable = false;
+      mcpNote = err?.message || 'Pool quota summary (/mcp) unavailable on this gateway.';
+    }
+    return {
+      ok: true,
+      url: normalizeGatewayUrl(url),
+      models,
+      mcpAvailable,
+      mcpNote,
+      quotaText: quota?.text || null,
+      quotaParsed: quota?.parsed || null,
+    };
+  }
+
+  async function runChatCompletion({ url, apiKey, payload, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS, onTextDelta } = {}) {
+    const body = { ...payload, stream: false };
+    const { data } = await requestGatewayJson({
+      url,
+      apiKey,
+      endpointPath: '/v1/chat/completions',
+      method: 'POST',
+      body,
+      signal,
+      timeoutMs,
+      maxResponseBytes: MAX_CHAT_RESPONSE_BYTES,
+      fetchImpl,
+    });
+    const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
+    const msg = choice?.message;
+    const content = typeof msg?.content === 'string' ? msg.content : '';
+    const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+    const incomplete = data?.status === 'incomplete' || Boolean(data?.error) || choice?.finish_reason === 'length';
+    let streamed = false;
+    if (typeof onTextDelta === 'function' && content.length > 0 && !incomplete) {
+      onTextDelta(content);
+      streamed = true;
+    }
+    return {
+      content,
+      toolCalls,
+      model: typeof data?.model === 'string' && data.model ? data.model : body.model,
+      annotations: Array.isArray(msg?.annotations) ? msg.annotations : [],
+      ...(data?.native_youtube ? { nativeYoutube: data.native_youtube } : {}),
+      usage: data?.usage ?? null,
+      incomplete,
+      incompleteReason: data?.error?.code || data?.incomplete_details?.reason || (choice?.finish_reason === 'length' ? 'length' : null),
+      streamed,
+    };
+  }
+
+  async function runImageGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS } = {}) {
+    const { data } = await requestGatewayJson({
+      url,
+      apiKey,
+      endpointPath: '/v1/images/generations',
+      method: 'POST',
+      body,
+      signal,
+      timeoutMs,
+      maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
+      fetchImpl,
+    });
+    const first = Array.isArray(data?.data) ? data.data[0] : null;
+    if (!first || typeof first !== 'object') {
+      throw Object.assign(new Error('Gateway returned no generated image.'), {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+        generationCommitted: true,
+      });
+    }
+    const bytes = decodeBase64Field(first.b64_json, 'image', { maxBytes: 32 * 1024 * 1024 });
+    const mimeType = typeof first.mime_type === 'string' && first.mime_type.startsWith('image/')
+      ? first.mime_type
+      : 'image/png';
+    return {
+      data: bytes,
+      mimeType,
+      width: Number.isFinite(first.width) ? first.width : null,
+      height: Number.isFinite(first.height) ? first.height : null,
+      model: typeof data?.model === 'string' && data.model ? data.model : (body?.model || 'nano-banana'),
+      attribution: typeof data?.attribution === 'string' && data.attribution ? data.attribution : null,
+    };
+  }
+
+  async function runMusicGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS } = {}) {
+    const { data } = await requestGatewayJson({
+      url,
+      apiKey,
+      endpointPath: '/v1/music/generations',
+      method: 'POST',
+      body,
+      signal,
+      timeoutMs,
+      maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
+      fetchImpl,
+    });
+    const first = Array.isArray(data?.data) ? data.data[0] : null;
+    if (!first || typeof first !== 'object') {
+      throw Object.assign(new Error('Gateway returned no generated music track.'), {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+        generationCommitted: true,
+      });
+    }
+    const bytes = decodeBase64Field(first.b64_json, 'music', { maxBytes: 32 * 1024 * 1024 });
+    const format = first.format === 'mp4' ? 'mp4' : (body?.format === 'mp4' ? 'mp4' : 'mp3');
+    const mimeType = typeof first.mime_type === 'string' && /^(?:audio|video)\//i.test(first.mime_type)
+      ? first.mime_type
+      : (format === 'mp4' ? 'video/mp4' : 'audio/mpeg');
+    const filename = typeof first.filename === 'string' && first.filename
+      ? first.filename
+      : (format === 'mp4' ? 'gemini-music.mp4' : 'gemini-music.mp3');
+    let cover = null;
+    if (typeof first.cover_b64_json === 'string' && first.cover_b64_json.trim()) {
+      try {
+        const coverBytes = decodeBase64Field(first.cover_b64_json, 'cover art', { maxBytes: 16 * 1024 * 1024, generationCommitted: false });
+        cover = {
+          data: coverBytes,
+          mimeType: typeof first.cover_mime_type === 'string' && first.cover_mime_type.startsWith('image/')
+            ? first.cover_mime_type
+            : 'image/jpeg',
+          width: Number.isFinite(first.cover_width) ? first.cover_width : null,
+          height: Number.isFinite(first.cover_height) ? first.cover_height : null,
+        };
+      } catch {
+        cover = null;
+      }
+    }
+    return {
+      data: bytes,
+      format,
+      mimeType,
+      filename,
+      ...(Number.isFinite(first.duration_ms) ? { durationMs: first.duration_ms } : {}),
+      ...(cover ? { cover } : {}),
+      model: typeof data?.model === 'string' && data.model ? data.model : 'lyria',
+      attribution: typeof data?.attribution === 'string' && data.attribution ? data.attribution : null,
+    };
+  }
+
+  async function runVideoGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_VIDEO_TIMEOUT_MS } = {}) {
+    const { data } = await requestGatewayJson({
+      url,
+      apiKey,
+      endpointPath: '/v1/videos/generations',
+      method: 'POST',
+      body,
+      signal,
+      timeoutMs,
+      maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
+      fetchImpl,
+    });
+    const first = Array.isArray(data?.data) ? data.data[0] : null;
+    if (!first || typeof first !== 'object') {
+      throw Object.assign(new Error('Gateway returned no generated video.'), {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+        generationCommitted: true,
+      });
+    }
+    const bytes = decodeBase64Field(first.b64_json, 'video', { maxBytes: 36 * 1024 * 1024 });
+    const format = first.format === 'gif' ? 'gif' : (body?.format === 'gif' ? 'gif' : 'mp4');
+    const mimeType = typeof first.mime_type === 'string' && /^(?:video\/|image\/gif)/i.test(first.mime_type)
+      ? first.mime_type
+      : (format === 'gif' ? 'image/gif' : 'video/mp4');
+    const filename = typeof first.filename === 'string' && first.filename
+      ? first.filename
+      : (format === 'gif' ? 'gemini-video.gif' : 'gemini-video.mp4');
+    let thumbnail = null;
+    if (typeof first.thumbnail_b64_json === 'string' && first.thumbnail_b64_json.trim()) {
+      try {
+        const thumbBytes = decodeBase64Field(first.thumbnail_b64_json, 'thumbnail', { maxBytes: 16 * 1024 * 1024, generationCommitted: false });
+        thumbnail = {
+          data: thumbBytes,
+          mimeType: typeof first.thumbnail_mime_type === 'string' && first.thumbnail_mime_type.startsWith('image/')
+            ? first.thumbnail_mime_type
+            : 'image/jpeg',
+          width: Number.isFinite(first.thumbnail_width) ? first.thumbnail_width : null,
+          height: Number.isFinite(first.thumbnail_height) ? first.thumbnail_height : null,
+        };
+      } catch {
+        thumbnail = null;
+      }
+    }
+    return {
+      data: bytes,
+      format,
+      aspectRatio: typeof first.aspect_ratio === 'string' && first.aspect_ratio ? first.aspect_ratio : (body?.aspect_ratio || '16:9'),
+      mimeType,
+      filename,
+      ...(Number.isFinite(first.width) ? { width: first.width } : {}),
+      ...(Number.isFinite(first.height) ? { height: first.height } : {}),
+      ...(Number.isFinite(first.duration_ms) ? { durationMs: first.duration_ms } : {}),
+      ...(thumbnail ? { thumbnail } : {}),
+      model: typeof data?.model === 'string' && data.model ? data.model : 'veo',
+      attribution: typeof data?.attribution === 'string' && data.attribution ? data.attribution : null,
+      conversationCleanedUp: data?.conversation_cleaned_up ?? null,
+    };
+  }
+
+  return {
+    listModels,
+    fetchPoolQuota,
+    testConnection,
+    runChatCompletion,
+    runImageGeneration,
+    runMusicGeneration,
+    runVideoGeneration,
+  };
+}
