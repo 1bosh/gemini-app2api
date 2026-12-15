@@ -80,7 +80,7 @@ function transport(emit) {
   const request = new EventEmitter(); request.rstCode = 0; request.close = () => state.cancelled++;
   request.end = bytes => { assert.deepEqual(bytes, frameGrpcMessage(buildSubscriptionRequest())); queueMicrotask(() => emit(request)); };
   const client = new EventEmitter(); client.destroy = () => {}; client.close = () => client.emit('close');
-  client.request = headers => { state.requests++; assert.equal(headers[':method'], 'POST'); assert.equal(headers[':path'], SUBSCRIPTION_RPC); assert.equal(headers.authorization, 'Bearer synthetic-token'); assert.equal(headers['user-agent'], 'gemini-app2api/1.0'); return request; };
+  client.request = headers => { state.requests++; assert.equal(headers[':method'], 'POST'); assert.equal(headers[':path'], SUBSCRIPTION_RPC); assert.equal(headers.authorization, 'Bearer synthetic-token'); assert.equal(headers['user-agent'], 'node-http2/1.0'); return request; };
   return { state, connect: origin => { state.connects++; assert.equal(origin, SUBSCRIPTION_ORIGIN); return client; } };
 }
 

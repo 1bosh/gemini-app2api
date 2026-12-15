@@ -14,7 +14,6 @@ import { parse } from '../../native-wire/protobuf.mjs';
 import {
   decodeClientGenerateResponseFields,
   frameGrpcMessage,
-  GATEWAY_USER_AGENT,
   GrpcMessageReader,
   NATIVE_VERSION,
 } from '../../native-wire/robin-current.mjs';
@@ -27,7 +26,7 @@ import { PROMPT_MAX_BYTES } from '../openai-contract.mjs';
 import { fault } from './oauth-client-defaults.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs';
 import { uploadNativeImages as defaultUploadNativeImages } from './image-upload.mjs';
-import { connectHttp2 } from './outbound-proxy.mjs';
+import { connectHttp2, resolveOutboundUserAgent } from './outbound-proxy.mjs';
 import { decodeGrpcMessage, sanitizeUpstreamMessage } from './native-evidence.mjs';
 import {
   deleteNativeConversation as defaultDeleteNativeConversation,
@@ -539,7 +538,7 @@ export async function pollNativeVideoTurn(
         'content-type': 'application/grpc',
         te: 'trailers',
         'grpc-timeout': `${boundedTimeoutMs}m`,
-        'user-agent': GATEWAY_USER_AGENT,
+        'user-agent': resolveOutboundUserAgent(),
       });
 
       req.on('response', onHeaders);

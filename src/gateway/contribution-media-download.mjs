@@ -5,10 +5,9 @@
  * strict Content-Length header validation, streaming-only byte cap with reader cancellation,
  * and binary container magic-byte verification.
  */
-import { GATEWAY_USER_AGENT } from '../../native-wire/robin-current.mjs';
 import { validateMediaContainer } from '../image-input.mjs';
 import { fault } from './oauth-client-defaults.mjs';
-import { fetchWithProxy } from './outbound-proxy.mjs';
+import { fetchWithProxy, resolveOutboundUserAgent } from './outbound-proxy.mjs';
 
 function rejectDownload(code, message, status = 502, extra = {}) {
   const err = fault(code, status);
@@ -109,7 +108,7 @@ export async function downloadContributionMedia(
         redirect: 'error',
         headers: {
           authorization: `Bearer ${accessToken}`,
-          'user-agent': GATEWAY_USER_AGENT,
+          'user-agent': resolveOutboundUserAgent(),
           accept: expectedMimeType,
         },
         signal: controller.signal,

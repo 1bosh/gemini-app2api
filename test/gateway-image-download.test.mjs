@@ -42,6 +42,7 @@ test('public download pins DNS, validates bytes and sends only fixed noncredenti
   assert.deepEqual(images, [decodeImageBytes(PNG, 'image/png')]);
   assert.equal(h.seen.length, 1); assert.equal(h.seen[0].url, remote);
   assert.deepEqual(Object.keys(h.seen[0].options.headers).sort(), ['accept', 'accept-encoding', 'user-agent']);
+  assert.equal(h.seen[0].options.headers['user-agent'], 'node-http/1.0');
   assert.equal(h.seen[0].options.agent, false); assert.equal(JSON.stringify(images).includes('signature'), false);
 });
 

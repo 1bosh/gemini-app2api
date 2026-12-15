@@ -16,13 +16,12 @@ import {
   GrpcMessageReader,
   frameGrpcMessage,
   NATIVE_VERSION,
-  GATEWAY_USER_AGENT,
 } from "../../native-wire/robin-current.mjs";
 import { fault } from "./oauth-client-defaults.mjs";
 import { PROMPT_MAX_BYTES } from "../openai-contract.mjs";
 import { NATIVE_RESPONSE_LIMITS as RESPONSE_LIMITS } from './native-response-limits.mjs';
 import { observeNative } from './native-diagnostic.mjs';
-import { connectHttp2 } from './outbound-proxy.mjs';
+import { connectHttp2, resolveOutboundUserAgent } from './outbound-proxy.mjs';
 export const DEFAULT_HTTP2_PING_INTERVAL_MS = 15_000;
 export const DEFAULT_HTTP2_PING_TIMEOUT_MS = 30_000;
 export const MIN_CONNECT_ATTEMPT_TIMEOUT_MS = 5000;
@@ -410,7 +409,7 @@ export function openDirectTurn(
       "content-type": "application/grpc",
       "grpc-timeout": `${timeoutMs}m`,
       te: "trailers",
-      "user-agent": GATEWAY_USER_AGENT,
+      "user-agent": resolveOutboundUserAgent(),
     });
     request.on("response", headers => {
       lastInboundAt = Date.now();

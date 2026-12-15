@@ -47,7 +47,7 @@ test('explicit OAuth consent accepts only returned main terms; failure/cancel re
   assert.equal(calls[1].fields.find(f => f.number === 5).payload[0], 21);
   assert.equal(calls[1].fields.find(f => f.number === 6).payload[0], 25);
   assert.equal(calls[1].fields.some(f => f.number === 1), false);
-  assert.equal(calls[1].fields.find(f => f.number === 4).payload.toString(), 'gemini-app2api/1.0');
+  assert.equal(calls[1].fields.find(f => f.number === 4).payload.toString(), 'node-http2/1.0');
   const added = f.store.data.accounts[1]; assert.equal(added.terms.status, 'accepted'); assert.equal(added.terms.version, 25);
   assert.equal(f.app.accounts.list()[1].authenticationStatus, 'signed_in');
   assert.ok(Object.values(f.app.accounts.list()[1].modelStates).every(s => s.state === 'unverified'));

@@ -6,6 +6,23 @@ import https from 'node:https';
 import http2 from 'node:http2';
 import net from 'node:net';
 import tls from 'node:tls';
+import { GATEWAY_USER_AGENT } from '../../native-wire/robin-current.mjs';
+
+const VALID_USER_AGENT_RE = /^[\x21-\x7e](?:[\x20-\x7e]{0,254}[\x21-\x7e])?$/;
+
+/** Single source of truth for Google upstream outbound User-Agent.
+ * Neutral default ('node-http2/1.0') avoids project branding without spoofing
+ * official apps; operators may set a validated printable-ASCII GEMINI_USER_AGENT.
+ */
+export function resolveOutboundUserAgent(env = process.env) {
+  const raw = env?.GEMINI_USER_AGENT;
+  if (typeof raw !== 'string') return GATEWAY_USER_AGENT;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256 || !VALID_USER_AGENT_RE.test(trimmed)) {
+    return GATEWAY_USER_AGENT;
+  }
+  return trimmed;
+}
 import { Duplex, Readable } from 'node:stream';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;

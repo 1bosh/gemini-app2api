@@ -17,6 +17,7 @@ import {
 } from "../src/gateway/native-transport.mjs";
 import {
   resolveOutboundProxy,
+  resolveOutboundUserAgent,
   createConnectTunnel,
   fetchWithProxy,
 } from "../src/gateway/outbound-proxy.mjs";
@@ -49,7 +50,7 @@ test("product transport sends exactly three native frames and half-closes prompt
   const connect = await serverFor(t, (stream, headers) => {
     assert.equal(headers[":path"], "/assistant.mobile.robin.RobinService/ProcessQuery");
     assert.equal(headers["grpc-timeout"], "180000m");
-    assert.equal(headers["user-agent"], "gemini-app2api/1.0");
+    assert.equal(headers["user-agent"], "node-http2/1.0");
     assert.equal(headers["x-client-pctx"], undefined);
     const reader = new GrpcMessageReader();
     frames = [];
@@ -98,7 +99,7 @@ test("product transport sends exactly three native frames and half-closes prompt
   assert.deepEqual(field(template, 13), metadata, "outer and generate metadata must match");
   assert.equal(NATIVE_COMPATIBILITY_VERSION, "1.135.1.1291");
   assert.equal(NATIVE_COMPATIBILITY_VERSION, NATIVE_VERSION);
-  assert.equal(GATEWAY_USER_AGENT, "gemini-app2api/1.0");
+  assert.equal(GATEWAY_USER_AGENT, "node-http2/1.0");
   assert.equal(field(field(metadata, 3), 1).toString(), NATIVE_COMPATIBILITY_VERSION);
   assert.equal(number(field(metadata, 4)), 21);
   assert.match(field(metadata, 23).toString(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -971,4 +972,18 @@ test("createConnectTunnel validates https:// proxy TLS against proxy host (DNS +
       tlsOptions: { proxyCa: targetCert.cert, ca: targetCert.cert, rejectUnauthorized: true },
     }),
   );
+});
+
+test("resolveOutboundUserAgent defaults to neutral node-http2/1.0 and validates GEMINI_USER_AGENT override (#37)", () => {
+  assert.equal(resolveOutboundUserAgent({}), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "" }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "   " }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "  custom-http2/2.1  " }), "custom-http2/2.1");
+  // Reject header injection / control chars / non-ASCII / >256 bytes and fall back safely
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "bad\r\nX-Injected: 1" }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "bad\nline" }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "bad\x00nul" }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "非ASCII/1.0" }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "a".repeat(257) }), "node-http2/1.0");
+  assert.equal(resolveOutboundUserAgent({ GEMINI_USER_AGENT: "a".repeat(256) }), "a".repeat(256));
 });
