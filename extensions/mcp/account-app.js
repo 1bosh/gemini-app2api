@@ -75,17 +75,17 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   chooseOpenSignIn: Object.freeze({
     en: 'Choose how to open Google sign-in',
-    'zh-HK': '選擇開啟 Google 登入嘅方式',
+    'zh-HK': '選擇開啟 Google 登入的方式',
     'zh-CN': '选择打开 Google 登录的方式',
   }),
   finalizingDesc: Object.freeze({
     en: 'Almost done. Verifying subscription tier and saving local credentials.',
-    'zh-HK': '就快完成，正在驗證訂閱方案並儲存本機憑證。',
+    'zh-HK': '即將完成，正在驗證訂閱方案並儲存本機憑證。',
     'zh-CN': '即将完成，正在验证订阅方案并保存本地凭据。',
   }),
   pendingDesc: Object.freeze({
     en: 'Open in your default browser or copy the link to paste into another browser profile. This panel updates automatically once sign-in completes.',
-    'zh-HK': '可直接喺預設瀏覽器開啟，或複製連結貼到另一個瀏覽器設定檔。登入完成後呢個面板會自動更新。',
+    'zh-HK': '可直接在預設瀏覽器中開啟，或複製連結貼至其他瀏覽器設定檔。登入完成後此面板會自動更新。',
     'zh-CN': '可在默认浏览器中打开，或复制链接粘贴到其他浏览器配置文件。登录完成后此面板会自动更新。',
   }),
   openGoogleSignIn: Object.freeze({
@@ -125,12 +125,12 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   signedOutIntro: Object.freeze({
     en: 'Sign in with your Google account to use Gemini App quota (Neon, Carbon, Hydrogen, Google Search, Nano Banana image generation, Lyria music, Veo video/GIF, and YouTube analysis) from Antigravity.',
-    'zh-HK': '登入你嘅 Google 帳號，即可喺 Antigravity 使用 Gemini App 額度（Neon、Carbon、Hydrogen、Google 搜尋、Nano Banana 生圖、Lyria 音樂、Veo 影片/GIF 同 YouTube 分析）。',
+    'zh-HK': '登入您的 Google 帳號，即可在 Antigravity 中使用 Gemini App 額度（Neon、Carbon、Hydrogen、Google 搜尋、Nano Banana 圖片生成、Lyria 音樂、Veo 影片/GIF 與 YouTube 分析）。',
     'zh-CN': '登录你的 Google 账号，即可在 Antigravity 中使用 Gemini App 额度（Neon、Carbon、Hydrogen、Google 搜索、Nano Banana 生图、Lyria 音乐、Veo 视频/GIF 与 YouTube 分析）。',
   }),
   acceptTermsCheckbox: Object.freeze({
     en: 'Accept Gemini ToS (off: sign in only; you can accept later from the Account card or the official Gemini App).',
-    'zh-HK': '同時接受 Gemini 服務條款（唔剔只係登入；之後可隨時喺帳號卡片或官方 Gemini App 接受）。',
+    'zh-HK': '同時接受 Gemini 服務條款（未勾選則僅登入；之後可隨時在帳號卡片或官方 Gemini App 中接受）。',
     'zh-CN': '同时接受 Gemini 服务条款（不勾选仅登录；之后可随时在账号卡片或官方 Gemini App 中接受）。',
   }),
   startingSignIn: Object.freeze({
@@ -165,7 +165,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   externalAuthBanner: Object.freeze({
     en: 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.',
-    'zh-HK': '目前使用唯讀外部憑證檔（GEMINI_MCP_AUTH_PATH），登入同登出需由外部管理。',
+    'zh-HK': '目前使用唯讀外部憑證檔（GEMINI_MCP_AUTH_PATH），登入與登出需由外部管理。',
     'zh-CN': '当前使用只读外部凭据文件（GEMINI_MCP_AUTH_PATH），登录与退出需在外部管理。',
   }),
   confirmSignOut: Object.freeze({
@@ -205,7 +205,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   termsNotConfirmedDesc: Object.freeze({
     en: 'If Gemini already works with this account, no action is needed. Local acceptance record unavailable (not confirmed locally).',
-    'zh-HK': '如果呢個帳號本身已經可以正常用 Gemini，就唔使任何操作。本機未有條款接受紀錄。',
+    'zh-HK': '若此帳號已可正常使用 Gemini，則無需任何操作。本機暫無條款接受紀錄。',
     'zh-CN': '如果该账号已经可以正常使用 Gemini，则无需任何操作。本地暂无条款接受记录。',
   }),
   confirmAcceptTerms: Object.freeze({
@@ -240,7 +240,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   toolRoutingFoot: Object.freeze({
     en: 'When ON, ask Antigravity normally to generate images, music, or videos/GIFs, search the web, or summarize YouTube links; it routes through your Gemini App quota automatically. Turn OFF to use built-in tools.',
-    'zh-HK': '開啟後，平時直接叫 Antigravity 生圖、生音樂、生片/GIF、搜尋網頁或總結 YouTube，就會自動走你嘅 Gemini App 額度；關閉即用返內建工具。',
+    'zh-HK': '開啟後，日常直接請 Antigravity 生成圖片、音樂、影片/GIF、搜尋網頁或摘要 YouTube，即會自動使用您的 Gemini App 額度；關閉則改回內建工具。',
     'zh-CN': '开启后，平时直接让 Antigravity 生图、生成音乐、生成视频/GIF、网页搜索或总结 YouTube，即自动走你的 Gemini App 额度；关闭则回退内置工具。',
   }),
   featureImageLabel: Object.freeze({
@@ -250,7 +250,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   featureImageDesc: Object.freeze({
     en: 'Use Gemini App instead of built-in image-generator for creating and editing images.',
-    'zh-HK': '使用 Gemini App 取代內建生圖工具去生成同修圖。',
+    'zh-HK': '使用 Gemini App 取代內建生圖工具進行圖片生成與編輯。',
     'zh-CN': '使用 Gemini App 替代内置生图工具进行图像生成与编辑。',
   }),
   featureMusicLabel: Object.freeze({
@@ -260,7 +260,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   featureMusicDesc: Object.freeze({
     en: 'Use Gemini App native Lyria 3.5 to generate full MP3/MP4 music tracks with album cover art.',
-    'zh-HK': '使用 Gemini App 原生 Lyria 3.5 生成完整 MP3/MP4 音樂連專輯封面。',
+    'zh-HK': '使用 Gemini App 原生 Lyria 3.5 生成完整 MP3/MP4 音樂及專輯封面。',
     'zh-CN': '使用 Gemini App 原生 Lyria 3.5 生成完整 MP3/MP4 音乐及专辑封面。',
   }),
   featureVideoLabel: Object.freeze({
@@ -270,7 +270,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   featureVideoDesc: Object.freeze({
     en: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio or animated GIFs (non-temporary chat with best-effort cleanup).',
-    'zh-HK': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 連聲 MP4 影片或動態 GIF（需非暫時對話輪詢，完成後會盡力自動清理）。',
+    'zh-HK': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 含音訊 MP4 影片或動態 GIF（需非暫時對話輪詢，完成後會盡力自動清理）。',
     'zh-CN': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 带音频 MP4 视频或动态 GIF（需非临时对话轮询，完成后尽力自动清理）。',
   }),
   featureSearchLabel: Object.freeze({
@@ -280,7 +280,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   featureSearchDesc: Object.freeze({
     en: 'Use Gemini App instead of built-in web search for live search queries with citations.',
-    'zh-HK': '使用 Gemini App 取代內建網頁搜尋，取得即時搜尋結果同來源引用。',
+    'zh-HK': '使用 Gemini App 取代內建網頁搜尋，取得即時搜尋結果與來源引用。',
     'zh-CN': '使用 Gemini App 替代内置网页搜索，获取实时搜索结果与来源引用。',
   }),
   featureYoutubeLabel: Object.freeze({
@@ -325,12 +325,12 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   workerModelUnavailableOpt: Object.freeze({
     en: '{model} (unavailable on this plan)',
-    'zh-HK': '{model}（目前方案唔適用）',
+    'zh-HK': '{model}（目前方案不適用）',
     'zh-CN': '{model}（当前方案不可用）',
   }),
   workerModelFallbackNote: Object.freeze({
     en: 'Saved model "{saved}" is unavailable on {tier}; currently falling back to {fallback}.',
-    'zh-HK': '已儲存模型「{saved}」喺 {tier} 唔適用，目前暫時回退到 {fallback}。',
+    'zh-HK': '已儲存模型「{saved}」在 {tier} 不適用，目前暫時回退至 {fallback}。',
     'zh-CN': '已保存模型“{saved}”在 {tier} 中不可用，当前回退至 {fallback}。',
   }),
   thisPlan: Object.freeze({
@@ -390,7 +390,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   footerNote: Object.freeze({
     en: 'Official Google OAuth + native HTTP/2. Zero browser cookies or Keychain scraping. Unofficial interoperability tool.',
-    'zh-HK': '官方 Google OAuth + 原生 HTTP/2，絕唔讀取瀏覽器 Cookie 或鑰匙圈。非官方互通工具。',
+    'zh-HK': '官方 Google OAuth + 原生 HTTP/2，絕不讀取瀏覽器 Cookie 或鑰匙圈。非官方互通工具。',
     'zh-CN': '官方 Google OAuth + 原生 HTTP/2，不读取浏览器 Cookie 或钥匙串。非官方互通工具。',
   }),
   bannerSignedInAs: Object.freeze({
@@ -420,27 +420,27 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   bannerUntrustedOpenUrl: Object.freeze({
     en: 'Refused to open an untrusted sign-in URL.',
-    'zh-HK': '已拒絕開啟不受信任嘅登入網址。',
+    'zh-HK': '已拒絕開啟不受信任的登入網址。',
     'zh-CN': '已拒绝打开不受信任的登录链接。',
   }),
   bannerBrowserDidNotOpen: Object.freeze({
     en: 'Browser did not auto-open. Click "Copy Link" below and open it in your browser.',
-    'zh-HK': '瀏覽器未自動開啟，請按下面「複製連結」再貼到瀏覽器打開。',
+    'zh-HK': '瀏覽器未自動開啟，請點擊下方「複製連結」並在瀏覽器中開啟。',
     'zh-CN': '浏览器未自动打开，请点击下方“复制链接”并在浏览器中打开。',
   }),
   bannerUntrustedCopyUrl: Object.freeze({
     en: 'Refused to copy an untrusted sign-in URL.',
-    'zh-HK': '已拒絕複製不受信任嘅登入網址。',
+    'zh-HK': '已拒絕複製不受信任的登入網址。',
     'zh-CN': '已拒绝复制不受信任的登录链接。',
   }),
   bannerUrlCopied: Object.freeze({
     en: 'Sign-in URL copied to clipboard.',
-    'zh-HK': '已複製登入連結到剪貼簿。',
+    'zh-HK': '已複製登入連結至剪貼簿。',
     'zh-CN': '已复制登录链接到剪贴板。',
   }),
   bannerClipboardBlocked: Object.freeze({
     en: 'Clipboard access is blocked here. Select and copy the sign-in URL below.',
-    'zh-HK': '此環境封鎖咗剪貼簿存取，請直接選取並複製下面嘅登入網址。',
+    'zh-HK': '目前環境已封鎖剪貼簿存取，請直接選取並複製下方的登入網址。',
     'zh-CN': '当前环境已限制剪贴板访问，请直接选中并复制下方登录链接。',
   }),
   bannerLoadStatusFailed: Object.freeze({
