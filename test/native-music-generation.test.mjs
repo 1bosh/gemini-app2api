@@ -549,7 +549,7 @@ test('Gateway POST /v1/music/generations, POST /mcp gemini_generate_music, and c
   assert.ok(MAX_HTTP_MCP_INLINE_MUSIC_BYTES < MAX_HTTP_MCP_TOTAL_RESPONSE_BYTES);
 });
 
-test('pi-astra P1/P2 regressions: malformed field 38 evidence blocks failover, timeout preserves X-Should-Retry: false, cover timeout keeps music, and cover save failure warns without dropping track', async (t) => {
+test('Review P1/P2 regressions: malformed field 38 evidence blocks failover, timeout preserves X-Should-Retry: false, cover timeout keeps music, and cover save failure warns without dropping track', async (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gw-music-reg-')));
   fs.chmodSync(dir, 0o700);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

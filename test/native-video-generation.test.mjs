@@ -805,7 +805,7 @@ test('standalone MCP gemini_generate_video and gemini-app video CLI save create-
   assert.equal(cBad4.code, 2);
 });
 
-test('pi-astra P1 regressions: foreign tool isolation, early commit replay safety, pinned conversation identity, stale available vs terminal error, and mixed Free/Paid pool routing', async (t) => {
+test('Review P1 regressions: foreign tool isolation, early commit replay safety, pinned conversation identity, stale available vs terminal error, and mixed Free/Paid pool routing', async (t) => {
   const mp4 = makeValidMp4Bytes();
   const normalized = normalizeVideoGenerationRequest({ prompt: 'Regression test clip' });
 
@@ -1025,7 +1025,7 @@ test('pi-astra P1 regressions: foreign tool isolation, early commit replay safet
   assert.equal(openedTokens.length, 1, 'malformed field 38 before UNAVAILABLE must block failover replay');
 });
 
-test('pi-astra P2 regressions: bounded HTTP/2 pollNativeVideoTurn, post-deadline refresh guard, HTTP 206 + streaming over-limit cancel, and MCP/CLI commit error parity', async (t) => {
+test('Review P2 regressions: bounded HTTP/2 pollNativeVideoTurn, post-deadline refresh guard, HTTP 206 + streaming over-limit cancel, and MCP/CLI commit error parity', async (t) => {
   // P2-01: Real localhost HTTP/2 server exercising pollNativeVideoTurn
   let serverMode = 'ok';
   const h2Server = http2.createServer();

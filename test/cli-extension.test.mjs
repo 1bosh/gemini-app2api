@@ -1822,7 +1822,7 @@ test('CLI ask --pdf and standalone MCP ask_gemini documents load local PDFs safe
   assert.equal(binCode, 1);
   assert.match(capBin.err, /--pdf/);
 
-  // 4. pi-astra P2-3: shared cumulative byteBudget rejects combined image+PDF preload early before reading oversized next file
+  // 4. Review P2-3: shared cumulative byteBudget rejects combined image+PDF preload early before reading oversized next file
   const tightBudget = handlers.createAttachmentByteBudget(validPdf.length + 10);
   await handlers.loadLocalOrInlineDocumentPartsAsync([{ path: pdfPath }], { byteBudget: tightBudget });
   await assert.rejects(

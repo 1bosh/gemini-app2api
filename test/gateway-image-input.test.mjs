@@ -1408,7 +1408,7 @@ test('Native PDF input (application/pdf): structural validation, wire FileType=1
   assert.equal(jMcpLfi.result?.isError, true);
   assert.match(jMcpLfi.result?.content?.[0]?.text || '', /disabled on HTTP \/mcp/i);
 
-  // pi-astra P2-2: HTTP /mcp deferInlineDecode passes bad PDF payload through to normalizeChatRequest once (single decode, same fail-closed error)
+  // Review P2-2: HTTP /mcp deferInlineDecode passes bad PDF payload through to normalizeChatRequest once (single decode, same fail-closed error)
   const rMcpBadPdf = await f.api('/mcp', {
     method: 'POST',
     body: {
