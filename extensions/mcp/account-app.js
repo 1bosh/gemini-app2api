@@ -603,6 +603,16 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '訂閱方案分佈',
     'zh-CN': '订阅方案分布',
   }),
+  gatewayPoolAvgRemaining: Object.freeze({
+    en: 'Pool avg remaining ({count} acc)',
+    'zh-HK': '帳號池平均剩餘額度（{count} 個帳號）',
+    'zh-CN': '账号池平均剩余额度（{count} 个账号）',
+  }),
+  gatewayPoolAvgRemainingPlain: Object.freeze({
+    en: 'Pool avg remaining',
+    'zh-HK': '帳號池平均剩餘額度',
+    'zh-CN': '账号池平均剩余额度',
+  }),
   gatewayClickRefresh: Object.freeze({
     en: 'Click Test or Refresh to check Gateway connection and pool status.',
     'zh-HK': '點擊「測試連線」或「重新整理」以檢查 Gateway 連線與帳號池狀態。',
@@ -1554,7 +1564,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         state.gatewayDirty = false;
       }
       if (state.gateway.connected && state.gateway.quotaUpdatedAt) {
-        lastQuotaSyncedAt = Date.now();
+        const syncedMs = Date.parse(state.gateway.quotaUpdatedAt);
+        if (Number.isFinite(syncedMs)) lastQuotaSyncedAt = syncedMs;
       }
     }
     if (state.connectionMode !== prevMode) {
@@ -1963,6 +1974,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       test_connection: true,
     });
     if (res && res.structuredContent && res.structuredContent.gateway && res.structuredContent.gateway.configured) {
+      state.gatewayUrlInput = res.structuredContent.gateway.url || '';
       state.gatewayApiKeyInput = '';
       state.gatewayClearApiKey = false;
       state.gatewayDirty = false;
@@ -2013,8 +2025,42 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     );
   }
 
+  function sameGatewayHost(a, b) {
+    if (!a || !b) return false;
+    try {
+      return new URL(a).hostname.toLowerCase() === new URL(b).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+
   function renderGatewayConfigCard() {
     const gw = state.gateway || {};
+    const hostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayHost(gw.url, state.gatewayUrlInput.trim()));
+    const syncGatewayDirtyDom = () => {
+      const testBtn = root.querySelector('[data-role="gateway-test-btn"]');
+      if (testBtn) testBtn.disabled = Boolean(state.busy || state.gatewayDirty);
+      const nextHostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayHost(gw.url, state.gatewayUrlInput.trim()));
+      const keyInputEl = root.querySelector('[data-role="gateway-apikey-input"]');
+      if (keyInputEl) {
+        keyInputEl.setAttribute(
+          'placeholder',
+          gw.hasApiKey && gw.apiKeyMask && !nextHostChanged
+            ? t('gatewayApiKeySavedPlaceholder', { mask: gw.apiKeyMask })
+            : t('gatewayApiKeyOptionalPlaceholder'),
+        );
+      }
+      const clearRowEl = root.querySelector('[data-role="gateway-clear-key-row"]');
+      if (clearRowEl) {
+        const hideClear = Boolean(state.gatewayApiKeyInput || nextHostChanged);
+        clearRowEl.style.display = hideClear ? 'none' : '';
+        const cb = clearRowEl.querySelector('[data-role="gateway-clear-key-checkbox"]');
+        if (cb && hideClear) {
+          cb.checked = false;
+          state.gatewayClearApiKey = false;
+        }
+      }
+    };
     const urlInput = el('input', {
       type: 'text',
       'data-role': 'gateway-url-input',
@@ -2025,6 +2071,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       oninput: (e) => {
         state.gatewayUrlInput = e.target.value;
         state.gatewayDirty = true;
+        syncGatewayDirtyDom();
       },
       onkeydown: (e) => {
         if (e.key === 'Enter') {
@@ -2033,7 +2080,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         }
       },
     });
-    const keyPlaceholder = gw.hasApiKey && gw.apiKeyMask
+    const keyPlaceholder = gw.hasApiKey && gw.apiKeyMask && !hostChanged
       ? t('gatewayApiKeySavedPlaceholder', { mask: gw.apiKeyMask })
       : t('gatewayApiKeyOptionalPlaceholder');
     const keyInput = el('input', {
@@ -2050,12 +2097,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         if (state.gatewayApiKeyInput) {
           state.gatewayClearApiKey = false;
         }
-        const clearRowEl = root.querySelector('[data-role="gateway-clear-key-row"]');
-        if (clearRowEl) {
-          clearRowEl.style.display = state.gatewayApiKeyInput ? 'none' : '';
-          const cb = clearRowEl.querySelector('[data-role="gateway-clear-key-checkbox"]');
-          if (cb && state.gatewayApiKeyInput) cb.checked = false;
-        }
+        syncGatewayDirtyDom();
       },
       onkeydown: (e) => {
         if (e.key === 'Enter') {
@@ -2068,7 +2110,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       ? el('label', {
           class: 'check-row',
           'data-role': 'gateway-clear-key-row',
-          ...(state.gatewayApiKeyInput ? { style: 'display:none' } : {}),
+          ...(state.gatewayApiKeyInput || hostChanged ? { style: 'display:none' } : {}),
         },
           el('input', {
             type: 'checkbox',
@@ -2078,6 +2120,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
             onchange: (e) => {
               state.gatewayClearApiKey = Boolean(e.target.checked);
               state.gatewayDirty = true;
+              syncGatewayDirtyDom();
             },
           }),
           el('span', null, t('gatewayClearKeyCheckbox')),
@@ -2111,7 +2154,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           ? el('button', {
               type: 'button',
               'data-role': 'gateway-test-btn',
-              disabled: state.busy,
+              disabled: state.busy || state.gatewayDirty,
               onclick: onTestGatewayConnection,
             }, t('gatewayTestBtn'))
           : null,
@@ -2162,8 +2205,16 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         ),
       );
     }
-    const poolQuotaRows = parsed && Array.isArray(parsed.quotaRows) && parsed.quotaRows.length
-      ? el('div', { class: 'quota-list' }, ...parsed.quotaRows.map(renderQuotaRow))
+    const poolQuotaRows = parsed && typeof parsed.avgRemainingPercent === 'number' && Number.isFinite(parsed.avgRemainingPercent)
+      ? el('div', { class: 'quota-list' }, renderQuotaRow({
+          label: typeof parsed.avgRemainingAccountCount === 'number' && parsed.avgRemainingAccountCount > 0
+            ? t('gatewayPoolAvgRemaining', { count: parsed.avgRemainingAccountCount })
+            : t('gatewayPoolAvgRemainingPlain'),
+          remainingPercent: parsed.avgRemainingPercent,
+          usedPercent: 100 - parsed.avgRemainingPercent,
+          resetText: null,
+          valueText: null,
+        }))
       : null;
     const modelsSection = Array.isArray(gw.models) && gw.models.length
       ? el('details', {

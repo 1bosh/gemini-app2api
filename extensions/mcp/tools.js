@@ -596,16 +596,9 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
   if (code === 'MCP_AUTH_REQUIRED') {
     return `[MCP_AUTH_REQUIRED] ${err.message}`;
   }
-  if (
-    code === 'GATEWAY_NOT_CONFIGURED' ||
-    code === 'GATEWAY_AUTH_FAILED' ||
-    code === 'GATEWAY_MCP_DISABLED' ||
-    code === 'GATEWAY_UNSUPPORTED_ENDPOINT' ||
-    code === 'GATEWAY_UNREACHABLE' ||
-    code === 'GATEWAY_TIMEOUT'
-  ) {
+  if (err?.fromGateway === true) {
     const msg = err?.publicMessage || err?.message || 'Gateway request failed.';
-    return msg.includes(code) ? msg : `[${code}] ${msg}`;
+    return code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
   }
   if (
     code === 'NATIVE_PERMISSION_OR_AUTH' ||
@@ -821,7 +814,7 @@ export function createMcpToolHandlers({
     if (!state.gateway?.url) {
       throw Object.assign(
         new Error('Gateway connection mode is active, but no Gateway URL is configured. Open the Gemini App panel to configure your Gateway URL and API key, or switch back to Direct OAuth mode.'),
-        { code: 'GATEWAY_NOT_CONFIGURED' },
+        { code: 'GATEWAY_NOT_CONFIGURED', fromGateway: true },
       );
     }
     return {
@@ -855,8 +848,13 @@ export function createMcpToolHandlers({
     } catch (err) {
       if (!signal?.aborted) {
         const currentFp = gatewayConfigFingerprint(settingsStore.readState().gateway);
-        if (currentFp === gw.fingerprint && lastGatewayProbe?.fingerprint === gw.fingerprint) {
-          lastGatewayProbe = null;
+        if (currentFp === gw.fingerprint) {
+          lastGatewayProbe = {
+            ok: false,
+            fingerprint: gw.fingerprint,
+            error: formatFriendlyMcpError(err, loginCommand),
+            checkedAt: new Date().toISOString(),
+          };
         }
       }
       throw err;
@@ -1144,14 +1142,7 @@ export function createMcpToolHandlers({
   async function runGeminiSearch(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const payload = normalizeGeminiSearchArgs(args);
     if (isGatewayModeActive()) {
-      const gw = getActiveGatewayConfig();
-      return gatewayClient.runChatCompletion({
-        url: gw.url,
-        apiKey: gw.apiKey,
-        payload,
-        signal,
-        timeoutMs: reqTimeoutMs ?? timeoutMs,
-      });
+      return executeGatewayChat(payload, { signal, timeoutMs: reqTimeoutMs });
     }
     return callDirectNative(payload, { signal, timeoutMs: reqTimeoutMs });
   }
@@ -1159,14 +1150,7 @@ export function createMcpToolHandlers({
   async function runGeminiYoutube(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const payload = normalizeGeminiYoutubeArgs(args);
     if (isGatewayModeActive()) {
-      const gw = getActiveGatewayConfig();
-      return gatewayClient.runChatCompletion({
-        url: gw.url,
-        apiKey: gw.apiKey,
-        payload,
-        signal,
-        timeoutMs: reqTimeoutMs ?? timeoutMs,
-      });
+      return executeGatewayChat(payload, { signal, timeoutMs: reqTimeoutMs });
     }
     return callDirectNative(payload, { signal, timeoutMs: reqTimeoutMs });
   }
@@ -1324,13 +1308,12 @@ export function createMcpToolHandlers({
       hasApiKey: Boolean(settingsState.gateway?.apiKey),
       apiKeyMask: featuresSnap.gateway?.apiKeyMask || null,
       connected: Boolean(matchedGatewayProbe?.ok),
-      models: Array.isArray(matchedGatewayProbe?.models) ? matchedGatewayProbe.models : [],
-      mcpAvailable: matchedGatewayProbe ? Boolean(matchedGatewayProbe.mcpAvailable) : null,
-      mcpNote: matchedGatewayProbe?.mcpNote || null,
-      quotaText: matchedGatewayProbe?.quotaText || null,
-      quotaParsed: matchedGatewayProbe?.quotaParsed || null,
-      quotaUpdatedAt: matchedGatewayProbe?.checkedAt || null,
-      error: gatewayError || null,
+      models: matchedGatewayProbe?.ok && Array.isArray(matchedGatewayProbe.models) ? matchedGatewayProbe.models : [],
+      mcpAvailable: matchedGatewayProbe?.ok ? Boolean(matchedGatewayProbe.mcpAvailable) : null,
+      mcpNote: matchedGatewayProbe?.ok ? (matchedGatewayProbe.mcpNote || null) : null,
+      quotaParsed: matchedGatewayProbe?.ok ? (matchedGatewayProbe.quotaParsed || null) : null,
+      quotaUpdatedAt: matchedGatewayProbe?.ok ? (matchedGatewayProbe.checkedAt || null) : null,
+      error: gatewayError || (matchedGatewayProbe && !matchedGatewayProbe.ok ? (matchedGatewayProbe.error || null) : null),
     };
     const quotaMatchesEpoch = Boolean(
       quota &&
@@ -1393,16 +1376,16 @@ export function createMcpToolHandlers({
     }
     const effectiveTimeout = reqTimeoutMs ?? timeoutMs;
     const deadlineAt = Date.now() + effectiveTimeout;
-    const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
     if (isGatewayModeActive()) {
       const gw = getActiveGatewayConfig();
-      const requestedModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : 'nano-banana';
+      const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
+      const explicitModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : null;
       const normalized = normalizeGeminiGenerateImageArgs(
         { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
         {
           allowOutputPath: true,
           allowAutoModel: true,
-          defaultModel: requestedModel,
+          defaultModel: explicitModel || 'nano-banana',
           loadReferenceImages: (items) => items,
         },
       );
@@ -1412,7 +1395,7 @@ export function createMcpToolHandlers({
         apiKey: gw.apiKey,
         body: {
           prompt: normalized.prompt,
-          model: normalized.model,
+          ...(explicitModel ? { model: normalized.model } : {}),
           ...(normalized.aspectRatio ? { aspect_ratio: normalized.aspectRatio } : {}),
           response_format: 'b64_json',
           ...(refDataUrls.length ? { images: refDataUrls } : {}),
@@ -1425,6 +1408,7 @@ export function createMcpToolHandlers({
         outputPath: normalized.outputPath,
       };
     }
+    const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
     const cred = await authManager.getValidCredential({ signal });
     const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
     const defaultModel = confirmedTier === 'free' ? 'gemini-auto' : 'nano-banana';
@@ -1737,9 +1721,9 @@ export function createMcpToolHandlers({
     }
     const effectiveTimeoutMs = reqTimeoutMs ?? Math.max(timeoutMs, DEFAULT_VIDEO_GEN_TIMEOUT_MS);
     const deadlineAt = Date.now() + effectiveTimeoutMs;
-    const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_VIDEO_GEN_REFERENCE_IMAGES);
     if (isGatewayModeActive()) {
       const gw = getActiveGatewayConfig();
+      const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_VIDEO_GEN_REFERENCE_IMAGES);
       const normalized = normalizeGeminiGenerateVideoArgs(
         { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
         {
@@ -1770,6 +1754,7 @@ export function createMcpToolHandlers({
         thumbnailOutputPath: normalized.thumbnailOutputPath,
       };
     }
+    const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_VIDEO_GEN_REFERENCE_IMAGES);
     const cred = await authManager.getValidCredential({ signal });
     const normalized = normalizeGeminiGenerateVideoArgs(
       { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
@@ -2053,8 +2038,7 @@ export function createMcpToolHandlers({
           gatewayProbe = await probeActiveGateway({ signal, timeoutMs: 10_000 });
         } catch (err) {
           if (signal?.aborted) throw err;
-          gatewayProbe = null;
-          lastGatewayProbe = null;
+          gatewayProbe = undefined;
           gatewayError = formatFriendlyMcpError(err, loginCommand);
         }
       }
@@ -2067,8 +2051,8 @@ export function createMcpToolHandlers({
       const summaryText = !gw.configured
         ? 'Gateway connection mode is active, but no Gateway URL is configured yet. Open the Gemini App panel to enter your Gateway URL and API key.'
         : gw.connected
-          ? gw.quotaText
-            ? `Gateway: ${gw.url}\n${gw.quotaText}`
+          ? gatewayProbe?.quotaText
+            ? `Gateway: ${gw.url}\n${gatewayProbe.quotaText}`
             : `Connected to Gateway (${gw.url}) with ${gw.models.length} model(s).${gw.mcpNote ? `\nNote: ${gw.mcpNote}` : ''}`
           : gatewayError
             ? `Gateway (${gw.url}) connection error: ${gatewayError}`
@@ -2156,8 +2140,7 @@ export function createMcpToolHandlers({
           gatewayProbe = await probeActiveGateway({ signal, timeoutMs: 10_000 });
         } catch (err) {
           if (signal?.aborted) throw err;
-          gatewayProbe = null;
-          lastGatewayProbe = null;
+          gatewayProbe = undefined;
           gatewayError = formatFriendlyMcpError(err, loginCommand);
         }
       }
@@ -2186,19 +2169,19 @@ export function createMcpToolHandlers({
       });
       lastGatewayProbe = null;
       const shouldTest = args?.test_connection !== false;
-      let gatewayProbe = null;
+      let gatewayProbe;
       let gatewayError = null;
       if (shouldTest) {
         try {
           gatewayProbe = await probeActiveGateway({ signal, timeoutMs: 10_000 });
         } catch (err) {
           if (signal?.aborted) throw err;
-          gatewayProbe = null;
+          gatewayProbe = undefined;
           gatewayError = formatFriendlyMcpError(err, loginCommand);
         }
       }
       const structuredContent = buildAccountStructuredState({
-        gatewayProbe,
+        ...(gatewayProbe !== undefined ? { gatewayProbe } : {}),
         gatewayError,
         notice: gatewayError
           ? null
@@ -2222,17 +2205,17 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'test_gateway_connection') {
-      let gatewayProbe = null;
+      let gatewayProbe;
       let gatewayError = null;
       try {
         gatewayProbe = await probeActiveGateway({ signal, timeoutMs: 10_000 });
       } catch (err) {
         if (signal?.aborted) throw err;
-        lastGatewayProbe = null;
+        gatewayProbe = undefined;
         gatewayError = formatFriendlyMcpError(err, loginCommand);
       }
       const structuredContent = buildAccountStructuredState({
-        gatewayProbe,
+        ...(gatewayProbe !== undefined ? { gatewayProbe } : {}),
         gatewayError,
         notice: gatewayError
           ? null

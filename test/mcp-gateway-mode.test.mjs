@@ -102,14 +102,18 @@ test('Gateway settings validation, URL normalization, secret masking, profile is
   assert.equal(normalizeGatewayUrl('http://192.168.1.50:18989/mcp/'), 'http://192.168.1.50:18989');
   assert.equal(normalizeGatewayUrl('http://100.80.1.2:18989/v1/chat/completions'), 'http://100.80.1.2:18989');
   assert.equal(normalizeGatewayUrl('http://[::1]:18989/v1/models'), 'http://[::1]:18989');
+  assert.equal(normalizeGatewayUrl('http://gateway.localhost:18989/'), 'http://gateway.localhost:18989');
   assert.equal(normalizeGatewayUrl('http://gateway:18989/'), 'http://gateway:18989');
   assert.equal(normalizeGatewayUrl('https://gw.example.com/gemini/v1'), 'https://gw.example.com/gemini');
 
-  // URL rejection: plaintext public internet, bad scheme, userinfo, query/hash
+  // URL rejection: plaintext public internet, cloud metadata, bad scheme, userinfo, query/hash
   for (const bad of [
     '',
     'http://api.example.com',
     'http://8.8.8.8:18989',
+    'http://169.254.169.254',
+    'http://metadata.google.internal',
+    'http://metadata',
     'http://[::ffff:8.8.8.8]:18989',
     'ftp://127.0.0.1:18989',
     'http://user:pass@127.0.0.1:18989',
@@ -149,10 +153,18 @@ test('Gateway settings validation, URL normalization, secret masking, profile is
   assert.equal(def.readState().connectionMode, CONNECTION_MODE_DIRECT);
   assert.equal(def.readState().gateway, null);
 
-  // Updating URL without passing apiKey keeps existing key
+  // Updating URL on the same hostname without passing apiKey keeps existing key
   agy.setGatewayConfig({ url: 'http://127.0.0.1:49688/mcp' });
   assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:49688');
   assert.equal(agy.readState().gateway.apiKey, 'sk-super-secret-9876');
+
+  // Updating URL to a DIFFERENT hostname drops saved apiKey to prevent cross-host exfiltration
+  agy.setGatewayConfig({ url: 'https://other-gateway.example.com' });
+  assert.equal(agy.readState().gateway.url, 'https://other-gateway.example.com');
+  assert.equal(agy.readState().gateway.apiKey, null);
+
+  // Restore same-host key for mask & explicit clear checks
+  agy.setGatewayConfig({ url: 'http://127.0.0.1:49688', apiKey: 'sk-super-secret-9876' });
 
   const uiSnap = agy.snapshotForUi();
   assert.equal(uiSnap.connectionMode, CONNECTION_MODE_GATEWAY);
@@ -241,6 +253,24 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
       return;
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      if (jsonBody?.messages?.[0]?.content === 'UPSTREAM_POOL_AUTH_FAIL') {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'NATIVE_PERMISSION_OR_AUTH', message: 'Gateway pool account expired' } }));
+        return;
+      }
+      if (jsonBody?.messages?.[0]?.content === 'BAD_NO_CHOICES') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (jsonBody?.messages?.[0]?.content === 'ARRAY_PARTS') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'claude-sonnet-4',
+          choices: [{ message: { content: [{ type: 'text', text: 'Part 1 ' }, { type: 'text', text: 'Part 2' }] } }],
+        }));
+        return;
+      }
       if (jsonBody?.native_search) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -275,6 +305,11 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
       if (jsonBody?.prompt?.includes('FAIL_COMMITTED')) {
         res.writeHead(502, { 'Content-Type': 'application/json', 'X-Should-Retry': 'false' });
         res.end(JSON.stringify({ error: { code: 'GENERATED_IMAGE_DOWNLOAD_FAILED', message: 'Post-commit failure' } }));
+        return;
+      }
+      if (jsonBody?.prompt?.includes('TRUNCATED_200')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"data":[{"b64_json":"truncated');
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -402,13 +437,26 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.equal(userContent[2].type, 'file');
   assert.match(userContent[2].file.file_data, /^data:application\/pdf;base64,/);
 
-  // 4. ask_gemini allows custom Gateway models (e.g. claude-sonnet-4)
+  // 4. ask_gemini allows custom Gateway models, supports array content parts, rejects missing choices, and never misattributes upstream auth errors to local OAuth
   const customModelRes = await handlers.callTool('ask_gemini', {
     prompt: 'Hello custom',
     model: 'claude-sonnet-4',
   });
   assert.equal(customModelRes.isError, undefined);
   assert.equal(customModelRes.content[0].text, 'Answered via claude-sonnet-4');
+
+  const arrayPartsRes = await handlers.callTool('ask_gemini', { prompt: 'ARRAY_PARTS', model: 'claude-sonnet-4' });
+  assert.equal(arrayPartsRes.isError, undefined);
+  assert.equal(arrayPartsRes.content[0].text, 'Part 1 Part 2');
+
+  const badChoicesRes = await handlers.callTool('ask_gemini', { prompt: 'BAD_NO_CHOICES' });
+  assert.equal(badChoicesRes.isError, true);
+  assert.match(badChoicesRes.content[0].text, /GATEWAY_INVALID_RESPONSE/);
+
+  const upstreamAuthRes = await handlers.callTool('ask_gemini', { prompt: 'UPSTREAM_POOL_AUTH_FAIL' });
+  assert.equal(upstreamAuthRes.isError, true);
+  assert.match(upstreamAuthRes.content[0].text, /NATIVE_PERMISSION_OR_AUTH/);
+  assert.doesNotMatch(upstreamAuthRes.content[0].text, /npx mcp-gemini-app login/);
 
   // 5. gemini_search forwards native_search and formats citations
   const searchRes = await handlers.callTool('gemini_search', { query: 'latest news' });
@@ -436,13 +484,19 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.deepEqual(fs.readFileSync(imgOut), TINY_PNG);
   const imgReq = requests.find((r) => r.url === '/v1/images/generations');
   assert.equal(imgReq.body.output_path, undefined);
+  assert.equal(imgReq.body.model, undefined, 'Omitting args.model should let Gateway pick pool default');
   assert.match(imgReq.body.images[0], /^data:image\/png;base64,/);
 
-  // Committed error header X-Should-Retry: false propagates generationCommitted: true
+  // Committed error header X-Should-Retry: false AND HTTP 200 truncated body both propagate generationCommitted: true
   const committedErrRes = await handlers.callTool('gemini_generate_image', { prompt: 'FAIL_COMMITTED' });
   assert.equal(committedErrRes.isError, true);
   assert.equal(committedErrRes._meta?.generationCommitted, true);
   assert.equal(committedErrRes._meta?.retryable, false);
+
+  const truncated200Res = await handlers.callTool('gemini_generate_image', { prompt: 'TRUNCATED_200' });
+  assert.equal(truncated200Res.isError, true);
+  assert.equal(truncated200Res._meta?.generationCommitted, true);
+  assert.equal(truncated200Res._meta?.retryable, false);
 
   // 8. gemini_generate_music saves MP3 + cover locally
   const musicOut = path.join(dir, 'song.mp3');
@@ -489,11 +543,19 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.equal(requests.at(-1).url, '/v1/videos/generations');
   assert.equal(requests.at(-1).body.model, 'veo-3');
 
-  // 10. gemini_quota works with /mcp enabled AND degrades cleanly when /mcp is disabled
+  // 10. gemini_quota and UI action refresh_quota work with /mcp enabled AND degrade cleanly when /mcp is disabled
   const quotaRes = await handlers.callTool('gemini_quota', {});
   assert.equal(quotaRes.isError, undefined);
   assert.match(quotaRes.content[0].text, /Eligible accounts: 3 \/ 4/);
   assert.equal(quotaRes._meta.mcpAvailable, true);
+
+  const uiRefreshRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'refresh_quota' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(uiRefreshRes.isError, undefined);
+  assert.equal(uiRefreshRes.structuredContent.gateway.connected, true);
 
   mcpEnabled = false;
   const quotaNoMcp = await handlers.callTool('gemini_quota', {});
@@ -501,7 +563,7 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.equal(quotaNoMcp._meta.mcpAvailable, false);
   assert.match(quotaNoMcp.content[0].text, /Connected \(3 model\(s\) via \/v1\/models\)/);
 
-  // 11. Failed gemini_quota clears stale connected probe cache
+  // 11. Failed gemini_quota clears stale connected state and preserves error across subsequent poll
   await mockGw.close();
   const downRes = await handlers.callTool('gemini_quota', {});
   assert.equal(downRes.isError, true);
@@ -512,6 +574,7 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
     { clientSupportsMcpApps: true },
   );
   assert.equal(pollAfterDown.structuredContent.gateway.connected, false);
+  assert.match(pollAfterDown.structuredContent.gateway.error || '', /GATEWAY_UNREACHABLE/);
 
   // Direct OAuth authManager was NEVER invoked for any Gateway mode call
   assert.equal(authManager.getCredCalls, 0);
@@ -569,7 +632,7 @@ test('Gateway Mode refuses HTTP redirects, never leaks API key on 401, and parse
   assert.equal(parsed.ready, false);
   assert.equal(parsed.eligibleAccounts, 0);
   assert.equal(parsed.totalAccounts, 2);
-  assert.equal(parsed.quotaRows.length, 0);
+  assert.equal(parsed.avgRemainingPercent, null);
   assert.match(parsed.snapshotNote, /none recorded yet/);
 });
 
@@ -689,7 +752,8 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
             totalAccounts: 2,
             verifiedAccounts: 2,
             subscriptionTiers: 'pro: 2',
-            quotaRows: [{ label: 'Pool avg remaining (2 acc)', remainingPercent: 88, usedPercent: 12 }],
+            avgRemainingPercent: 88,
+            avgRemainingAccountCount: 2,
           }
         : null,
       quotaUpdatedAt: savedGw ? new Date().toISOString() : null,
@@ -824,9 +888,10 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(saveCall.arguments.gateway_url, 'http://127.0.0.1:18989');
   assert.equal(saveCall.arguments.gateway_api_key, 'sk-demo-key-9999');
 
-  // 4. Pool card renders structured metrics, masked key placeholder, formal zh-HK, and zero colloquialisms
+  // 4. Pool card renders structured metrics, localized zh-HK avg quota label, masked key placeholder, and zero colloquialisms
   assert.match(root.textContent, /Gateway 已連線/);
   assert.match(root.textContent, /帳號池狀態與模型/);
+  assert.match(root.textContent, /帳號池平均剩餘額度（2 個帳號）/);
   assert.match(root.textContent, /2 \/ 共 2 個/);
   assert.match(root.textContent, /pro: 2/);
   assert.doesNotMatch(root.textContent, /sk-demo-key-9999/);
@@ -834,12 +899,15 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   const keyInputAfter = root.querySelector('[data-role="gateway-apikey-input"]');
   assert.match(keyInputAfter.getAttribute('placeholder') || '', /••••9999/);
 
-  // 5. Typing a new API key hides clear-key checkbox in DOM and marks form dirty (blocking focus auto-refresh)
+  // 5. Typing a new API key hides clear-key checkbox, disables Test while dirty, and pauses focus auto-refresh
   const clearRow = root.querySelector('[data-role="gateway-clear-key-row"]');
+  const testBtn = root.querySelector('[data-role="gateway-test-btn"]');
   assert.ok(clearRow, 'Expected clear-key checkbox row when API key is saved');
+  assert.equal(testBtn.disabled, false);
   keyInputAfter.value = 'sk-typing-new-key';
   keyInputAfter.fire('input');
   assert.equal(clearRow.style.display, 'none');
+  assert.equal(testBtn.disabled, true);
   const callsBeforeFocus = toolCalls.length;
   winListeners.get('focus')?.();
   await new Promise((r) => setTimeout(r, 20));

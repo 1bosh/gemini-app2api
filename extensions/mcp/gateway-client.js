@@ -11,19 +11,48 @@ const DEFAULT_CHAT_TIMEOUT_MS = 180_000;
 const DEFAULT_VIDEO_TIMEOUT_MS = 300_000;
 const MAX_META_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_CHAT_RESPONSE_BYTES = 16 * 1024 * 1024;
-const MAX_MEDIA_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_MEDIA_RESPONSE_BYTES = 80 * 1024 * 1024;
+const MAX_QUOTA_TEXT_CHARS = 16 * 1024;
 const MAX_ERROR_MESSAGE_CHARS = 512;
+const MAX_ATTRIBUTION_CHARS = 200;
 const MAX_DISCOVERED_MODELS = 200;
+const SAFE_BASENAME_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+function createGatewayError(message, { code, status, generationCommitted = false, cause } = {}) {
+  const err = new Error(message);
+  err.fromGateway = true;
+  if (code) err.code = code;
+  if (status !== undefined) err.status = status;
+  if (generationCommitted) err.generationCommitted = true;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
 
 function sanitizeGatewayErrorMessage(raw, apiKey) {
   let msg = typeof raw === 'string' ? raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim() : '';
-  if (apiKey && msg.includes(apiKey)) {
-    msg = msg.split(apiKey).join('[redacted]');
+  const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (trimmedKey && msg.includes(trimmedKey)) {
+    msg = msg.split(trimmedKey).join('[redacted]');
   }
+  msg = msg.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]');
   if (msg.length > MAX_ERROR_MESSAGE_CHARS) {
     msg = `${msg.slice(0, MAX_ERROR_MESSAGE_CHARS - 1)}…`;
   }
   return msg;
+}
+
+function sanitizeRemoteFilename(raw, fallback) {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  const base = raw.trim().replace(/^.*[\\/]/, '');
+  if (!SAFE_BASENAME_RE.test(base) || base.includes('..')) return fallback;
+  return base;
+}
+
+function sanitizeRemoteAttribution(raw) {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!clean) return null;
+  return clean.length > MAX_ATTRIBUTION_CHARS ? `${clean.slice(0, MAX_ATTRIBUTION_CHARS - 1)}…` : clean;
 }
 
 export function joinGatewayEndpoint(baseUrl, endpointPath) {
@@ -51,8 +80,8 @@ async function readBoundedText(res, maxBytes) {
         try {
           await res.body.cancel?.();
         } catch {}
-        throw Object.assign(
-          new Error(`Gateway response exceeded maximum allowed size (${maxBytes} bytes).`),
+        throw createGatewayError(
+          `Gateway response exceeded maximum allowed size (${maxBytes} bytes).`,
           { code: 'GATEWAY_RESPONSE_TOO_LARGE', status: 502 },
         );
       }
@@ -63,8 +92,8 @@ async function readBoundedText(res, maxBytes) {
   if (typeof res.text === 'function') {
     const text = await res.text();
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw Object.assign(
-        new Error(`Gateway response exceeded maximum allowed size (${maxBytes} bytes).`),
+      throw createGatewayError(
+        `Gateway response exceeded maximum allowed size (${maxBytes} bytes).`,
         { code: 'GATEWAY_RESPONSE_TOO_LARGE', status: 502 },
       );
     }
@@ -94,32 +123,32 @@ function extractGatewayError(parsed, status, endpointPath, apiKey) {
   const cleanMsg = sanitizeGatewayErrorMessage(rawMsg, apiKey);
 
   if (status === 401 || rawCode === 'UNAUTHORIZED' || rawCode === 'INVALID_API_KEY') {
-    return Object.assign(
-      new Error(cleanMsg || 'Gateway rejected authentication (HTTP 401). Check your Gateway API key in the Gemini App panel.'),
+    return createGatewayError(
+      cleanMsg || 'Gateway rejected authentication (HTTP 401). Check your Gateway API key in the Gemini App panel.',
       { code: 'GATEWAY_AUTH_FAILED', status: 401 },
     );
   }
   if (rawCode === 'MCP_DISABLED') {
-    return Object.assign(
-      new Error(cleanMsg || 'Gateway /mcp endpoint is disabled on the server.'),
+    return createGatewayError(
+      cleanMsg || 'Gateway /mcp endpoint is disabled on the server.',
       { code: 'GATEWAY_MCP_DISABLED', status: 403 },
     );
   }
   if (rawCode === 'NATIVE_YOUTUBE_DISABLED') {
-    return Object.assign(
-      new Error(cleanMsg || 'YouTube Summary is disabled on the configured Gateway.'),
+    return createGatewayError(
+      cleanMsg || 'YouTube Summary is disabled on the configured Gateway.',
       { code: 'NATIVE_YOUTUBE_DISABLED', status: 403 },
     );
   }
   if (status === 404 || status === 405 || rawCode === 'UNSUPPORTED_ENDPOINT' || rawCode === 'ENDPOINT_NOT_FOUND') {
-    return Object.assign(
-      new Error(cleanMsg || `Configured Gateway does not support ${endpointPath} (HTTP ${status}).`),
+    return createGatewayError(
+      cleanMsg || `Configured Gateway does not support ${endpointPath} (HTTP ${status}).`,
       { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status },
     );
   }
   const code = /^[A-Z0-9_]{2,64}$/.test(rawCode) ? rawCode : `GATEWAY_HTTP_${status}`;
-  return Object.assign(
-    new Error(cleanMsg || `Gateway returned HTTP ${status} for ${endpointPath}.`),
+  return createGatewayError(
+    cleanMsg || `Gateway returned HTTP ${status} for ${endpointPath}.`,
     { code, status },
   );
 }
@@ -134,10 +163,11 @@ async function requestGatewayJson({
   signal,
   timeoutMs = DEFAULT_CHAT_TIMEOUT_MS,
   maxResponseBytes = MAX_CHAT_RESPONSE_BYTES,
+  commitOnOkResponse = false,
   fetchImpl = fetch,
 }) {
   if (signal?.aborted) {
-    throw Object.assign(new Error('Gateway request was cancelled.'), {
+    throw createGatewayError('Gateway request was cancelled.', {
       code: 'REQUEST_CANCELLED',
       status: 499,
     });
@@ -176,51 +206,53 @@ async function requestGatewayJson({
       });
     } catch (err) {
       if (signal?.aborted) {
-        throw Object.assign(new Error('Gateway request was cancelled.'), {
+        throw createGatewayError('Gateway request was cancelled.', {
           code: 'REQUEST_CANCELLED',
           status: 499,
           cause: err,
         });
       }
       if (timedOut) {
-        throw Object.assign(
-          new Error(`Gateway request to ${describeOrigin(fullUrl)} timed out after ${Math.round(timeoutMs / 1000)}s.`),
+        throw createGatewayError(
+          `Gateway request to ${describeOrigin(fullUrl)} timed out after ${Math.round(timeoutMs / 1000)}s.`,
           { code: 'GATEWAY_TIMEOUT', status: 504, cause: err },
         );
       }
       const detail = sanitizeGatewayErrorMessage(err?.cause?.message || err?.message || '', normalizedKey);
-      throw Object.assign(
-        new Error(`Could not reach Gateway at ${describeOrigin(fullUrl)}${detail ? `: ${detail}` : ''}.`),
+      throw createGatewayError(
+        `Could not reach Gateway at ${describeOrigin(fullUrl)}${detail ? `: ${detail}` : ''}.`,
         { code: 'GATEWAY_UNREACHABLE', status: 502, cause: err },
       );
     }
 
     const nonRetryable = headerIndicatesNonRetryable(res);
+    const committedAfterHeaders = nonRetryable || (commitOnOkResponse && res.ok);
     let rawText;
     try {
       rawText = await readBoundedText(res, maxResponseBytes);
     } catch (readErr) {
-      if (nonRetryable && readErr && typeof readErr === 'object') {
-        readErr.generationCommitted = true;
-      }
       if (signal?.aborted) {
-        throw Object.assign(new Error('Gateway request was cancelled.'), {
+        throw createGatewayError('Gateway request was cancelled.', {
           code: 'REQUEST_CANCELLED',
           status: 499,
-          ...(nonRetryable ? { generationCommitted: true } : {}),
+          generationCommitted: committedAfterHeaders,
           cause: readErr,
         });
       }
       if (timedOut) {
-        throw Object.assign(
-          new Error(`Gateway response from ${describeOrigin(fullUrl)} timed out after ${Math.round(timeoutMs / 1000)}s.`),
+        throw createGatewayError(
+          `Gateway response from ${describeOrigin(fullUrl)} timed out after ${Math.round(timeoutMs / 1000)}s.`,
           {
             code: 'GATEWAY_TIMEOUT',
             status: 504,
-            ...(nonRetryable ? { generationCommitted: true } : {}),
+            generationCommitted: committedAfterHeaders,
             cause: readErr,
           },
         );
+      }
+      if (readErr && typeof readErr === 'object') {
+        readErr.fromGateway = true;
+        if (committedAfterHeaders) readErr.generationCommitted = true;
       }
       throw readErr;
     }
@@ -240,12 +272,14 @@ async function requestGatewayJson({
       throw err;
     }
     if (!parsed || typeof parsed !== 'object') {
-      const err = Object.assign(
-        new Error(`Gateway returned an invalid JSON response for ${endpointPath}.`),
-        { code: 'GATEWAY_INVALID_RESPONSE', status: 502 },
+      throw createGatewayError(
+        `Gateway returned an invalid JSON response for ${endpointPath}.`,
+        {
+          code: 'GATEWAY_INVALID_RESPONSE',
+          status: 502,
+          generationCommitted: committedAfterHeaders,
+        },
       );
-      if (nonRetryable) err.generationCommitted = true;
-      throw err;
     }
     return { data: parsed, nonRetryable, status: res.status };
   } finally {
@@ -302,22 +336,7 @@ export function parseGatewayPoolQuotaSummary(rawText) {
     }
   }
 
-  const quotaRows = [];
-  if (avgRemainingPercent !== null) {
-    quotaRows.push({
-      label: avgRemainingAccountCount
-        ? `Pool avg remaining (${avgRemainingAccountCount} acc)`
-        : 'Pool avg remaining',
-      remainingPercent: avgRemainingPercent,
-      usedPercent: 100 - avgRemainingPercent,
-      resetText: null,
-      valueText: null,
-    });
-  }
-
   return {
-    rawText: text,
-    lines,
     version,
     ready,
     eligibleAccounts,
@@ -327,42 +346,55 @@ export function parseGatewayPoolQuotaSummary(rawText) {
     avgRemainingPercent,
     avgRemainingAccountCount,
     snapshotNote,
-    quotaRows,
   };
 }
 
 function decodeBase64Field(b64, label, { maxBytes, generationCommitted = true } = {}) {
   if (typeof b64 !== 'string' || !b64.trim()) {
-    throw Object.assign(new Error(`Gateway response is missing ${label} payload.`), {
+    throw createGatewayError(`Gateway response is missing ${label} payload.`, {
       code: 'GATEWAY_INVALID_RESPONSE',
       status: 502,
-      ...(generationCommitted ? { generationCommitted: true } : {}),
+      generationCommitted,
     });
   }
   const clean = b64.replace(/\s+/g, '');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(clean) || clean.length % 4 === 1) {
-    throw Object.assign(new Error(`Gateway returned malformed base64 for ${label}.`), {
+    throw createGatewayError(`Gateway returned malformed base64 for ${label}.`, {
       code: 'GATEWAY_INVALID_RESPONSE',
       status: 502,
-      ...(generationCommitted ? { generationCommitted: true } : {}),
+      generationCommitted,
     });
   }
   const buf = Buffer.from(clean, 'base64');
   if (buf.length === 0) {
-    throw Object.assign(new Error(`Gateway returned empty ${label} bytes.`), {
+    throw createGatewayError(`Gateway returned empty ${label} bytes.`, {
       code: 'GATEWAY_INVALID_RESPONSE',
       status: 502,
-      ...(generationCommitted ? { generationCommitted: true } : {}),
+      generationCommitted,
     });
   }
   if (maxBytes && buf.length > maxBytes) {
-    throw Object.assign(new Error(`Gateway ${label} payload exceeded limit (${maxBytes} bytes).`), {
+    throw createGatewayError(`Gateway ${label} payload exceeded limit (${maxBytes} bytes).`, {
       code: 'GATEWAY_RESPONSE_TOO_LARGE',
       status: 502,
-      ...(generationCommitted ? { generationCommitted: true } : {}),
+      generationCommitted,
     });
   }
   return buf;
+}
+
+function extractChatMessageText(rawContent) {
+  if (typeof rawContent === 'string') return rawContent;
+  if (Array.isArray(rawContent)) {
+    return rawContent
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .join('');
+  }
+  return '';
 }
 
 export function createGatewayClient({ fetchImpl = fetch } = {}) {
@@ -414,26 +446,29 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       fetchImpl,
     });
     if (data?.error) {
-      throw Object.assign(
-        new Error(sanitizeGatewayErrorMessage(data.error.message || 'Gateway /mcp error', apiKey)),
+      throw createGatewayError(
+        sanitizeGatewayErrorMessage(data.error.message || 'Gateway /mcp error', apiKey),
         { code: 'GATEWAY_MCP_ERROR', status: 502 },
       );
     }
     const result = data?.result;
-    const text = Array.isArray(result?.content)
+    const rawQuotaText = Array.isArray(result?.content)
       ? result.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
       : '';
+    const text = rawQuotaText.length > MAX_QUOTA_TEXT_CHARS
+      ? `${rawQuotaText.slice(0, MAX_QUOTA_TEXT_CHARS - 1)}…`
+      : rawQuotaText;
     if (result?.isError) {
-      throw Object.assign(
-        new Error(sanitizeGatewayErrorMessage(text || 'Gateway quota query failed.', apiKey)),
+      throw createGatewayError(
+        sanitizeGatewayErrorMessage(text || 'Gateway quota query failed.', apiKey),
         { code: 'GATEWAY_QUOTA_ERROR', status: 502 },
       );
     }
     if (!text) {
-      throw Object.assign(
-        new Error('Gateway /mcp returned an empty quota response.'),
-        { code: 'GATEWAY_INVALID_RESPONSE', status: 502 },
-      );
+      throw createGatewayError('Gateway /mcp returned an empty quota response.', {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+      });
     }
     return {
       text,
@@ -479,9 +514,16 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       maxResponseBytes: MAX_CHAT_RESPONSE_BYTES,
       fetchImpl,
     });
-    const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
+    const choices = Array.isArray(data?.choices) ? data.choices : null;
+    if ((!choices || choices.length === 0) && !data?.error) {
+      throw createGatewayError('Gateway returned an invalid chat completion response (missing choices).', {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+      });
+    }
+    const choice = choices?.[0] ?? null;
     const msg = choice?.message;
-    const content = typeof msg?.content === 'string' ? msg.content : '';
+    const content = extractChatMessageText(msg?.content);
     const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
     const incomplete = data?.status === 'incomplete' || Boolean(data?.error) || choice?.finish_reason === 'length';
     let streamed = false;
@@ -512,11 +554,12 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       signal,
       timeoutMs,
       maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
+      commitOnOkResponse: true,
       fetchImpl,
     });
     const first = Array.isArray(data?.data) ? data.data[0] : null;
     if (!first || typeof first !== 'object') {
-      throw Object.assign(new Error('Gateway returned no generated image.'), {
+      throw createGatewayError('Gateway returned no generated image.', {
         code: 'GATEWAY_INVALID_RESPONSE',
         status: 502,
         generationCommitted: true,
@@ -532,7 +575,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       width: Number.isFinite(first.width) ? first.width : null,
       height: Number.isFinite(first.height) ? first.height : null,
       model: typeof data?.model === 'string' && data.model ? data.model : (body?.model || 'nano-banana'),
-      attribution: typeof data?.attribution === 'string' && data.attribution ? data.attribution : null,
+      attribution: sanitizeRemoteAttribution(data?.attribution),
     };
   }
 
@@ -546,11 +589,12 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       signal,
       timeoutMs,
       maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
+      commitOnOkResponse: true,
       fetchImpl,
     });
     const first = Array.isArray(data?.data) ? data.data[0] : null;
     if (!first || typeof first !== 'object') {
-      throw Object.assign(new Error('Gateway returned no generated music track.'), {
+      throw createGatewayError('Gateway returned no generated music track.', {
         code: 'GATEWAY_INVALID_RESPONSE',
         status: 502,
         generationCommitted: true,
@@ -561,9 +605,10 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     const mimeType = typeof first.mime_type === 'string' && /^(?:audio|video)\//i.test(first.mime_type)
       ? first.mime_type
       : (format === 'mp4' ? 'video/mp4' : 'audio/mpeg');
-    const filename = typeof first.filename === 'string' && first.filename
-      ? first.filename
-      : (format === 'mp4' ? 'gemini-music.mp4' : 'gemini-music.mp3');
+    const filename = sanitizeRemoteFilename(
+      first.filename,
+      format === 'mp4' ? 'gemini-music.mp4' : 'gemini-music.mp3',
+    );
     let cover = null;
     if (typeof first.cover_b64_json === 'string' && first.cover_b64_json.trim()) {
       try {
@@ -588,7 +633,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       ...(Number.isFinite(first.duration_ms) ? { durationMs: first.duration_ms } : {}),
       ...(cover ? { cover } : {}),
       model: typeof data?.model === 'string' && data.model ? data.model : 'lyria',
-      attribution: typeof data?.attribution === 'string' && data.attribution ? data.attribution : null,
+      attribution: sanitizeRemoteAttribution(data?.attribution),
     };
   }
 
@@ -602,11 +647,12 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       signal,
       timeoutMs,
       maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
+      commitOnOkResponse: true,
       fetchImpl,
     });
     const first = Array.isArray(data?.data) ? data.data[0] : null;
     if (!first || typeof first !== 'object') {
-      throw Object.assign(new Error('Gateway returned no generated video.'), {
+      throw createGatewayError('Gateway returned no generated video.', {
         code: 'GATEWAY_INVALID_RESPONSE',
         status: 502,
         generationCommitted: true,
@@ -617,9 +663,10 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     const mimeType = typeof first.mime_type === 'string' && /^(?:video\/|image\/gif)/i.test(first.mime_type)
       ? first.mime_type
       : (format === 'gif' ? 'image/gif' : 'video/mp4');
-    const filename = typeof first.filename === 'string' && first.filename
-      ? first.filename
-      : (format === 'gif' ? 'gemini-video.gif' : 'gemini-video.mp4');
+    const filename = sanitizeRemoteFilename(
+      first.filename,
+      format === 'gif' ? 'gemini-video.gif' : 'gemini-video.mp4',
+    );
     let thumbnail = null;
     if (typeof first.thumbnail_b64_json === 'string' && first.thumbnail_b64_json.trim()) {
       try {
@@ -647,7 +694,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       ...(Number.isFinite(first.duration_ms) ? { durationMs: first.duration_ms } : {}),
       ...(thumbnail ? { thumbnail } : {}),
       model: typeof data?.model === 'string' && data.model ? data.model : 'veo',
-      attribution: typeof data?.attribution === 'string' && data.attribution ? data.attribution : null,
+      attribution: sanitizeRemoteAttribution(data?.attribution),
       conversationCleanedUp: data?.conversation_cleaned_up ?? null,
     };
   }

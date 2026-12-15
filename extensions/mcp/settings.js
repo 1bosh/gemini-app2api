@@ -140,10 +140,16 @@ function isPrivateOrLoopbackIpv4(octets) {
   return false;
 }
 
+const BLOCKED_CLEARTEXT_HOSTS = new Set([
+  'metadata',
+  'metadata.google.internal',
+  'metadata.goog',
+]);
+
 function isAllowedCleartextHttpHost(rawHostname) {
   const host = String(rawHostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return false;
-  if (host === 'localhost' || host === '::1') return true;
+  if (!host || BLOCKED_CLEARTEXT_HOSTS.has(host)) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true;
   if (net.isIPv4(host)) {
     const octets = host.split('.').map((n) => Number.parseInt(n, 10));
     return isPrivateOrLoopbackIpv4(octets);
@@ -171,6 +177,15 @@ function isAllowedCleartextHttpHost(rawHostname) {
     return true;
   }
   return false;
+}
+
+function sameGatewayHostname(urlA, urlB) {
+  if (!urlA || !urlB) return false;
+  try {
+    return new URL(urlA).hostname.toLowerCase() === new URL(urlB).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 export function normalizeGatewayUrl(raw) {
@@ -814,7 +829,10 @@ export function createMcpFeatureSettingsStore({
     const normalizedMode = mode !== undefined ? normalizeConnectionMode(mode) : undefined;
     if (!persist) {
       const prev = readMemoryState();
-      const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (prev.gateway?.apiKey || null);
+      // Only carry forward an existing API key when staying on the same hostname
+      // so changing gateway_url to a different host never leaks credentials cross-origin.
+      const keepPrevKey = sameGatewayHostname(prev.gateway?.url, normalizedUrl);
+      const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevKey ? (prev.gateway?.apiKey || null) : null);
       memoryGateway = { url: normalizedUrl, apiKey: nextApiKey };
       if (normalizedMode !== undefined) memoryConnectionMode = normalizedMode;
       const next = readMemoryState();
@@ -830,7 +848,8 @@ export function createMcpFeatureSettingsStore({
       const existingProfiles = currentFile.kind === 'ok' && isPlainObject(currentFile.data?.profiles)
         ? { ...currentFile.data.profiles }
         : {};
-      const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (prev.gateway?.apiKey || null);
+      const keepPrevKey = sameGatewayHostname(prev.gateway?.url, normalizedUrl);
+      const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevKey ? (prev.gateway?.apiKey || null) : null);
       const nextGateway = { url: normalizedUrl, apiKey: nextApiKey };
       const nextMode = normalizedMode !== undefined ? normalizedMode : prev.connectionMode;
       existingProfiles[normalizedProfile] = buildProfileRecord(prev.overrides, prev.defaultModel, nextMode, nextGateway);
