@@ -75,6 +75,7 @@ const fixed = [
   "docs/CURRENT_CONTRACT_TESTS.md",
   "scripts/run-current-contract.mjs",
   "scripts/run-offline-product.mjs",
+  "scripts/run-parallel.mjs",
   "scripts/offline-product-tests.mjs",
   "scripts/verify-offline-product-runner.mjs",
   "scripts/run-historical-tests.mjs",
