@@ -2,6 +2,17 @@
 
 Release notes for Gemini App2API.
 
+## 1.16.1 — 2026-12-15
+
+### Native Veo Animated GIF Generation (`format: "mp4" | "gif"`) and Trilingual MCP App Account UI (`EN` / `繁` / `简`) with SEP-1865 `hostContext.locale` Auto-Detection (Fixes #34) (`pi-gemini-app@0.1.28`, `openclaw-gemini-app@0.1.24`, `opencode-gemini-app@0.1.20`, `mcp-gemini-app@0.1.19`, `gemini-app-cli@0.1.13`, `agy-gemini-app@0.2.1`)
+- **Native Veo Animated GIF Generation Across Gateway, MCP, CLI & Antigravity Plugin** (`native-wire/robin-current.mjs`, `native-wire/consumer-tool-codec.mjs`, `native-wire/robin-video.mjs`, `src/gateway/native-transport.mjs`, `src/gateway/native-video-generation.mjs`, `src/gateway/mcp-core.mjs`, `extensions/mcp/tools.js`, `extensions/cli/cli.js`, `extensions/antigravity/rules/AGENTS.md`, `test/native-video-generation.test.mjs`):
+  - Added `CapabilityType.GENERATED_GIF_RENDERING_SUPPORT` (`824`) and `VIDEO_FORMAT_COMPANION_IDS` (`gif: 66`, packed `[16|17, 66]` in `client_input_companion_selection` field `35.1`) to enable native Veo animated GIF output alongside `16:9` / `9:16` MP4.
+  - Extended `decodeGeneratedVideosDetailed` / `decodeConversationTurnVideosDetailed` to extract completed `image/gif` artifacts from both `MessageNode` field `21` (`ImageGenerationBlock`, preferring full-resolution `download_url` field `2` and `field 13.2.4` metadata fallback while ignoring non-GIF images) and `VideoAvailable.animated_image` (`field 38 -> 1 -> 1 -> 9 -> 1`), enforcing strict format isolation between `mp4` and `gif` requests.
+  - Added `format: "mp4" | "gif"` across Gateway `POST /v1/videos/generations`, Gateway `POST /mcp` & standalone `mcp-gemini-app` (`gemini_generate_video`, with inline `image/gif` preview on standalone MCP and `gemini-gif-*.gif` auto-naming), and `gemini-app video --format gif` CLI, with strict `lh3.googleusercontent.com/gg|gg-dl/` allowlist, `image/gif` / `GIF89a` validation, committed retry boundaries, and best-effort `DeleteConversation` cleanup (live-verified end-to-end against Google upstream).
+- **Trilingual MCP App Account UI (`EN` / `繁` / `简`) with SEP-1865 `hostContext.locale` Detection (Fixes #34)** (`extensions/mcp/account-app.js`, `test/mcp-extension.test.mjs`):
+  - Added an 85-key zero-dependency trilingual dictionary (`en`, `zh-HK`, `zh-CN`) and deterministic BCP-47 locale parser (`resolveAccountAppLocale`, script-over-region precedence, POSIX-safe, deterministic English default without reading `navigator.language`).
+  - Wired SEP-1865 `hostContext.locale` detection on `ui/initialize` and `ui/notifications/host-context-changed` (preserving active locale on theme-only partial updates) plus a compact header `EN` / `繁` / `简` view-scoped manual override (no `localStorage` access in sandboxed iframes), structured live-retranslatable client banners (preserving verbatim server errors), and `<details>` / callback-input / focus preservation across language switches.
+
 ## 1.16.0 — 2026-12-15
 
 ### Native Lyria 3.5 Music Generation, Native Veo Video & Image-to-Video Generation, Native PDF (`application/pdf`) Input, HTTPS Proxy SNI & ToS Diagnostics/UX Fixes, Neutral `'node'` Outbound User-Agent, and Plugin/MCP Context Reduction (Fixes #31, #32, #33, #35, #36, #37) (`pi-gemini-app@0.1.27`, `openclaw-gemini-app@0.1.23`, `opencode-gemini-app@0.1.19`, `mcp-gemini-app@0.1.18`, `gemini-app-cli@0.1.12`, `agy-gemini-app@0.2.0`)

@@ -95,6 +95,7 @@ export function openDirectTurn(
     allowNativeTools = false,
     nativeToolMode = null,
     videoAspectRatio = "16:9",
+    videoFormat = "mp4",
     emitHeaders = false,
     diagnostic,
     onHeaders,
@@ -133,6 +134,7 @@ export function openDirectTurn(
     allowNativeTools,
     nativeToolMode,
     videoAspectRatio,
+    videoFormat,
     clientMetadata: {
       clientType: 21,
       languageCode: "en",

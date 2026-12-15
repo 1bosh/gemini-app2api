@@ -13,6 +13,12 @@ import { createMcpFeatureSettingsStore } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers, MCP_TOOL_DEFINITIONS } from '../extensions/mcp/tools.js';
 import { createMcpServer } from '../extensions/mcp/server.js';
 import { runMcpCli } from '../extensions/mcp/cli.js';
+import {
+  ACCOUNT_APP_I18N,
+  ACCOUNT_APP_LOCALES,
+  renderAccountAppHtml,
+  resolveAccountAppLocale,
+} from '../extensions/mcp/account-app.js';
 
 function makeTinyPng() {
   const crcTable = Uint32Array.from({ length: 256 }, (_, v) => {
@@ -2334,4 +2340,302 @@ test('MCP App UI (#31 Copy Link fallback, #32 manual Open vs Copy choice, #35 To
   const termsNode = h2.rootEl.querySelector('[data-role="terms-status"]');
   assert.equal(termsNode?.tagName, 'DETAILS', 'unconfirmed local terms receipt should be tucked into collapsible <details>');
   assert.equal(termsNode.open, false);
+});
+
+test('MCP App UI (#34 trilingual i18n: EN / zh-HK / zh-CN, hostContext.locale, manual pin, live banner, DOM preservation, zero localStorage)', async (t) => {
+  // 1. Dictionary parity & placeholder parity across en / zh-HK / zh-CN
+  const keys = Object.keys(ACCOUNT_APP_I18N);
+  assert.ok(keys.length >= 60, `expected >= 60 i18n keys, got ${keys.length}`);
+  const extractPlaceholders = (str) => [...new Set([...str.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]))].sort();
+  for (const key of keys) {
+    const entry = ACCOUNT_APP_I18N[key];
+    const enPlaceholders = extractPlaceholders(entry.en);
+    for (const loc of ACCOUNT_APP_LOCALES) {
+      assert.equal(typeof entry[loc], 'string', `missing ${loc} for key "${key}"`);
+      assert.ok(entry[loc].trim().length > 0, `empty ${loc} for key "${key}"`);
+      assert.deepEqual(
+        extractPlaceholders(entry[loc]),
+        enPlaceholders,
+        `placeholder mismatch for key "${key}" (${loc})`,
+      );
+    }
+  }
+
+  // 2. BCP-47 locale resolution matrix (script wins over region, POSIX safe, strict fallback to en)
+  const cases = [
+    ['zh', 'zh-CN'],
+    ['zh-CN', 'zh-CN'],
+    ['zh_CN.UTF-8', 'zh-CN'],
+    ['zh-SG', 'zh-CN'],
+    ['zh-Hans', 'zh-CN'],
+    ['zh-Hans-HK', 'zh-CN'],
+    ['zh-Hans-US', 'zh-CN'],
+    ['zh-HK', 'zh-HK'],
+    ['zh_HK', 'zh-HK'],
+    ['zh-TW', 'zh-HK'],
+    ['zh-MO', 'zh-HK'],
+    ['zh-Hant', 'zh-HK'],
+    ['zh-Hant-CN', 'zh-HK'],
+    ['zh-TW-u-ca-roc', 'zh-HK'],
+    ['zh-Latn', 'en'],
+    ['zh-MY', 'en'],
+    ['en-US', 'en'],
+    ['ja-JP', 'en'],
+    ['', 'en'],
+    [null, 'en'],
+    [undefined, 'en'],
+    [123, 'en'],
+    ['!!!', 'en'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(resolveAccountAppLocale(input), expected, `resolveAccountAppLocale(${JSON.stringify(input)})`);
+  }
+
+  // 3. Lightweight DOM harness with throwing localStorage getter & navigator.language = 'zh-CN'
+  const vm = await import('node:vm');
+  const html = renderAccountAppHtml();
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'account-app HTML should contain inline script');
+
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.attrs = new Map();
+      this.children = [];
+      this.listeners = new Map();
+      this.className = '';
+      this.value = '';
+      this.checked = false;
+      this.open = false;
+      this.disabled = false;
+      this.parentNode = null;
+      this.style = { setProperty: () => {} };
+      this.focused = false;
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'open') this.open = true;
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    addEventListener(ev, fn) {
+      const list = this.listeners.get(ev) || [];
+      list.push(fn);
+      this.listeners.set(ev, list);
+    }
+    appendChild(child) {
+      if (child && typeof child === 'object') child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (child && typeof child === 'object') child.parentNode = this;
+      const idx = this.children.indexOf(ref);
+      if (idx === -1) this.children.push(child);
+      else this.children.splice(idx, 0, child);
+      return child;
+    }
+    replaceWith(next) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx !== -1) {
+        next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+      }
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx !== -1) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    get textContent() {
+      return this.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join('');
+    }
+    set textContent(v) {
+      this.children = v ? [{ nodeType: 3, textContent: String(v) }] : [];
+    }
+    focus() { this.focused = true; }
+    select() {}
+    getBoundingClientRect() { return { width: 400, height: 300 }; }
+    querySelectorAll(sel) {
+      const out = [];
+      const attrMatches = [...sel.matchAll(/\[([a-z0-9_-]+)="([^"]+)"\]/gi)];
+      const tagOnly = /^[a-z]+$/i.test(sel) ? sel.toUpperCase() : null;
+      const matches = (node) => {
+        if (tagOnly) return node.tagName === tagOnly;
+        if (attrMatches.length) {
+          return attrMatches.every(([, attr, val]) => node.getAttribute(attr) === val);
+        }
+        return false;
+      };
+      const walk = (node) => {
+        for (const c of node.children || []) {
+          if (c && c.tagName) {
+            if (matches(c)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    async trigger(ev, extra = {}) {
+      for (const fn of this.listeners.get(ev) || []) {
+        await fn({ target: this, preventDefault() {}, ...extra });
+      }
+    }
+  }
+
+  const createI18nHarness = ({ initHostContext = {}, navigatorLanguage = 'zh-CN' } = {}) => {
+    const rootEl = new FakeNode('div');
+    const docEl = new FakeNode('html');
+    docEl.lang = 'en';
+    const bodyEl = new FakeNode('body');
+    const doc = {
+      documentElement: docEl,
+      body: bodyEl,
+      getElementById: (id) => (id === 'root' ? rootEl : null),
+      createElement: (tag) => new FakeNode(tag),
+      createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) }),
+    };
+    const windowListeners = new Map();
+    const parentObj = {
+      postMessage(payload) {
+        if (payload.method === 'ui/initialize') {
+          queueMicrotask(() => dispatchMessage({ jsonrpc: '2.0', id: payload.id, result: { hostContext: initHostContext } }));
+        }
+      },
+    };
+    const dispatchMessage = (data) => {
+      for (const fn of windowListeners.get('message') || []) {
+        fn({ source: parentObj, origin: 'https://host.local', data });
+      }
+    };
+    const winObj = {
+      parent: parentObj,
+      addEventListener(ev, fn) {
+        const list = windowListeners.get(ev) || [];
+        list.push(fn);
+        windowListeners.set(ev, list);
+      },
+    };
+    Object.defineProperty(winObj, 'localStorage', {
+      get() { throw new Error('SecurityError: sandboxed opaque origin'); },
+    });
+    const ctx = {
+      document: doc,
+      window: winObj,
+      navigator: { language: navigatorLanguage, languages: [navigatorLanguage], clipboard: { writeText: async () => {} } },
+      URL,
+      setTimeout,
+      clearTimeout,
+      crypto: globalThis.crypto,
+    };
+    Object.defineProperty(ctx, 'localStorage', {
+      get() { throw new Error('SecurityError: sandboxed opaque origin'); },
+    });
+    vm.runInNewContext(scriptMatch[1], ctx);
+    return {
+      rootEl,
+      docEl,
+      sendNotification: (method, params) => dispatchMessage({ jsonrpc: '2.0', method, params }),
+      teardown: () => { for (const fn of windowListeners.get('pagehide') || []) fn(); },
+    };
+  };
+
+  const flush = () => new Promise((r) => setTimeout(r, 20));
+  const TRUSTED_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=i18n';
+
+  // Case A: Missing hostContext.locale -> deterministic English default even with navigator.language = 'zh-CN'
+  const hEn = createI18nHarness({ initHostContext: {}, navigatorLanguage: 'zh-CN' });
+  t.after(() => hEn.teardown());
+  hEn.sendNotification('ui/notifications/tool-result', { structuredContent: { signedIn: false } });
+  await flush();
+  assert.equal(hEn.docEl.lang, 'en');
+  assert.match(hEn.rootEl.textContent, /Sign in with Google/);
+  assert.equal(hEn.rootEl.querySelector('[data-role="lang-toggle"][data-lang="en"]')?.getAttribute('aria-pressed'), 'true');
+
+  // Case B: ui/initialize hostContext.locale = 'zh-TW' -> Traditional Chinese (zh-HK) + partial theme update preserves locale
+  const hZh = createI18nHarness({ initHostContext: { locale: 'zh-TW', theme: 'light' }, navigatorLanguage: 'en-US' });
+  t.after(() => hZh.teardown());
+  hZh.sendNotification('ui/notifications/tool-result', {
+    structuredContent: {
+      signedIn: false,
+      pendingLogin: { flowId: 'flow-i18n', state: 'pending', authorizationUrl: TRUSTED_AUTH_URL },
+    },
+  });
+  await flush();
+  assert.equal(hZh.docEl.lang, 'zh-HK');
+  assert.match(hZh.rootEl.textContent, /開啟 Google 登入/);
+
+  // Theme-only host-context-changed (no `locale` key) must NOT reset locale to 'en'
+  hZh.sendNotification('ui/notifications/host-context-changed', { theme: 'dark' });
+  await flush();
+  assert.equal(hZh.docEl.getAttribute('data-theme'), 'dark');
+  assert.equal(hZh.docEl.lang, 'zh-HK');
+
+  // Open pending callback <details>, type into input, trigger client banner (Copy Link), then switch to zh-CN via host-context-changed
+  const pendingDetails = hZh.rootEl.querySelector('[data-role="pending-callback-details"]');
+  assert.ok(pendingDetails);
+  pendingDetails.open = true;
+  await pendingDetails.trigger('toggle');
+  const cbInput = pendingDetails.querySelector('input');
+  cbInput.value = 'http://localhost:43123/callback?code=abc';
+  await cbInput.trigger('input');
+  const copyBtn = hZh.rootEl.querySelector('[data-role="copy-link-btn"]');
+  await copyBtn.trigger('click');
+  await flush();
+  assert.match(hZh.rootEl.querySelector('[data-role="banner"]')?.textContent || '', /已複製登入連結/);
+
+  hZh.sendNotification('ui/notifications/host-context-changed', { locale: 'zh-CN' });
+  await flush();
+  assert.equal(hZh.docEl.lang, 'zh-CN');
+  assert.match(hZh.rootEl.textContent, /打开 Google 登录/);
+  // Live banner re-translated to zh-CN, AND <details open> + callbackInput preserved!
+  assert.match(hZh.rootEl.querySelector('[data-role="banner"]')?.textContent || '', /已复制登录链接/);
+  const pendingDetailsAfter = hZh.rootEl.querySelector('[data-role="pending-callback-details"]');
+  assert.equal(pendingDetailsAfter?.open, true);
+  assert.equal(pendingDetailsAfter?.querySelector('input')?.value, 'http://localhost:43123/callback?code=abc');
+
+  // Manual pin to zh-CN -> subsequent host-context-changed({ locale: 'en-US', theme: 'light' }) updates theme ONLY, keeps zh-CN!
+  const zhCnBtn = hZh.rootEl.querySelector('[data-role="lang-toggle"][data-lang="zh-CN"]');
+  await zhCnBtn.trigger('click');
+  await flush();
+  hZh.sendNotification('ui/notifications/host-context-changed', { locale: 'en-US', theme: 'light' });
+  await flush();
+  assert.equal(hZh.docEl.lang, 'zh-CN', 'manual pin must survive host locale changes');
+  assert.equal(hZh.docEl.getAttribute('data-theme'), 'light', 'manual pin must still allow host theme updates');
+
+  // Server-returned errorMessage stays verbatim when toggling language manually to EN
+  hZh.sendNotification('ui/notifications/tool-result', {
+    structuredContent: {
+      signedIn: true,
+      pendingLogin: null,
+      accountEpoch: 2,
+      accountEmail: 'u@example.com',
+      tierConfirmed: true,
+      subscriptionTier: 'plus',
+      tierLabel: 'Google AI Plus',
+      termsAccepted: false,
+      eligibleModels: ['gemini-hydrogen'],
+      errorMessage: 'Upstream HTTP 503 raw server error',
+    },
+  });
+  await flush();
+  const modelsDetails = hZh.rootEl.querySelector('[data-role="models-details"]');
+  modelsDetails.open = true;
+  await modelsDetails.trigger('toggle');
+  const termsDetails = hZh.rootEl.querySelector('[data-role="terms-status"]');
+  termsDetails.open = true;
+  await termsDetails.trigger('toggle');
+
+  const enBtn = hZh.rootEl.querySelector('[data-role="lang-toggle"][data-lang="en"]');
+  await enBtn.trigger('click');
+  await flush();
+  assert.equal(hZh.docEl.lang, 'en');
+  assert.equal(hZh.rootEl.querySelector('[data-role="banner"]')?.textContent, 'Upstream HTTP 503 raw server error');
+  assert.equal(hZh.rootEl.querySelector('[data-role="models-details"]')?.open, true);
+  assert.equal(hZh.rootEl.querySelector('[data-role="terms-status"]')?.open, true);
+  assert.equal(hZh.rootEl.querySelector('[data-role="lang-toggle"][data-lang="en"]')?.focused, true);
 });

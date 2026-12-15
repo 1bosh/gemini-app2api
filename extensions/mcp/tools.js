@@ -1546,13 +1546,14 @@ export function createMcpToolHandlers({
     }
 
     let savedPath;
+    const isGif = generated.format === 'gif';
     try {
       savedPath = await saveGeneratedMediaFile(
         generated.data,
         generated.mimeType,
         generated.outputPath,
         defaultVideoOutputDir,
-        { filenamePrefix: 'gemini-video', mediaLabel: 'video', saveErrorCode: 'VIDEO_SAVE_FAILED' },
+        { filenamePrefix: isGif ? 'gemini-gif' : 'gemini-video', mediaLabel: isGif ? 'GIF' : 'video', saveErrorCode: 'VIDEO_SAVE_FAILED' },
       );
     } catch (saveErr) {
       if (saveErr && typeof saveErr === 'object') saveErr.generationCommitted = true;
@@ -1583,7 +1584,13 @@ export function createMcpToolHandlers({
       ...(generated.attribution ? [`Model: ${generated.attribution}`] : []),
     ];
     const content = [{ type: 'text', text: lines.join('\n') }];
-    if (generated.thumbnail && generated.thumbnail.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
+    if (isGif && generated.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
+      content.push({
+        type: 'image',
+        data: generated.data.toString('base64'),
+        mimeType: generated.mimeType,
+      });
+    } else if (generated.thumbnail && generated.thumbnail.data.length <= MAX_INLINE_MCP_IMAGE_BYTES) {
       content.push({
         type: 'image',
         data: generated.thumbnail.data.toString('base64'),

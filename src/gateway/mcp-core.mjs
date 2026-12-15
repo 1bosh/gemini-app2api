@@ -13,6 +13,7 @@ import {
 import {
   MAX_VIDEO_GEN_REFERENCE_IMAGES,
   VIDEO_GEN_ASPECT_RATIOS,
+  VIDEO_GEN_FORMATS,
   normalizeVideoGenerationRequest,
 } from './native-video-generation.mjs';
 
@@ -260,8 +261,8 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
     {
       name: 'gemini_generate_video',
       description: allowOutputPath
-        ? 'Generate a 16:9/9:16 MP4 video with audio via Veo (optional reference images; AI Plus/Pro/Ultra; non-temporary chat with best-effort cleanup).'
-        : 'Generate a 16:9/9:16 MP4 video with audio via Veo (optional reference images; AI Plus/Pro/Ultra; non-temporary chat with best-effort cleanup; HTTP /mcp 5.5 MiB inline cap).',
+        ? 'Generate a 16:9/9:16 MP4 video or animated GIF via Veo (optional reference images; AI Plus/Pro/Ultra; non-temporary chat with best-effort cleanup).'
+        : 'Generate a 16:9/9:16 MP4 video or animated GIF via Veo (optional reference images; AI Plus/Pro/Ultra; non-temporary chat with best-effort cleanup; HTTP /mcp 5.5 MiB inline cap).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -275,6 +276,11 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             type: 'string',
             enum: [...VIDEO_GEN_ASPECT_RATIOS],
             description: '"16:9" (default) or "9:16".',
+          },
+          format: {
+            type: 'string',
+            enum: [...VIDEO_GEN_FORMATS],
+            description: '"mp4" (default, video with audio) or "gif" (animated GIF).',
           },
           images: {
             type: 'array',
@@ -296,7 +302,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             ? {
                 output_path: {
                   type: 'string',
-                  description: 'Optional local path for MP4 (default: temp dir).',
+                  description: 'Optional local path for MP4/GIF (default: temp dir).',
                 },
                 thumbnail_output_path: {
                   type: 'string',
