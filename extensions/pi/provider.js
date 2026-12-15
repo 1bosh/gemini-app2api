@@ -3,7 +3,7 @@ import { createGeminiStreamHandler } from './stream.js';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
-import { decodeUsageInfo as defaultDecodeUsageInfo } from '../../src/gateway/quota.mjs';
+import { decodeUsageInfo as defaultDecodeUsageInfo, sortQuotaUsageRows } from '../../src/gateway/quota.mjs';
 import { decodeSubscription as defaultDecodeSubscription, isModelExcludedForTier } from '../../src/gateway/subscription.mjs';
 
 const BASE_URL = 'https://robinfrontend-pa.googleapis.com';
@@ -67,7 +67,7 @@ export function formatQuotaDisplay(usageInfo, subscriptionInfo) {
     const emptyMsg = 'No active quota limits reported for this account.';
     return header ? `${header}\n${emptyMsg}` : emptyMsg;
   }
-  const lines = usageInfo.usageRows.map((row) => {
+  const lines = sortQuotaUsageRows(usageInfo.usageRows).map((row) => {
     if (row.providerPercent === null || !Number.isFinite(row.providerPercent)) {
       const reset = row.providerTimestamp ? ` (resets: ${row.providerTimestamp})` : '';
       return `• ${row.label || 'Usage'}: N/A${reset}`;

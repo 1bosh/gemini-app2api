@@ -936,6 +936,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   const TERMS_RPC_TIMEOUT_MS = 35000;
   const COPIED_LABEL_MS = 1800;
   const POLL_DELAY_MS = 1500;
+  const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+  const AUTO_REFRESH_RESUME_STALE_MS = 60 * 1000;
   const root = document.getElementById('root');
 
   const idPrefix = (() => {
@@ -959,6 +961,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   let bootstrapTimer = null;
   let pollTimer = null;
   let pollInFlight = false;
+  let autoRefreshTimer = null;
+  let autoRefreshInFlight = false;
+  let lastQuotaSyncedAt = 0;
   let copiedResetTimer = null;
   let resizeObserver = null;
   let activePendingFlowDomId = null;
@@ -1108,6 +1113,81 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
   }
 
+  function clearAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+  }
+
+  function quotaRowRank(row) {
+    const label = typeof row?.label === 'string'
+      ? row.label.normalize('NFKC').trim().toLowerCase().replace(/[\\s_-]+/g, ' ')
+      : '';
+    if (label === 'current usage') return 0;
+    if (label === 'weekly limit') return 1;
+    return 2;
+  }
+
+  function sortQuotaRows(rows) {
+    if (!Array.isArray(rows) || rows.length <= 1) return Array.isArray(rows) ? rows.slice() : [];
+    return rows
+      .map((row, index) => ({ row, index, rank: quotaRowRank(row) }))
+      .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
+      .map((entry) => entry.row);
+  }
+
+  function isPendingOAuthFlow() {
+    return Boolean(state.pendingLogin && (state.pendingLogin.state === 'pending' || state.pendingLogin.state === 'finalizing'));
+  }
+
+  function canAutoRefreshQuota() {
+    if (disposed || !initialized || !state.signedIn || state.loading || state.busy) return false;
+    if (pollInFlight || autoRefreshInFlight || isPendingOAuthFlow()) return false;
+    if (snapshotMatchesCurrent(state.confirmLogoutSnapshot) || snapshotMatchesCurrent(state.confirmTermsSnapshot)) return false;
+    if (typeof document.hidden === 'boolean' && document.hidden) return false;
+    return true;
+  }
+
+  async function triggerAutoRefreshQuota() {
+    if (!canAutoRefreshQuota()) {
+      scheduleAutoRefresh();
+      return;
+    }
+    autoRefreshInFlight = true;
+    lastQuotaSyncedAt = Date.now();
+    try {
+      await callTool('gemini_account_ui_action', { action: 'refresh_quota' }, { silent: true });
+    } catch {
+      // Background refresh failures stay silent; manual Refresh surfaces errors.
+    } finally {
+      autoRefreshInFlight = false;
+      scheduleAutoRefresh();
+    }
+  }
+
+  function scheduleAutoRefresh() {
+    clearAutoRefresh();
+    if (disposed || !initialized || !state.signedIn || isPendingOAuthFlow()) return;
+    if (typeof document.hidden === 'boolean' && document.hidden) return;
+    const elapsed = lastQuotaSyncedAt > 0 ? Math.max(0, Date.now() - lastQuotaSyncedAt) : 0;
+    const delayMs = Math.max(1000, AUTO_REFRESH_INTERVAL_MS - elapsed);
+    autoRefreshTimer = setTimeout(() => {
+      autoRefreshTimer = null;
+      triggerAutoRefreshQuota();
+    }, delayMs);
+  }
+
+  function onViewResume() {
+    if (typeof document.hidden === 'boolean' && document.hidden) return;
+    if (!canAutoRefreshQuota()) return;
+    if (lastQuotaSyncedAt === 0 || Date.now() - lastQuotaSyncedAt >= AUTO_REFRESH_RESUME_STALE_MS) {
+      triggerAutoRefreshQuota();
+    } else {
+      scheduleAutoRefresh();
+    }
+  }
+
   function scheduleNextPoll() {
     clearPolling();
     if (disposed) return;
@@ -1117,6 +1197,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       pollTimer = null;
       if (disposed || pollInFlight || state.busy) {
         scheduleNextPoll();
+    scheduleAutoRefresh();
         return;
       }
       pollInFlight = true;
@@ -1127,6 +1208,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       } finally {
         pollInFlight = false;
         scheduleNextPoll();
+    scheduleAutoRefresh();
       }
     }, POLL_DELAY_MS);
   }
@@ -1135,7 +1217,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (disposed) return;
     disposed = true;
     clearPolling();
+    clearAutoRefresh();
     clearCopiedResetTimer();
+    if (typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onViewResume);
+    }
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('focus', onViewResume);
+    }
     if (bootstrapTimer) {
       clearTimeout(bootstrapTimer);
       bootstrapTimer = null;
@@ -1191,14 +1280,19 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (!state.signedIn || epochChanged) {
       state.quotaRows = [];
       state.quotaError = null;
+      lastQuotaSyncedAt = 0;
       state.confirmTermsSnapshot = null;
       state.confirmLogoutSnapshot = null;
     }
     if (data.quotaIncluded === true) {
-      state.quotaRows = Array.isArray(data.quotaRows) ? data.quotaRows : [];
+      state.quotaRows = Array.isArray(data.quotaRows) ? sortQuotaRows(data.quotaRows) : [];
       state.quotaError = data.quotaError || null;
+      lastQuotaSyncedAt = Date.now();
     } else if (data.quotaIncluded === undefined) {
-      if (Array.isArray(data.quotaRows) && data.quotaRows.length > 0) state.quotaRows = data.quotaRows;
+      if (Array.isArray(data.quotaRows) && data.quotaRows.length > 0) {
+        state.quotaRows = sortQuotaRows(data.quotaRows);
+        lastQuotaSyncedAt = Date.now();
+      }
       if ('quotaError' in data && data.quotaError) state.quotaError = data.quotaError;
     }
     if ('pendingLogin' in data) state.pendingLogin = data.pendingLogin || null;
@@ -1256,6 +1350,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
 
     scheduleNextPoll();
+    scheduleAutoRefresh();
 
     const accountChanged = state.signedIn && (!wasSignedIn || epochChanged);
     if (wasPending && accountChanged && !state.quotaRows.length) {
@@ -2011,6 +2106,12 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   });
 
   window.addEventListener('pagehide', teardown);
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onViewResume);
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', onViewResume);
+  }
 
   if (typeof ResizeObserver === 'function') {
     resizeObserver = new ResizeObserver(() => reportSize());
@@ -2030,6 +2131,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       if (res && res.hostContext) applyHostContext(res.hostContext);
       sendNotification('ui/notifications/initialized', {});
       reportSize();
+      scheduleAutoRefresh();
       bootstrapTimer = setTimeout(() => {
         bootstrapTimer = null;
         if (!disposed && !receivedInitialResult) {

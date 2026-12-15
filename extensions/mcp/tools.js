@@ -36,7 +36,7 @@ import {
 import { createImageBlobCache } from '../../src/gateway/image-upload.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
-import { decodeUsageInfo as defaultDecodeUsageInfo } from '../../src/gateway/quota.mjs';
+import { decodeUsageInfo as defaultDecodeUsageInfo, sortQuotaUsageRows } from '../../src/gateway/quota.mjs';
 import {
   decodeSubscription as defaultDecodeSubscription,
   isNeonExcludedTier,
@@ -175,7 +175,7 @@ function autoResolvedModelForTier(tier, subscriptionRpc) {
 
 function toStructuredQuotaRows(usageInfo) {
   if (!Array.isArray(usageInfo?.usageRows)) return [];
-  return usageInfo.usageRows.slice(0, 32).map((row) => {
+  return sortQuotaUsageRows(usageInfo.usageRows).slice(0, 32).map((row) => {
     const hasPct = typeof row?.providerPercent === 'number' && Number.isFinite(row.providerPercent);
     const usedPercent = hasPct ? Math.max(0, Math.min(100, Math.round(row.providerPercent))) : null;
     const remainingPercent = usedPercent === null ? null : Math.max(0, Math.min(100, 100 - usedPercent));
