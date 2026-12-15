@@ -19,7 +19,7 @@ import { PROMPT_MAX_BYTES } from '../openai-contract.mjs';
 import { fault } from './oauth-client-defaults.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs';
 import { uploadNativeImages as defaultUploadNativeImages } from './image-upload.mjs';
-import { fetchWithProxy, resolveOutboundUserAgent } from './outbound-proxy.mjs';
+import { fetchWithProxy } from './outbound-proxy.mjs';
 import { sanitizeUpstreamMessage } from './native-evidence.mjs';
 
 export const MAX_IMAGE_GEN_PROMPT_BYTES = 32 * 1024;
@@ -378,7 +378,6 @@ export async function downloadGeneratedImage(
         redirect: 'error',
         headers: {
           authorization: `Bearer ${accessToken}`,
-          'user-agent': resolveOutboundUserAgent(),
           accept: SUPPORTED_IMAGE_MIMES.join(', '),
         },
         signal: controller.signal,
