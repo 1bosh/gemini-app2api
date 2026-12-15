@@ -19,11 +19,20 @@ import {
   pollNativeVideoTurn as defaultPollVideoTurn,
   downloadGeneratedVideo as defaultDownloadGeneratedVideo,
   DEFAULT_VIDEO_GEN_TIMEOUT_MS,
+  MAX_VIDEO_GEN_REFERENCE_IMAGES,
 } from '../../src/gateway/native-video-generation.mjs';
 import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
-import { createValidatedImageCache, decodeImageBytes, decodeImageDataUrl, MAX_IMAGE_BYTES } from '../../src/image-input.mjs';
+import {
+  createValidatedImageCache,
+  decodeDocumentDataUrl,
+  decodeImageBytes,
+  decodeImageDataUrl,
+  decodeMediaBytes,
+  MAX_IMAGE_BYTES,
+  MAX_TOTAL_IMAGE_BYTES,
+} from '../../src/image-input.mjs';
 import { createImageBlobCache } from '../../src/gateway/image-upload.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
@@ -92,8 +101,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
     ...base,
     Object.freeze({
       name: 'gemini_account',
-      description:
-        'Open the interactive Gemini App account & quota panel, check sign-in status/quota, or start/cancel Google OAuth sign-in without CLI commands.',
+      description: 'Open the Gemini App account/quota panel, check status/quota, or start/cancel OAuth sign-in.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -101,16 +109,15 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
           action: {
             type: 'string',
             enum: ['status', 'refresh_quota', 'login', 'cancel_login'],
-            description:
-              'Optional action (default: status). Use "login" to start Google OAuth and get a browser sign-in URL, "refresh_quota" to fetch live quota windows, or "cancel_login" to cancel a pending sign-in.',
+            description: '"status" (default), "login", "refresh_quota", or "cancel_login".',
           },
           flow_id: {
             type: 'string',
-            description: 'Optional sign-in flow ID returned by action="login".',
+            description: 'Pending sign-in flow ID from action="login".',
           },
           refresh_quota: {
             type: 'boolean',
-            description: 'When action is omitted or "status", also fetch live Google quota windows if signed in.',
+            description: 'Fetch live quota windows with status.',
           },
         },
       },
@@ -118,7 +125,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
     }),
     Object.freeze({
       name: 'gemini_account_ui_action',
-      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout, terms acceptance, feature toggles, worker default model). App UI only.',
+      description: 'App-UI-only account/settings actions.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -241,7 +248,7 @@ function detectImageMime(bytes, filePath) {
   });
 }
 
-function readLocalImageBounded(filePath) {
+function readLocalImageBounded(filePath, byteBudget = null) {
   const resolved = path.resolve(filePath);
   // Use O_NONBLOCK alongside O_NOFOLLOW so a FIFO path cannot stall the event loop before fstatSync rejects it.
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
@@ -266,6 +273,12 @@ function readLocalImageBounded(filePath) {
         code: 'IMAGE_TOO_LARGE',
       });
     }
+    if (byteBudget && byteBudget.usedBytes + stat.size > byteBudget.maxTotalBytes) {
+      throw Object.assign(
+        new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
+        { code: 'IMAGES_TOO_LARGE', status: 413 },
+      );
+    }
     // Bounded read directly from the validated fd to prevent TOCTOU swaps/growth.
     const chunks = [];
     let total = 0;
@@ -278,6 +291,12 @@ function readLocalImageBounded(filePath) {
         throw Object.assign(new Error(`Image file exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`), {
           code: 'IMAGE_TOO_LARGE',
         });
+      }
+      if (byteBudget && byteBudget.usedBytes + total > byteBudget.maxTotalBytes) {
+        throw Object.assign(
+          new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
+          { code: 'IMAGES_TOO_LARGE', status: 413 },
+        );
       }
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
@@ -292,7 +311,7 @@ function readLocalImageBounded(filePath) {
   }
 }
 
-async function readLocalImageBoundedAsync(filePath) {
+async function readLocalImageBoundedAsync(filePath, byteBudget = null) {
   const resolved = path.resolve(filePath);
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let handle;
@@ -316,6 +335,12 @@ async function readLocalImageBoundedAsync(filePath) {
         code: 'IMAGE_TOO_LARGE',
       });
     }
+    if (byteBudget && byteBudget.usedBytes + stat.size > byteBudget.maxTotalBytes) {
+      throw Object.assign(
+        new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
+        { code: 'IMAGES_TOO_LARGE', status: 413 },
+      );
+    }
     // Bounded read directly from the validated FileHandle to prevent TOCTOU swaps/growth.
     const chunks = [];
     let total = 0;
@@ -328,6 +353,12 @@ async function readLocalImageBoundedAsync(filePath) {
         throw Object.assign(new Error(`Image file exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`), {
           code: 'IMAGE_TOO_LARGE',
         });
+      }
+      if (byteBudget && byteBudget.usedBytes + total > byteBudget.maxTotalBytes) {
+        throw Object.assign(
+          new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
+          { code: 'IMAGES_TOO_LARGE', status: 413 },
+        );
       }
       chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
     }
@@ -369,18 +400,37 @@ function parseImageEntry(item) {
   return hasUrl ? { kind: 'url', value: item.url.trim() } : { kind: 'path', value: item.path.trim() };
 }
 
-function loadLocalOrInlineImageParts(images, { imageCache } = {}) {
+function createAttachmentByteBudget(maxTotalBytes = MAX_TOTAL_IMAGE_BYTES) {
+  return { usedBytes: 0, maxTotalBytes };
+}
+
+function consumeAttachmentBytes(budget, bytes, label = 'attachments') {
+  if (!budget) return;
+  budget.usedBytes += bytes;
+  if (budget.usedBytes > budget.maxTotalBytes) {
+    throw Object.assign(
+      new Error(`Total ${label} size exceeds maximum budget (${budget.maxTotalBytes} bytes)`),
+      { code: 'IMAGES_TOO_LARGE', status: 413 },
+    );
+  }
+}
+
+function loadLocalOrInlineImageParts(images, { imageCache, byteBudget } = {}) {
   const list = validateImageEntryList(images);
   if (!list) return [];
+  const budget = byteBudget ?? createAttachmentByteBudget();
   const parts = [];
   for (const item of list) {
     const entry = parseImageEntry(item);
     if (entry.kind === 'url') {
-      const decoded = imageCache ? imageCache.decodeDataUrl(entry.value) : decodeImageDataUrl(entry.value);
-      parts.push({ type: 'image_url', image_url: { url: decoded.url, detail: 'auto' } });
+      const decoded = decodeImageDataUrl(entry.value);
+      consumeAttachmentBytes(budget, decoded.data.length);
+      const url = imageCache ? imageCache.decodeDataUrl(decoded.url).url : decoded.url;
+      parts.push({ type: 'image_url', image_url: { url, detail: 'auto' } });
       continue;
     }
-    const bytes = readLocalImageBounded(entry.value);
+    const bytes = readLocalImageBounded(entry.value, budget);
+    consumeAttachmentBytes(budget, bytes.length);
     const mimeType = detectImageMime(bytes, entry.value);
     const url = imageCache
       ? imageCache.encodeBytes(bytes, mimeType).url
@@ -393,18 +443,22 @@ function loadLocalOrInlineImageParts(images, { imageCache } = {}) {
   return parts;
 }
 
-async function loadLocalOrInlineImagePartsAsync(images, { imageCache } = {}) {
+async function loadLocalOrInlineImagePartsAsync(images, { imageCache, byteBudget } = {}) {
   const list = validateImageEntryList(images);
   if (!list) return [];
+  const budget = byteBudget ?? createAttachmentByteBudget();
   const parts = [];
   for (const item of list) {
     const entry = parseImageEntry(item);
     if (entry.kind === 'url') {
-      const decoded = imageCache ? imageCache.decodeDataUrl(entry.value) : decodeImageDataUrl(entry.value);
-      parts.push({ type: 'image_url', image_url: { url: decoded.url, detail: 'auto' } });
+      const decoded = decodeImageDataUrl(entry.value);
+      consumeAttachmentBytes(budget, decoded.data.length);
+      const url = imageCache ? imageCache.decodeDataUrl(decoded.url).url : decoded.url;
+      parts.push({ type: 'image_url', image_url: { url, detail: 'auto' } });
       continue;
     }
-    const bytes = await readLocalImageBoundedAsync(entry.value);
+    const bytes = await readLocalImageBoundedAsync(entry.value, budget);
+    consumeAttachmentBytes(budget, bytes.length);
     const mimeType = detectImageMime(bytes, entry.value);
     const url = imageCache
       ? imageCache.encodeBytes(bytes, mimeType).url
@@ -415,6 +469,98 @@ async function loadLocalOrInlineImagePartsAsync(images, { imageCache } = {}) {
     });
   }
   return parts;
+}
+
+function validateDocumentEntryList(documents, { maxDocuments = MAX_MCP_TOOL_IMAGES } = {}) {
+  if (documents === undefined) return null;
+  if (!Array.isArray(documents)) {
+    throw Object.assign(new Error('`documents` must be an array'), { code: 'INVALID_ARGUMENTS' });
+  }
+  if (documents.length > maxDocuments) {
+    throw Object.assign(new Error(`Too many documents (max ${maxDocuments})`), { code: 'IMAGE_COUNT_EXCEEDED' });
+  }
+  return documents;
+}
+
+function parseDocumentEntry(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw Object.assign(new Error('Each document entry must be an object with `path` or `url`'), {
+      code: 'INVALID_ARGUMENTS',
+    });
+  }
+  const hasPath = typeof item.path === 'string' && item.path.trim().length > 0;
+  const hasUrl = typeof item.url === 'string' && item.url.trim().length > 0;
+  if (hasPath === hasUrl) {
+    throw Object.assign(new Error('Each document entry must specify exactly one of `path` or `url`'), {
+      code: 'INVALID_ARGUMENTS',
+    });
+  }
+  return hasUrl ? { kind: 'url', value: item.url.trim() } : { kind: 'path', value: item.path.trim() };
+}
+
+function loadLocalOrInlineDocumentParts(documents, { imageCache, byteBudget } = {}) {
+  const list = validateDocumentEntryList(documents);
+  if (!list) return [];
+  const budget = byteBudget ?? createAttachmentByteBudget();
+  const parts = [];
+  for (const item of list) {
+    const entry = parseDocumentEntry(item);
+    if (entry.kind === 'url') {
+      const decoded = decodeDocumentDataUrl(entry.value, imageCache);
+      consumeAttachmentBytes(budget, decoded.data.length);
+      parts.push({ type: 'file', file: { file_data: decoded.url } });
+      continue;
+    }
+    const bytes = readLocalImageBounded(entry.value, budget);
+    consumeAttachmentBytes(budget, bytes.length);
+    const url = imageCache
+      ? imageCache.encodeDocumentBytes(bytes, 'application/pdf').url
+      : (decodeMediaBytes(bytes, 'application/pdf'), `data:application/pdf;base64,${bytes.toString('base64')}`);
+    parts.push({ type: 'file', file: { file_data: url } });
+  }
+  return parts;
+}
+
+async function loadLocalOrInlineDocumentPartsAsync(documents, { imageCache, byteBudget } = {}) {
+  const list = validateDocumentEntryList(documents);
+  if (!list) return [];
+  const budget = byteBudget ?? createAttachmentByteBudget();
+  const parts = [];
+  for (const item of list) {
+    const entry = parseDocumentEntry(item);
+    if (entry.kind === 'url') {
+      const decoded = decodeDocumentDataUrl(entry.value, imageCache);
+      consumeAttachmentBytes(budget, decoded.data.length);
+      parts.push({ type: 'file', file: { file_data: decoded.url } });
+      continue;
+    }
+    const bytes = await readLocalImageBoundedAsync(entry.value, budget);
+    consumeAttachmentBytes(budget, bytes.length);
+    const url = imageCache
+      ? imageCache.encodeDocumentBytes(bytes, 'application/pdf').url
+      : (decodeMediaBytes(bytes, 'application/pdf'), `data:application/pdf;base64,${bytes.toString('base64')}`);
+    parts.push({ type: 'file', file: { file_data: url } });
+  }
+  return parts;
+}
+
+async function loadReferenceImagesAsync(rawImages, maxImages) {
+  if (rawImages === undefined) return undefined;
+  const list = validateImageEntryList(rawImages, { maxImages });
+  const budget = createAttachmentByteBudget();
+  const loaded = [];
+  for (const item of list) {
+    const entry = parseImageEntry(item);
+    if (entry.kind === 'url') {
+      loaded.push(entry.value);
+    } else {
+      const bytes = await readLocalImageBoundedAsync(entry.value, budget);
+      consumeAttachmentBytes(budget, bytes.length);
+      const mimeType = detectImageMime(bytes, entry.value);
+      loaded.push({ data: bytes, mimeType });
+    }
+  }
+  return loaded;
 }
 
 function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') {
@@ -808,19 +954,35 @@ export function createMcpToolHandlers({
   }
 
   async function runAskGemini(args, { signal, onTextDelta, timeoutMs: reqTimeoutMs, responseFormat } = {}) {
-    // Validate non-image args synchronously first so argument/model errors precede filesystem reads.
+    // Validate non-attachment args synchronously first so argument/model errors precede filesystem reads.
     let payload = normalizeAskGeminiArgs(args, {
       allowedModels: ALLOWED_DIRECT_MODELS,
       loadImages: () => [],
+      loadDocuments: () => [],
     });
     let imageCache;
-    if (args?.images !== undefined) {
+    if (args?.images !== undefined || args?.documents !== undefined) {
+      const imgList = validateImageEntryList(args?.images);
+      const docList = validateDocumentEntryList(args?.documents);
+      if ((imgList?.length ?? 0) + (docList?.length ?? 0) > MAX_MCP_TOOL_IMAGES) {
+        throw Object.assign(
+          new Error(`Too many attachments (max ${MAX_MCP_TOOL_IMAGES} combined images and PDF documents)`),
+          { code: 'IMAGE_COUNT_EXCEEDED' },
+        );
+      }
       imageCache = createValidatedImageCache();
-      const preloadedParts = await loadLocalOrInlineImagePartsAsync(args.images, { imageCache });
-      if (preloadedParts.length > 0) {
+      const byteBudget = createAttachmentByteBudget();
+      const preloadedImages = imgList
+        ? await loadLocalOrInlineImagePartsAsync(imgList, { imageCache, byteBudget })
+        : [];
+      const preloadedDocuments = docList
+        ? await loadLocalOrInlineDocumentPartsAsync(docList, { imageCache, byteBudget })
+        : [];
+      if (preloadedImages.length > 0 || preloadedDocuments.length > 0) {
         payload = normalizeAskGeminiArgs(args, {
           allowedModels: ALLOWED_DIRECT_MODELS,
-          loadImages: () => preloadedParts,
+          loadImages: () => preloadedImages,
+          loadDocuments: () => preloadedDocuments,
         });
       }
     }
@@ -1035,22 +1197,7 @@ export function createMcpToolHandlers({
     }
     const effectiveTimeout = reqTimeoutMs ?? timeoutMs;
     const deadlineAt = Date.now() + effectiveTimeout;
-    const rawImages = Array.isArray(args?.images) ? args.images : undefined;
-    let loadedImages;
-    if (rawImages !== undefined) {
-      const list = validateImageEntryList(rawImages, { maxImages: MAX_IMAGE_GEN_REFERENCE_IMAGES });
-      loadedImages = [];
-      for (const item of list) {
-        const entry = parseImageEntry(item);
-        if (entry.kind === 'url') {
-          loadedImages.push(entry.value);
-        } else {
-          const bytes = await readLocalImageBoundedAsync(entry.value);
-          const mimeType = detectImageMime(bytes, entry.value);
-          loadedImages.push({ data: bytes, mimeType });
-        }
-      }
-    }
+    const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
     const cred = await authManager.getValidCredential({ signal });
     const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
     const defaultModel = confirmedTier === 'free' ? 'gemini-auto' : 'nano-banana';
@@ -1304,14 +1451,22 @@ export function createMcpToolHandlers({
   }
 
   async function runGeminiGenerateVideo(args, { signal, timeoutMs: reqTimeoutMs, allowModel = false } = {}) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Video generation was cancelled.'), { code: 'REQUEST_CANCELLED', status: 499 });
+    }
     const effectiveTimeoutMs = reqTimeoutMs ?? Math.max(timeoutMs, DEFAULT_VIDEO_GEN_TIMEOUT_MS);
     const deadlineAt = Date.now() + effectiveTimeoutMs;
+    const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_VIDEO_GEN_REFERENCE_IMAGES);
     const cred = await authManager.getValidCredential({ signal });
-    const normalized = normalizeGeminiGenerateVideoArgs(args, {
-      allowOutputPath: true,
-      allowModel,
-      defaultModel: 'veo',
-    });
+    const normalized = normalizeGeminiGenerateVideoArgs(
+      { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
+      {
+        allowOutputPath: true,
+        allowModel,
+        defaultModel: 'veo',
+        loadReferenceImages: (items) => items,
+      },
+    );
 
     const refreshSameAccount = async () => {
       const refreshed = await authManager.getValidCredential({
@@ -1329,6 +1484,7 @@ export function createMcpToolHandlers({
         timeoutMs: Math.max(1, deadlineAt - Date.now()),
         ...(videoPollIntervalMs !== undefined ? { pollIntervalMs: videoPollIntervalMs } : {}),
         ...(allowDownloadRefresh ? { refreshAccessToken: refreshSameAccount } : {}),
+        ...(uploadImages ? { uploadImages } : {}),
         openTurn,
         pollTurn: pollVideoTurn,
         downloadVideo: downloadGeneratedVideo,
@@ -1918,6 +2074,9 @@ export function createMcpToolHandlers({
     handleGeminiAccountUiAction,
     loadLocalOrInlineImageParts,
     loadLocalOrInlineImagePartsAsync,
+    loadLocalOrInlineDocumentParts,
+    loadLocalOrInlineDocumentPartsAsync,
+    createAttachmentByteBudget,
     createImageCache: createValidatedImageCache,
     formatError: (err) => formatFriendlyMcpError(err, loginCommand),
   };

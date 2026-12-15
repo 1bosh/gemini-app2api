@@ -1206,3 +1206,236 @@ test('pi-astra P2 regressions: bounded HTTP/2 pollNativeVideoTurn, post-deadline
   assert.equal(cliErrJson.retryable, false);
   assert.equal(cliErrJson.generationCommitted, true);
 });
+
+test('Veo Image-to-Video (I2V / R2V): wire codec, normalization, upload pre-commit boundary, Gateway HTTP + /mcp LFI block, standalone MCP, and CLI -r', async (t) => {
+  const pngBytes = makeTinyPng();
+  const pngDataUrl = `data:image/png;base64,${pngBytes.toString('base64')}`;
+  const mp4 = makeValidMp4Bytes();
+
+  // 1. Wire codec allows image attachments on video_generation and rejects non-image media
+  const initialWithImage = buildConsumerToolInitial({
+    userText: 'Generate a video based on the attached reference image(s): zoom in',
+    images: [{ blobId: 'blob-ref-1', mimeType: 'image/png' }],
+    temporaryChat: false,
+    allowNativeTools: true,
+    nativeToolMode: 'video_generation',
+    modeCategory: 6,
+    thinkingLevel: 1,
+    smartModelSelection: true,
+    videoAspectRatio: '16:9',
+  });
+  const outerFields = parse(parse(initialWithImage).find((f) => f.number === 1000).payload);
+  const clientGen = parse(parse(outerFields.find((f) => f.number === 1001).payload).find((f) => f.number === 1).payload);
+  const queryFields = parse(clientGen.find((f) => f.number === 1).payload);
+  const attachments = queryFields.filter((f) => f.number === 3);
+  assert.equal(attachments.length, 1);
+  assert.equal(parse(attachments[0].payload).find((f) => f.number === 2).payload.toString('utf8'), 'image-1.png');
+
+  assert.throws(
+    () =>
+      buildConsumerToolInitial({
+        userText: 'bad media',
+        images: [{ blobId: 'blob-aud-1', mimeType: 'audio/mpeg' }],
+        temporaryChat: false,
+        allowNativeTools: true,
+        nativeToolMode: 'video_generation',
+        modeCategory: 6,
+        thinkingLevel: 1,
+        smartModelSelection: true,
+      }),
+    (err) => err?.code === 'NATIVE_VIDEO_GENERATION_MEDIA_UNSUPPORTED',
+  );
+
+  // 2. Normalization: accepts up to 3 images, rejects >3
+  const norm = normalizeVideoGenerationRequest({
+    prompt: 'Gentle camera push-in with drifting fog',
+    images: [pngDataUrl, pngDataUrl],
+  });
+  assert.equal(norm.images.length, 2);
+  assert.match(norm.effectivePrompt, /^Generate a video based on the attached reference image\(s\):/);
+
+  assert.throws(
+    () => normalizeVideoGenerationRequest({ prompt: 'too many', images: [pngDataUrl, pngDataUrl, pngDataUrl, pngDataUrl] }),
+    (err) => err?.code === 'IMAGE_COUNT_EXCEEDED' && err?.status === 413,
+  );
+
+  // 3. runNativeVideoGeneration uploads images before openTurn; pre-turn upload error is NOT committed
+  const uploadedLog = [];
+  let openTurnReceivedImages = null;
+  const runOk = await runNativeVideoGeneration('tok-i2v', norm, {
+    uploadImages: async (tok, imgs) => {
+      uploadedLog.push({ tok, count: imgs.length, mime: imgs[0].mimeType });
+      return imgs.map((img, i) => ({ blobId: `ref-blob-${i + 1}`, mimeType: img.mimeType }));
+    },
+    openTurn: (_tok, opts) => {
+      openTurnReceivedImages = opts.images;
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeVideoProcessQueryFrame({ mode: 'available' }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+    downloadVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'i2v.mp4' }),
+    deleteConversation: async () => ({ ok: true }),
+  });
+  assert.equal(runOk.videos.length, 1);
+  assert.equal(uploadedLog.length, 1);
+  assert.equal(uploadedLog[0].tok, 'tok-i2v');
+  assert.equal(uploadedLog[0].count, 2);
+  assert.equal(openTurnReceivedImages?.length, 2);
+  assert.equal(openTurnReceivedImages[0].blobId, 'ref-blob-1');
+
+  await assert.rejects(
+    () =>
+      runNativeVideoGeneration('tok-i2v', norm, {
+        uploadImages: async () => {
+          throw Object.assign(new Error('upload 503'), { code: 'NATIVE_IMAGE_UPLOAD_FAILED', status: 503 });
+        },
+        openTurn: () => {
+          throw new Error('openTurn must not run when upload fails');
+        },
+      }),
+    (err) => err?.code === 'NATIVE_IMAGE_UPLOAD_FAILED' && err?.generationCommitted !== true,
+  );
+
+  // 4. Gateway POST /v1/videos/generations + HTTP /mcp LFI protection
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gw-video-i2v-')));
+  fs.chmodSync(dir, 0o700);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new StateStore({ directory: dir, adminPassword: 'synthetic-video-i2v-password' });
+  const createdKey = store.createKey('i2v-key');
+  const apiKey = createdKey.key ?? createdKey;
+  const accPro = {
+    id: 'acc-pro',
+    enabled: true,
+    status: 'ready',
+    subscription: { source: 'official', provider: 'google-robin', rpc: 'GetUserStatus', status: 'ok', nativeTier: 2, tier: 'pro' },
+  };
+  const gwUploads = [];
+  const gw = createGateway({
+    store,
+    accounts: {
+      list: () => [accPro],
+      get: () => accPro,
+      getValidAccessToken: async () => 'tok-gw-i2v',
+      markSuccess() {},
+      markFailure() {},
+      close() {},
+    },
+    uploadImages: async (_tok, imgs) => {
+      gwUploads.push(imgs.length);
+      return imgs.map((img, i) => ({ blobId: `gw-ref-${i}`, mimeType: img.mimeType }));
+    },
+    openTurn: (_tok, opts) => {
+      assert.equal(opts.images?.length, 1);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeVideoProcessQueryFrame({ mode: 'available' }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+    downloadGeneratedVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'gw-i2v.mp4' }),
+    deleteConversation: async () => ({ ok: true }),
+  });
+  const base = await gw.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => gw.close());
+
+  const rHttp = await fetch(`${base}/v1/videos/generations`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Animate clouds moving slowly', images: [pngDataUrl] }),
+  });
+  assert.equal(rHttp.status, 200);
+  assert.deepEqual(gwUploads, [1]);
+
+  // HTTP /mcp accepts inline data URL and blocks local path (LFI defense)
+  const rMcpOk = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'gemini_generate_video',
+        arguments: { prompt: 'Animate frame', images: [{ url: pngDataUrl }] },
+      },
+    }),
+  });
+  assert.equal(rMcpOk.status, 200);
+  const jMcpOk = await rMcpOk.json();
+  assert.notEqual(jMcpOk.result?.isError, true);
+  assert.deepEqual(gwUploads, [1, 1]);
+
+  const rMcpLfi = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'gemini_generate_video',
+        arguments: { prompt: 'Block LFI', images: [{ path: '/etc/passwd' }] },
+      },
+    }),
+  });
+  const jMcpLfi = await rMcpLfi.json();
+  assert.equal(jMcpLfi.result?.isError, true);
+  assert.match(jMcpLfi.result?.content?.[0]?.text || '', /disabled on HTTP \/mcp/i);
+
+  // 5. Standalone MCP + CLI -r local image file
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-video-i2v-')));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const refPath = path.join(tmpDir, 'first-frame.png');
+  fs.writeFileSync(refPath, pngBytes);
+  const outPath = path.join(tmpDir, 'out.mp4');
+  let cliUploadedCount = 0;
+  const authManager = {
+    getValidCredential: async () => ({ access: 'tok-cli-i2v', accountEpoch: 1, subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus' }),
+    status: () => ({ signedIn: true, subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus' }),
+  };
+  const handlers = createMcpToolHandlers({
+    authManager,
+    defaultVideoOutputDir: tmpDir,
+    uploadImages: async (_tok, imgs) => {
+      cliUploadedCount += imgs.length;
+      return imgs.map((img, i) => ({ blobId: `cli-ref-${i}`, mimeType: img.mimeType }));
+    },
+    openTurn: (_tok, opts) => {
+      assert.equal(opts.images?.length, 1);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeVideoProcessQueryFrame({ mode: 'available' }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+    downloadGeneratedVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'cli-i2v.mp4' }),
+    deleteConversation: async () => ({ ok: true }),
+  });
+
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.end();
+  const stdoutChunks = [];
+  const stdout = new PassThrough();
+  stdout.on('data', (c) => stdoutChunks.push(c));
+  const stderr = new PassThrough();
+  const code = await runGeminiCli(['video', '-r', refPath, '-o', outPath, '--json', 'Pan right smoothly'], {
+    stdin,
+    stdout,
+    stderr,
+    cwd: tmpDir,
+    authManager,
+    toolHandlers: handlers,
+  });
+  assert.equal(code, 0);
+  assert.equal(cliUploadedCount, 1);
+  assert.equal(fs.existsSync(outPath), true);
+});

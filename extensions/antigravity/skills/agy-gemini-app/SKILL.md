@@ -1,6 +1,6 @@
 ---
 name: agy-gemini-app
-description: Use your separate Google Gemini App subscription quota (Gemini 4 Neon, Carbon, Hydrogen, Google Search, YouTube summary, image/GIF inspection, Nano Banana image generation/editing, Lyria 3.5 music generation, and Veo video generation) from Antigravity App or CLI via mcp-gemini-app with one-click UI OAuth sign-in, per-feature routing switches, live quota panels, and a bundled worker subagent.
+description: Manage Gemini App OAuth sign-in, quota, and routing switches, or offload reviews, search, PDFs/images, and media generation via mcp-gemini-app.
 ---
 
 # agy-gemini-app (Gemini App Bridge for Antigravity)
@@ -33,7 +33,7 @@ Always-on routing rules in `rules/AGENTS.md` inspect which `agy-gemini-app_mcp` 
 |---|---|---|---|
 | **Image Generation (Nano Banana)** | `gemini_generate_image` | Route image generation/editing to `gemini_generate_image` instead of built-in `image-generator` | Use built-in `image-generator` |
 | **Music Generation (Lyria)** | `gemini_generate_music` | Generate original MP3/MP4 music tracks (with optional album cover art) via Lyria 3.5 | Disabled (prompt user to enable in panel) |
-| **Video Generation (Veo)** | `gemini_generate_video` | Generate original 16:9 or 9:16 MP4 videos (with optional thumbnail) via Veo (AI Plus / Pro / Ultra) | Disabled (prompt user to enable in panel) |
+| **Video Generation (Veo)** | `gemini_generate_video` | Generate 16:9/9:16 MP4 videos (optional up to 3 reference images + thumbnail) via Veo (AI Plus / Pro / Ultra) | Disabled (prompt user to enable in panel) |
 | **Google Search** | `gemini_search` | Route web search to `gemini_search` instead of built-in `search_web` | Use built-in `search_web` |
 | **YouTube Summary** | `gemini_youtube` | Route YouTube video summaries/analysis to `gemini_youtube` | Use native tools |
 | **Worker Subagent (always available)** | `ask_gemini` | Delegate heavy reviews/research to `gemini-app-worker` (uses configured Worker Default Model) | N/A (select default model in panel) |
@@ -43,5 +43,5 @@ For general tasks, if a tool is not available or returns `[FEATURE_DISABLED]`, t
 ## 3. Tier & Feature Boundaries
 
 - **Subscription tiers**: Free accounts auto-route to `gemini-auto`; confirmed Google AI Plus accounts default omitted `model` to `gemini-hydrogen`; Pro / Ultra accounts unlock `gemini-neon` and eligible `gemini-carbon`.
-- **Images**: Supports static PNG, JPEG, WebP, and native pass-through GIF (animated GIFs rely on upstream first-frame handling; up to 16 images per call for `ask_gemini`, up to 4 reference images for `gemini_generate_image`, `20 MiB` each).
+- **Attachments**: Supports PNG, JPEG, WebP, GIF, and native PDF (`application/pdf`) documents (up to 16 combined images + PDFs per `ask_gemini` call, up to 4 reference images for `gemini_generate_image`, up to 3 reference images for `gemini_generate_video`, `20 MiB` each).
 - **Unofficial interoperability tool**: Not affiliated with or endorsed by Google. For multi-account pooling and failover, use the self-hosted `gemini-app2api` gateway's `/mcp` endpoint instead.

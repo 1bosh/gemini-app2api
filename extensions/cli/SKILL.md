@@ -9,11 +9,12 @@ Use `gemini-app` (installed via `npm i -g gemini-app-cli` or run with `npx -y ge
 
 ## Core Commands
 
-- **Ask Gemini with stdin, files, or images**:
+- **Ask Gemini with stdin, files, PDFs, or images**:
   ```bash
   git diff | gemini-app ask -m gemini-neon -t high "Find bugs and edge cases"
   gemini-app ask -f src/server.mjs -f package.json "Check for runtime issues"
   gemini-app ask -i screenshot.png "Identify visual defects in this UI"
+  gemini-app ask --pdf report.pdf "Summarize key findings and tables"
   ```
 - **Read-only workspace harness (`read`, `grep`, `find`, `ls` — zero writes, zero shell)**:
   ```bash
@@ -43,6 +44,7 @@ Use `gemini-app` (installed via `npm i -g gemini-app-cli` or run with `npx -y ge
 - **Generate videos (Veo, AI Plus / Pro / Ultra)**:
   ```bash
   gemini-app video -a 16:9 -o sunrise.mp4 "Slow cinematic drone shot over misty mountains at sunrise"
+  gemini-app video -r frame.png -a 16:9 -o animated.mp4 "Gentle camera push-in with drifting mist"
   gemini-app video -a 9:16 -o vertical.mp4 --thumbnail thumb.jpg "Neon rain falling on a cyberpunk alley"
   ```
 - **Check models, auth status, or remaining quota**:
@@ -56,5 +58,5 @@ Use `gemini-app` (installed via `npm i -g gemini-app-cli` or run with `npx -y ge
 
 1. Prefer `--json` or `--schema` when consuming output programmatically in scripts.
 2. Use `--tools readonly --cwd <repo>` for multi-file read-only codebase reviews instead of manually concatenating dozens of files.
-3. Pass `-f <path>` for targeted text files and `-i <path>` (up to 16 PNG/JPEG/WebP/GIF files) for image inspection.
+3. Pass `-f <path>` for targeted text files, `--pdf <path>` for native PDF documents, and `-i <path>` for images (up to 16 combined images + PDFs).
 4. If `gemini-app status` exits `1`, ask the user to run `gemini-app login`. Never print or inspect `~/.gemini-app2api-cli/auth.json`.

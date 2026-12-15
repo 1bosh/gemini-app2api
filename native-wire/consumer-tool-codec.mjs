@@ -219,18 +219,24 @@ export function buildConsumerToolInitial({ userText, images = [], systemText, to
   if (allowNativeTools) {
     if (!Array.isArray(images)) rejectTool('NATIVE_SEARCH_MEDIA_UNSUPPORTED');
     if (images.length) {
-      if (nativeToolMode !== 'google' && nativeToolMode !== 'image_generation') {
+      if (nativeToolMode !== 'google' && nativeToolMode !== 'image_generation' && nativeToolMode !== 'video_generation') {
         rejectTool(
           nativeToolMode === 'youtube_tool'
             ? 'NATIVE_YOUTUBE_IMAGES_UNSUPPORTED'
             : nativeToolMode === 'music_generation'
               ? 'NATIVE_MUSIC_GENERATION_MEDIA_UNSUPPORTED'
-              : nativeToolMode === 'video_generation'
-                ? 'NATIVE_VIDEO_GENERATION_MEDIA_UNSUPPORTED'
-                : 'NATIVE_SEARCH_IMAGES_UNSUPPORTED',
+              : 'NATIVE_SEARCH_IMAGES_UNSUPPORTED',
         );
       }
-      if (images.some(img => attachmentKindForMime(img?.mimeType) !== 'image')) rejectTool(nativeToolMode === 'image_generation' ? 'NATIVE_IMAGE_GENERATION_MEDIA_UNSUPPORTED' : 'NATIVE_SEARCH_MEDIA_UNSUPPORTED');
+      if (images.some(img => attachmentKindForMime(img?.mimeType) !== 'image')) {
+        rejectTool(
+          nativeToolMode === 'image_generation'
+            ? 'NATIVE_IMAGE_GENERATION_MEDIA_UNSUPPORTED'
+            : nativeToolMode === 'video_generation'
+              ? 'NATIVE_VIDEO_GENERATION_MEDIA_UNSUPPORTED'
+              : 'NATIVE_SEARCH_MEDIA_UNSUPPORTED',
+        );
+      }
     }
   }
   if(ownedDeviceId!==undefined&&(typeof ownedDeviceId!=='string'||!/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(ownedDeviceId)))rejectTool('INVALID_OWNED_DEVICE_ID');if(ownedDeviceId!==undefined&&!localSession)rejectTool('OWNED_DEVICE_REQUIRES_LOCAL_SESSION');

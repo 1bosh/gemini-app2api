@@ -101,12 +101,14 @@ export const NATIVE_ATTACHMENT_EXTENSIONS = Object.freeze({
   'video/webm': 'webm',
   'video/quicktime': 'mov',
   'video/mpeg': 'mpeg',
+  'application/pdf': 'pdf',
 });
 export function attachmentKindForMime(mimeType) {
   if (typeof mimeType !== 'string' || !Object.hasOwn(NATIVE_ATTACHMENT_EXTENSIONS, mimeType)) return null;
   if (mimeType.startsWith('image/')) return 'image';
   if (mimeType.startsWith('audio/')) return 'audio';
   if (mimeType.startsWith('video/')) return 'video';
+  if (mimeType === 'application/pdf') return 'document';
   return null;
 }
 function imageAttachments(images) {
@@ -117,7 +119,9 @@ function imageAttachments(images) {
     const kind = attachmentKindForMime(mimeType);
     const id = image?.blobId;
     if (!extension || !kind || Object.hasOwn(image, 'data') || typeof id !== 'string' || !id.length || Buffer.byteLength(id) > 4096 || /\s|[\x00-\x1f\x7f]/u.test(id) || !id.isWellFormed()) throw new TypeError('Invalid native image');
-    const blob = Buffer.concat([string(1, id), varintField(2, 1), string(3, mimeType), varintField(4, 1)]);
+    // Verified UserQueryAttachment.Blob.FileType: FILE_TYPE_PDF = 11, FILE_TYPE_IMAGE = 1.
+    const fileType = mimeType === 'application/pdf' ? 11 : 1;
+    const blob = Buffer.concat([string(1, id), varintField(2, fileType), string(3, mimeType), varintField(4, 1)]);
     return message(3, Buffer.concat([message(1, blob), string(2, `${kind}-${index + 1}.${extension}`)]));
   });
 }

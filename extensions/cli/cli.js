@@ -28,6 +28,7 @@ import {
 } from '../../src/gateway/native-music-generation.mjs';
 import {
   DEFAULT_VIDEO_GEN_TIMEOUT_MS,
+  MAX_VIDEO_GEN_REFERENCE_IMAGES,
   normalizeVideoAspectRatio,
   resolveVideoGenModelSpec,
 } from '../../src/gateway/native-video-generation.mjs';
@@ -106,6 +107,7 @@ Options for \`ask\`:
   -t, --thinking <level>   0..2 or off|none|minimal|low|medium|high|xhigh (default: 2)
   -f, --file <path>        Attach local UTF-8 text file(s) to prompt (repeatable, max 16)
   -i, --image <path|url>   Attach local PNG/JPEG/WebP/GIF image or data: URL (repeatable, max 16)
+      --pdf <path|url>     Attach local PDF file or data:application/pdf;base64,... URL (repeatable, max 16; alias: --document)
       --schema <path|json> Enforce validated JSON Schema Structured Output (file path or JSON)
       --tools <list>       Enable read-only workspace harness loop: readonly or read,grep,find,ls
       --cwd <dir>          Workspace root directory for --tools (default: current directory)
@@ -142,6 +144,7 @@ Options for \`music\`:
       --timeout <seconds>     Overall timeout in seconds (1..600, default: 180)
 
 Options for \`video\`:
+  -r, --reference <path|url>  Attach a reference image for image-to-video (repeatable, max 3; alias: -i/--image)
   -a, --aspect-ratio <ratio>  Aspect ratio: 16:9 (default, or landscape) or 9:16 (or portrait)
       --thumbnail <path>      Optional create-only file path to save the video thumbnail image
   -m, --model <id>            veo (default), veo-3
@@ -230,7 +233,7 @@ function readRegularFileBounded(filePath, maxBytes, label, { strictUtf8 = false 
       const limit = Math.min(full.length, 8192);
       for (let i = 0; i < limit; i++) {
         if (full[i] === 0) {
-          throw Object.assign(new Error(`${label} appears to be binary (use -i for images): ${filePath}`), {
+          throw Object.assign(new Error(`${label} appears to be binary (use -i for images, --pdf for PDFs): ${filePath}`), {
             code: 'BINARY_FILE_UNSUPPORTED',
           });
         }
@@ -238,7 +241,7 @@ function readRegularFileBounded(filePath, maxBytes, label, { strictUtf8 = false 
       try {
         return new TextDecoder('utf-8', { fatal: true }).decode(full);
       } catch {
-        throw Object.assign(new Error(`${label} is not valid UTF-8 text (use -i for images): ${filePath}`), {
+        throw Object.assign(new Error(`${label} is not valid UTF-8 text (use -i for images, --pdf for PDFs): ${filePath}`), {
           code: 'BINARY_FILE_UNSUPPORTED',
         });
       }
@@ -480,6 +483,7 @@ function parseCommandArgs(command, rawArgs) {
     timeoutMs: undefined,
     files: [],
     images: [],
+    documents: [],
     positionals: [],
   };
 
@@ -495,6 +499,8 @@ function parseCommandArgs(command, rawArgs) {
     ['--file', 'file'],
     ['-i', 'image'],
     ['--image', 'image'],
+    ['--pdf', 'pdf'],
+    ['--document', 'pdf'],
     ['-r', 'reference'],
     ['--reference', 'reference'],
     ['-a', 'aspectRatio'],
@@ -515,13 +521,13 @@ function parseCommandArgs(command, rawArgs) {
     ask: new Set([
       'help', 'json', 'stream', 'noStream', 'verbose',
       'model', 'system', 'systemFile', 'thinking',
-      'file', 'image', 'schema', 'tools', 'cwd', 'maxTurns',
+      'file', 'image', 'pdf', 'schema', 'tools', 'cwd', 'maxTurns',
       'output', 'timeout',
     ]),
     search: new Set(['help', 'json', 'noSources', 'system', 'systemFile', 'output', 'timeout']),
     image: new Set(['help', 'json', 'model', 'reference', 'image', 'aspectRatio', 'output', 'timeout']),
     music: new Set(['help', 'json', 'model', 'format', 'cover', 'output', 'timeout']),
-    video: new Set(['help', 'json', 'model', 'aspectRatio', 'thumbnail', 'output', 'timeout']),
+    video: new Set(['help', 'json', 'model', 'reference', 'image', 'aspectRatio', 'thumbnail', 'output', 'timeout']),
     youtube: new Set(['help', 'json', 'model', 'thinking', 'system', 'systemFile', 'output', 'timeout']),
     quota: new Set(['help', 'json', 'timeout']),
     models: new Set(['help', 'json']),
@@ -550,9 +556,24 @@ function parseCommandArgs(command, rawArgs) {
     if (key === 'image' || key === 'reference') {
       if (!value.trim()) throw usageError(`Option ${rawFlag} requires a non-empty file path or data: URL`);
       opts.images.push(value.trim());
-      const maxImages = command === 'image' ? MAX_IMAGE_GEN_REFERENCE_IMAGES : MAX_MCP_TOOL_IMAGES;
+      const maxImages = command === 'image'
+        ? MAX_IMAGE_GEN_REFERENCE_IMAGES
+        : command === 'video'
+          ? MAX_VIDEO_GEN_REFERENCE_IMAGES
+          : MAX_MCP_TOOL_IMAGES;
       if (opts.images.length > maxImages) {
         throw usageError(`Too many ${rawFlag} flags (max ${maxImages})`);
+      }
+      if (command === 'ask' && opts.images.length + opts.documents.length > MAX_MCP_TOOL_IMAGES) {
+        throw usageError(`Too many image/PDF attachments (max ${MAX_MCP_TOOL_IMAGES} combined)`);
+      }
+      return;
+    }
+    if (key === 'pdf') {
+      if (!value.trim()) throw usageError(`Option ${rawFlag} requires a non-empty PDF file path or data: URL`);
+      opts.documents.push(value.trim());
+      if (opts.images.length + opts.documents.length > MAX_MCP_TOOL_IMAGES) {
+        throw usageError(`Too many image/PDF attachments (max ${MAX_MCP_TOOL_IMAGES} combined)`);
       }
       return;
     }
@@ -965,19 +986,36 @@ export async function runGeminiCli(
           ...(parsed.model !== undefined ? { model: parsed.model } : {}),
           ...(parsed.thinking !== undefined ? { thinking_level: parseThinkingArg(parsed.thinking) } : {}),
           ...(parsed.images.length ? { images: buildImageArgs(parsed.images) } : {}),
+          ...(parsed.documents.length ? { documents: buildImageArgs(parsed.documents) } : {}),
         };
         let imageCache;
         let normalizedAsk;
-        if (parsed.images.length && typeof handlers.loadLocalOrInlineImagePartsAsync === 'function') {
-          normalizeAskGeminiArgs(askArgs, { allowedModels, loadImages: () => [] });
+        const hasAsyncLoaders =
+          (parsed.images.length && typeof handlers.loadLocalOrInlineImagePartsAsync === 'function') ||
+          (parsed.documents.length && typeof handlers.loadLocalOrInlineDocumentPartsAsync === 'function');
+        if (hasAsyncLoaders) {
+          normalizeAskGeminiArgs(askArgs, { allowedModels, loadImages: () => [], loadDocuments: () => [] });
           imageCache = typeof handlers.createImageCache === 'function' ? handlers.createImageCache() : undefined;
-          const preloaded = await handlers.loadLocalOrInlineImagePartsAsync(askArgs.images, { imageCache });
-          normalizedAsk = normalizeAskGeminiArgs(askArgs, { allowedModels, loadImages: () => preloaded });
+          const byteBudget = typeof handlers.createAttachmentByteBudget === 'function' ? handlers.createAttachmentByteBudget() : undefined;
+          const preloadedImages = parsed.images.length
+            ? await handlers.loadLocalOrInlineImagePartsAsync(askArgs.images, { imageCache, byteBudget })
+            : [];
+          const preloadedDocuments = parsed.documents.length
+            ? await handlers.loadLocalOrInlineDocumentPartsAsync(askArgs.documents, { imageCache, byteBudget })
+            : [];
+          normalizedAsk = normalizeAskGeminiArgs(askArgs, {
+            allowedModels,
+            loadImages: () => preloadedImages,
+            loadDocuments: () => preloadedDocuments,
+          });
         } else {
           normalizedAsk = normalizeAskGeminiArgs(askArgs, {
             allowedModels,
             ...(typeof handlers.loadLocalOrInlineImageParts === 'function'
               ? { loadImages: handlers.loadLocalOrInlineImageParts }
+              : {}),
+            ...(typeof handlers.loadLocalOrInlineDocumentParts === 'function'
+              ? { loadDocuments: handlers.loadLocalOrInlineDocumentParts }
               : {}),
           });
         }
@@ -1020,6 +1058,7 @@ export async function runGeminiCli(
             ...(parsed.model !== undefined ? { model: parsed.model } : {}),
             ...(parsed.thinking !== undefined ? { thinking_level: parseThinkingArg(parsed.thinking) } : {}),
             ...(parsed.images.length ? { images: buildImageArgs(parsed.images) } : {}),
+            ...(parsed.documents.length ? { documents: buildImageArgs(parsed.documents) } : {}),
           },
           {
             signal: controller.signal,
@@ -1385,6 +1424,7 @@ export async function runGeminiCli(
           prompt,
           ...(parsed.aspectRatio !== undefined ? { aspect_ratio: parsed.aspectRatio } : {}),
           ...(parsed.model !== undefined ? { model: parsed.model } : {}),
+          ...(parsed.images.length ? { images: buildImageArgs(parsed.images) } : {}),
           ...(parsed.thumbnail ? { include_thumbnail: true } : {}),
         },
         {

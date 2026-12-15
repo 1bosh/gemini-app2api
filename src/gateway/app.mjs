@@ -64,6 +64,7 @@ import {
   pollNativeVideoTurn as defaultPollVideoTurn,
   downloadGeneratedVideo as defaultDownloadGeneratedVideo,
   MAX_VIDEO_GEN_PROMPT_BYTES,
+  MAX_VIDEO_GEN_REFERENCE_IMAGES,
   MAX_HTTP_JSON_VIDEO_BYTES,
   MAX_HTTP_MCP_INLINE_VIDEO_BYTES,
 } from './native-video-generation.mjs';
@@ -307,6 +308,10 @@ function effectiveMaxImages(settings) {
 function effectiveImageGenMaxRefs(settings) {
   const opMax = effectiveMaxImages(settings);
   return opMax !== undefined ? Math.min(opMax, MAX_IMAGE_GEN_REFERENCE_IMAGES) : MAX_IMAGE_GEN_REFERENCE_IMAGES;
+}
+function effectiveVideoGenMaxRefs(settings) {
+  const opMax = effectiveMaxImages(settings);
+  return opMax !== undefined ? Math.min(opMax, MAX_VIDEO_GEN_REFERENCE_IMAGES) : MAX_VIDEO_GEN_REFERENCE_IMAGES;
 }
 async function readJson(req, limit, { distinguishNonObject = false, budget = null } = {}) {
   if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""))
@@ -1259,7 +1264,10 @@ export function createGateway({
     const maxPromptBytes = settings.maxPromptBytes > 0
       ? Math.min(settings.maxPromptBytes, MAX_VIDEO_GEN_PROMPT_BYTES)
       : MAX_VIDEO_GEN_PROMPT_BYTES;
-    const normalized = preNormalized ?? normalizeVideoGenerationRequest(body, { maxPromptBytes });
+    const normalized = preNormalized ?? normalizeVideoGenerationRequest(body, {
+      maxPromptBytes,
+      maxReferenceImages: effectiveVideoGenMaxRefs(settings),
+    });
     return await executeCommittedNativeMedia(req, res, {
       owner,
       mcp,
@@ -1268,7 +1276,7 @@ export function createGateway({
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
       excludeConfirmedFree: true,
-      imageCount: 0,
+      imageCount: normalized.images.length,
       runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted }) =>
         runNativeVideoGeneration(accessToken, normalized, {
           signal,
@@ -1277,6 +1285,7 @@ export function createGateway({
           ...(videoPollIntervalMs !== undefined ? { pollIntervalMs: videoPollIntervalMs } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           refreshAccessToken: () => accounts.getValidAccessToken(acc, { forceRefresh: true }),
+          ...(uploadImages ? { uploadImages } : {}),
           openTurn,
           pollTurn: pollVideoTurn,
           downloadVideo: downloadGeneratedVideo,
@@ -1913,7 +1922,10 @@ export function createGateway({
           const maxPromptBytes = settings.maxPromptBytes > 0
             ? Math.min(settings.maxPromptBytes, MAX_VIDEO_GEN_PROMPT_BYTES)
             : MAX_VIDEO_GEN_PROMPT_BYTES;
-          const normalized = normalizeVideoGenerationRequest(body, { maxPromptBytes });
+          const normalized = normalizeVideoGenerationRequest(body, {
+            maxPromptBytes,
+            maxReferenceImages: effectiveVideoGenMaxRefs(settings),
+          });
           const result = await executeVideoGeneration(req, res, body, {
             owner,
             normalized,
@@ -2058,6 +2070,7 @@ export function createGateway({
                 if (active >= store.settings().maxConcurrent && (!admission.enabled() || !admission.canAcceptMore(rawMcpBytes))) throw fault("GATEWAY_BUSY", 429);
                 const chatPayload = normalizeAskGeminiArgs(args, {
                   allowedModels: protocol.NATIVE_MODELS,
+                  deferInlineDecode: true,
                 });
                 const result = await runGatewayChatTool(chatPayload, signal);
                 const text = result.content || "(empty response)";
@@ -2270,6 +2283,7 @@ export function createGateway({
                   allowOutputPath: false,
                   allowModel: false,
                   maxPromptBytes,
+                  maxReferenceImages: effectiveVideoGenMaxRefs(settings),
                 });
                 const result = await executeVideoGeneration(req, res, null, {
                   owner,

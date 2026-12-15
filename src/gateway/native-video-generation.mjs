@@ -26,6 +26,7 @@ import {
 import { PROMPT_MAX_BYTES } from '../openai-contract.mjs';
 import { fault } from './oauth-client-defaults.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs';
+import { uploadNativeImages as defaultUploadNativeImages } from './image-upload.mjs';
 import { connectHttp2 } from './outbound-proxy.mjs';
 import { decodeGrpcMessage, sanitizeUpstreamMessage } from './native-evidence.mjs';
 import {
@@ -41,9 +42,11 @@ import {
   downloadGeneratedImage,
   extractClientGeneratePayload,
   extractModelDisplayName,
+  normalizeReferenceImages,
 } from './native-image-generation.mjs';
 
 export const MAX_VIDEO_GEN_PROMPT_BYTES = 32 * 1024;
+export const MAX_VIDEO_GEN_REFERENCE_IMAGES = 3;
 export const MAX_GENERATED_VIDEO_BYTES = 100 * 1024 * 1024;
 // Bounded Base64 JSON delivery ceiling for Gateway POST /v1/videos/generations (keeps peak
 // JSON serialization memory bounded while fitting typical 10s 720p Veo clips ~4.5-10 MiB;
@@ -288,13 +291,14 @@ export function normalizeVideoGenerationRequest(
   body,
   {
     maxPromptBytes = MAX_VIDEO_GEN_PROMPT_BYTES,
+    maxReferenceImages = MAX_VIDEO_GEN_REFERENCE_IMAGES,
     defaultModel = 'veo',
   } = {},
 ) {
   if (!isPlainObject(body)) {
     reject('INVALID_REQUEST', 'Request body must be a JSON object.');
   }
-  const allowedKeys = new Set(['prompt', 'model', 'aspect_ratio', 'include_thumbnail']);
+  const allowedKeys = new Set(['prompt', 'model', 'aspect_ratio', 'include_thumbnail', 'images']);
   for (const key of Object.keys(body)) {
     if (!allowedKeys.has(key)) {
       reject('UNSUPPORTED_PARAMETER', `Unsupported parameter "${key}" for video generation.`);
@@ -329,11 +333,24 @@ export function normalizeVideoGenerationRequest(
     includeThumbnail = body.include_thumbnail;
   }
 
+  const effectiveMaxRefs =
+    Number.isSafeInteger(maxReferenceImages) && maxReferenceImages > 0
+      ? Math.min(maxReferenceImages, MAX_VIDEO_GEN_REFERENCE_IMAGES)
+      : MAX_VIDEO_GEN_REFERENCE_IMAGES;
+  const referenceImages = normalizeReferenceImages(body.images, effectiveMaxRefs, {
+    mediaLabel: 'video generation',
+  });
+
   // Deterministic framing ensures Auto mode invokes the video_generation tool reliably
   // without relying on localized keyword heuristics.
   const effectivePrompt = /^generate a video\b/i.test(prompt)
     ? prompt
-    : `Generate a video: ${prompt}`;
+    : referenceImages.length > 0
+      ? `Generate a video based on the attached reference image(s): ${prompt}`
+      : `Generate a video: ${prompt}`;
+  if (Buffer.byteLength(effectivePrompt, 'utf8') > PROMPT_MAX_BYTES) {
+    reject('PROMPT_TOO_LARGE', 'Encoded video generation prompt exceeds native wire input budget.', 413);
+  }
 
   return {
     prompt,
@@ -344,6 +361,7 @@ export function normalizeVideoGenerationRequest(
     format: 'mp4',
     mimeType: 'video/mp4',
     includeThumbnail,
+    images: referenceImages,
   };
 }
 
@@ -670,6 +688,7 @@ export async function startNativeVideoGeneration(
     signal,
     deadlineAt,
     timeoutMs = DEFAULT_VIDEO_GEN_TIMEOUT_MS,
+    uploadImages = defaultUploadNativeImages,
     openTurn = defaultOpenDirectTurn,
     onGenerationCommitted,
     now = Date.now,
@@ -687,9 +706,24 @@ export async function startNativeVideoGeneration(
     reject('NATIVE_TURN_TIMEOUT', 'Video generation deadline expired before starting.', 504);
   }
 
+  let uploadedImages = [];
+  if (Array.isArray(normalizedRequest.images) && normalizedRequest.images.length > 0) {
+    const uploadTimeoutMs = Math.max(1, Math.min(remainingMs(), 60_000));
+    uploadedImages = await uploadImages(accessToken, normalizedRequest.images, {
+      ...(signal ? { signal } : {}),
+      timeoutMs: uploadTimeoutMs,
+    });
+  }
+
+  const turnRemaining = remainingMs();
+  if (turnRemaining <= 0) {
+    reject('NATIVE_TURN_TIMEOUT', 'Video generation deadline expired after uploading reference images.', 504);
+  }
+
   const { modeCategory, thinkingLevel, smartModelSelection } = normalizedRequest.modelSpec;
   const turn = openTurn(accessToken, {
     messages: [{ role: 'user', content: normalizedRequest.effectivePrompt }],
+    images: uploadedImages,
     modeCategory,
     thinkingLevel,
     smartModelSelection,
@@ -697,7 +731,7 @@ export async function startNativeVideoGeneration(
     allowNativeTools: true,
     nativeToolMode: 'video_generation',
     videoAspectRatio: normalizedRequest.aspectRatio,
-    timeoutMs: Math.max(1, Math.min(remainingMs(), 600_000)),
+    timeoutMs: Math.max(1, Math.min(turnRemaining, 600_000)),
     signal,
   });
 
@@ -899,6 +933,7 @@ export async function runNativeVideoGeneration(
     thumbnailTimeoutMs = MAX_SUPPLEMENTAL_THUMBNAIL_TIMEOUT_MS,
     maxBytes,
     refreshAccessToken,
+    uploadImages = defaultUploadNativeImages,
     openTurn = defaultOpenDirectTurn,
     pollTurn = pollNativeVideoTurn,
     downloadVideo = downloadGeneratedVideo,
@@ -919,6 +954,7 @@ export async function runNativeVideoGeneration(
       signal,
       deadlineAt: effectiveDeadlineAt,
       timeoutMs,
+      uploadImages,
       openTurn,
       onGenerationCommitted,
       now,

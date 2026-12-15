@@ -127,13 +127,13 @@ export function resolveImageGenModelSpec(rawModel = 'nano-banana', { allowAutoMo
   return IMAGE_GEN_MODEL_SPECS[key];
 }
 
-function normalizeReferenceImages(rawImages, maxReferenceImages) {
+export function normalizeReferenceImages(rawImages, maxReferenceImages, { mediaLabel = 'image editing' } = {}) {
   if (rawImages === undefined || rawImages === null) return [];
   if (!Array.isArray(rawImages)) {
     reject('INVALID_IMAGE_INPUT', '`images` must be an array of reference images.');
   }
   if (rawImages.length > maxReferenceImages) {
-    reject('IMAGE_COUNT_EXCEEDED', `At most ${maxReferenceImages} reference images are supported for image editing.`, 413);
+    reject('IMAGE_COUNT_EXCEEDED', `At most ${maxReferenceImages} reference images are supported for ${mediaLabel}.`, 413);
   }
   let totalBytes = 0;
   const decoded = [];
