@@ -1625,9 +1625,8 @@ test('Veo animated GIF generation: wire codec, field-21/field-38 decoding, downl
     downloadGeneratedImage: async () => ({ data: validGifBytes, mimeType: 'image/gif', width: 640, height: 360 }),
     deleteConversation: async () => ({ ok: true }),
   });
-  await gw.listen(0, '127.0.0.1');
+  const baseUrl = await gw.listen({ host: '127.0.0.1', port: 0 });
   t.after(() => gw.close());
-  const baseUrl = `http://127.0.0.1:${gw.server.address().port}`;
 
   const rHttp = await fetch(`${baseUrl}/v1/videos/generations`, {
     method: 'POST',

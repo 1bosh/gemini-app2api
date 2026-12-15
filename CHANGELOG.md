@@ -2,6 +2,22 @@
 
 Release notes for Gemini App2API.
 
+## 1.16.2 — 2026-12-16
+
+### Hotfix: Recover Stalled Image & Music Streams (`complete_grace` / `asset_idle`), Preserve Timeout Phase Diagnostics, Share I2I Upload Recovery & `blobCache`, and Close Post-Commit Double-Burn Gaps (`pi-gemini-app@0.1.29`, `openclaw-gemini-app@0.1.25`, `opencode-gemini-app@0.1.21`, `mcp-gemini-app@0.1.20`, `gemini-app-cli@0.1.14`, `agy-gemini-app@0.2.2`)
+- **Recover Stalled Robin `ProcessQuery` Image & Music Turns** (`src/gateway/native-media-turn.mjs`, `src/gateway/native-image-generation.mjs`, `src/gateway/native-music-generation.mjs`, `test/native-image-generation.test.mjs`, `test/native-music-generation.test.mjs`):
+  - Fixed frequent `[NATIVE_TURN_TIMEOUT] NATIVE_TURN_TIMEOUT` failures during image (and music) generation — especially on parallel image-to-image (I2I) turns — where Google's Robin `ProcessQuery` HTTP/2 stream delivered the generated asset and `completed=true` (field `9 = 1`) but lingered open without sending HTTP/2 `END` until the full `timeoutMs` (180s) expired (live-reproduced and verified end-to-end).
+  - Extracted shared `consumeNativeMediaTurn()` with single-pending `iterator.next()`, 2s `complete_grace` after `completed=true` (honoring latest snapshot text state so progress text → placeholder → delayed real asset never aborts early, and checking requested `mp3`/`mp4` format readiness on music), conservative 15s `asset_idle` reset only on meaningful asset progress (ignoring repeated/heartbeat frames), and explicit `exitReason` (`wire_end` / `complete_grace` / `asset_idle`) without forging `grpcStatus = 0`.
+- **Actionable Timeout Phase Diagnostics & Deduplicated `/mcp` Error Formatting** (`src/gateway/app.mjs`, `src/gateway/native-media-turn.mjs`):
+  - Replaced bare `NATIVE_TURN_TIMEOUT` overwrites in `executeCommittedNativeMedia()` with non-sensitive phase diagnostics (`auth`, `upload`, `open`, `pre_frame`, `generating`, `post_asset`, `post_complete`, `download`, `download_auth_refresh`, `frameCount`, `modelCompleted`, `wireEnded`, `exitReason`, `generationCommitted`) and clear human-readable timeout messages, and fixed `/mcp` error formatting so duplicated `[NATIVE_TURN_TIMEOUT] NATIVE_TURN_TIMEOUT` strings are never emitted.
+  - Wrapped both initial and `forceRefresh` OAuth calls in `awaitWithAbort()` so stalled OAuth refreshes respect the request deadline and preserve committed timeout semantics instead of converting into generic 502 errors.
+- **Shared I2I Reference-Image Upload Recovery & `blobCache`** (`src/gateway/image-upload.mjs`, `src/native-provider.mjs`, `src/gateway/native-image-generation.mjs`, `src/gateway/app.mjs`, `extensions/mcp/tools.js`):
+  - Extracted `resolveNativeImageAttachments()` from `NativeDirectProvider` so Chat, Gateway I2I, and standalone MCP I2I share per-account `blobCache` reuse, intra-batch deduplication, partial slot preservation via `onUploaded`, bounded `NATIVE_IMAGE_UPLOAD_RESET` retry (`concurrency: 1`), and pre-frame/pre-commit stale-blob cache eviction (live-verified `1223ms` cold upload → `1–3ms` warm cache hits on parallel I2I turns).
+- **Tightened Post-Commit Quota Replay Boundaries** (`native-wire/robin-current.mjs`, `src/gateway/app.mjs`, `src/gateway/native-image-generation.mjs`, `extensions/mcp/tools.js`):
+  - Separated `hasGeneratedImageEvidence` in `decodeGeneratedImagesDetailed()`, stamped `generationCommitted: true` inside `pool.run()`'s callback before `pool.planRetry()` runs, wrapped all Phase-2 image download exits in `ensureCommittedError()`, and marked `MCP_IMAGE_RESPONSE_TOO_LARGE` and standalone MCP post-commit Image/Music cancel/save errors with `generationCommitted: true` / `retryable: false`.
+- **Parallelized Local Test Runners** (`scripts/run-parallel.mjs`, `scripts/run-current-contract.mjs`, `scripts/run-offline-product.mjs`, `test/browser/playwright.config.mjs`, `package.json`):
+  - Added parallel test/stage runners (`test:release`, `test:prerelease`, `test:prerelease:nodocker`, Playwright workers, parallel current-contract), cutting full non-Docker pre-release verification from ~168s to ~45s.
+
 ## 1.16.1 — 2026-12-15
 
 ### Native Veo Animated GIF Generation (`format: "mp4" | "gif"`) and Trilingual MCP App Account UI (`EN` / `繁` / `简`) with SEP-1865 `hostContext.locale` Auto-Detection (Fixes #34) (`pi-gemini-app@0.1.28`, `openclaw-gemini-app@0.1.24`, `opencode-gemini-app@0.1.20`, `mcp-gemini-app@0.1.19`, `gemini-app-cli@0.1.13`, `agy-gemini-app@0.2.1`)
