@@ -51,7 +51,10 @@ function normalizePart(part) {
   if (format && type !== 'video_url') {
     if (type === 'input_audio' && value.format === undefined) return part;
     if (value.format !== undefined) {
-      const rawFormat = typeof value.format === 'string' ? value.format.trim().toLowerCase() : '';
+      const rawFormat =
+        typeof value.format === 'string' && value.format === value.format.trim()
+          ? value.format.toLowerCase()
+          : '';
       if (!Object.hasOwn(AUDIO_FORMAT_MIMES, rawFormat) || AUDIO_FORMAT_MIMES[rawFormat] !== AUDIO_FORMAT_MIMES[format]) {
         return part;
       }

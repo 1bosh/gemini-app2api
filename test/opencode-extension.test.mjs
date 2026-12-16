@@ -1898,14 +1898,17 @@ test('OpenCode auth.usage(): returns sorted windows, shares single-flight refres
   const visibleModels = await basicHooks.provider.models({ models: OPENCODE_MODELS });
   assert.ok(visibleModels['gemini-neon'], 'confirmed ultra tier should keep Neon visible');
 
-  // 2. Concurrent loader() + usage() share a single refreshNativeCredential call
+  // 2. Concurrent loader() + usage() share a single refreshNativeCredential call (bounded barrier, no spin)
   let sfRefreshCalls = 0;
   let releaseSfRefresh;
+  let markSfStarted;
+  const sfStarted = new Promise((resolve) => { markSfStarted = resolve; });
   let sfAuth = { type: 'oauth', refresh: 'r-sf-1', access: 'expired', expires: 1, accountId: 'sf@example.com' };
   const sfPersisted = [];
   const sfPlugin = createGeminiAppOpenCodePlugin({
     refreshNativeCredential: async () => {
       sfRefreshCalls++;
+      markSfStarted();
       return await new Promise((resolve) => {
         releaseSfRefresh = () => resolve({ accessToken: 'a-sf-fresh', refreshToken: 'r-sf-2', expiresInSeconds: 3600 });
       });
@@ -1937,7 +1940,7 @@ test('OpenCode auth.usage(): returns sorted windows, shares single-flight refres
     body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'hi' }] }),
   });
   const pUsage = sfHooks.auth.usage(async () => sfAuth);
-  while (!releaseSfRefresh) await new Promise((r) => setImmediate(r));
+  await sfStarted;
   releaseSfRefresh();
   const [chatRes, sfUsageRes] = await Promise.all([pChat, pUsage]);
   assert.equal(chatRes.status, 200);
@@ -2191,4 +2194,206 @@ test('OpenCode REQUEST_DEADLINE: reports 504 phase diagnostic before output and 
   assert.match(sseText, /"incomplete":true/);
   assert.doesNotMatch(sseText, /"error":\{/, 'salvaged tool_calls on REQUEST_DEADLINE must not emit a trailing error event');
   assert.match(sseText, /data: \[DONE\]/);
+});
+
+test('OpenCode review regressions: decoupled shared refresh cancellation, post-persist logout guard, store fail-closed, displayTierState clear, auth deadline 504, and strict media/effort parity', async () => {
+  const quotaBytes = usagePayload([
+    { label: 'Current usage', percent: 0.1, resetsAtSeconds: 1_799_000_000 },
+  ]);
+
+  // 1. P1-1: Cancelling usage() that started shared refresh must NOT abort concurrent chat request
+  let releaseCancelRefresh;
+  let markCancelStarted;
+  const cancelStarted = new Promise((resolve) => { markCancelStarted = resolve; });
+  let cancelAuth = { type: 'oauth', refresh: 'r-cancel-1', access: 'expired', expires: 1 };
+  const cancelPlugin = createGeminiAppOpenCodePlugin({
+    refreshNativeCredential: async () => {
+      markCancelStarted();
+      return await new Promise((resolve) => {
+        releaseCancelRefresh = () => resolve({ accessToken: 'a-cancel-fresh', refreshToken: 'r-cancel-2', expiresInSeconds: 3600 });
+      });
+    },
+    fetchGoogleQuota: async () => ({ payload: quotaBytes }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: (tok) => {
+      assert.equal(tok, 'a-cancel-fresh');
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('chat survived usage cancel') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const cancelHooks = await cancelPlugin({
+    client: { auth: { set: async (p) => { cancelAuth = { ...p.body }; } } },
+  });
+  const cancelLoaded = await cancelHooks.auth.loader(async () => cancelAuth);
+  const usageAbort = new AbortController();
+  const pCanceledUsage = cancelHooks.auth.usage(async () => cancelAuth, undefined, { signal: usageAbort.signal });
+  await cancelStarted;
+  const pSurvivingChat = cancelLoaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'survive' }] }),
+  });
+  usageAbort.abort(new Error('panel closed'));
+  const canceledUsageRes = await pCanceledUsage;
+  assert.equal(canceledUsageRes.error, 'QUOTA_CANCELLED');
+  releaseCancelRefresh();
+  const survivingChatRes = await pSurvivingChat;
+  assert.equal(survivingChatRes.status, 200);
+  assert.equal((await survivingChatRes.json()).choices[0].message.content, 'chat survived usage cancel');
+
+  // 2. P1-2: Logout DURING client.auth.set() must reject loader() BEFORE openTurn()
+  let logoutAuth = { type: 'oauth', refresh: 'r-toctou-1', access: 'expired', expires: 1 };
+  let openTurnCalled = false;
+  const toctouPlugin = createGeminiAppOpenCodePlugin({
+    refreshNativeCredential: async () => ({ accessToken: 'a-toctou-fresh', refreshToken: 'r-toctou-2', expiresInSeconds: 3600 }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: () => {
+      openTurnCalled = true;
+      throw new Error('must not dispatch openTurn after logout during auth.set');
+    },
+  });
+  const toctouHooks = await toctouPlugin({
+    client: {
+      auth: {
+        set: async () => {
+          // Simulate logout finishing while auth.set() is awaiting persistence
+          await new Promise((r) => setTimeout(r, 15));
+          logoutAuth = null;
+        },
+      },
+    },
+  });
+  const toctouLoaded = await toctouHooks.auth.loader(async () => logoutAuth);
+  const toctouRes = await toctouLoaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'no dispatch' }] }),
+  });
+  assert.equal(toctouRes.status, 401);
+  assert.equal((await toctouRes.json()).error.code, 'OAUTH_LOGGED_OUT');
+  assert.equal(openTurnCalled, false);
+
+  // 3. P2-2: Auth-store error during refresh verification fails closed (never falls back to stale access token)
+  let storeReadCount = 0;
+  let quotaSentOnStoreErr = false;
+  const storeErrPlugin = createGeminiAppOpenCodePlugin({
+    refreshNativeCredential: async () => ({ accessToken: 'fresh', expiresInSeconds: 3600 }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    fetchGoogleQuota: async () => {
+      quotaSentOnStoreErr = true;
+      return { payload: quotaBytes };
+    },
+  });
+  const storeErrHooks = await storeErrPlugin({});
+  const storeErrRes = await storeErrHooks.auth.usage(async () => {
+    storeReadCount++;
+    if (storeReadCount === 1) {
+      return { type: 'oauth', refresh: 'r-store', access: 'stale-tok', expires: 1 };
+    }
+    throw new Error('keychain locked');
+  });
+  assert.equal(storeErrRes.error, 'AUTH_STORE_UNAVAILABLE');
+  assert.equal(quotaSentOnStoreErr, false);
+
+  // 4. P2-3: Free-tier displayTierState clears on logout so provider.models() does not stay pinned to Free
+  let tierLogoutAuth = { type: 'oauth', refresh: 'r-free', access: 'a-free', expires: Date.now() + 600_000 };
+  const tierClearPlugin = createGeminiAppOpenCodePlugin({
+    fetchGoogleQuota: async () => ({ payload: quotaBytes }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'free' }),
+  });
+  const tierClearHooks = await tierClearPlugin({});
+  const freeUsage = await tierClearHooks.auth.usage(async () => tierLogoutAuth);
+  assert.equal(freeUsage.plan, 'Free');
+  assert.deepEqual(Object.keys(await tierClearHooks.provider.models({ models: OPENCODE_MODELS })), ['gemini-auto']);
+  tierLogoutAuth = null;
+  const afterLogoutUsage = await tierClearHooks.auth.usage(async () => tierLogoutAuth);
+  assert.equal(afterLogoutUsage.error, 'not signed in');
+  assert.ok(
+    (await tierClearHooks.provider.models({ models: OPENCODE_MODELS }))['gemini-neon'],
+    'displayTierState must reset after logout',
+  );
+
+  // 5. P2-4: REQUEST_DEADLINE during resolveAccessToken returns 504 NATIVE_TURN_TIMEOUT (not 401)
+  const authDeadlineFetch = createOpenCodeFetch({
+    timeoutMs: 35,
+    resolveAccessToken: ({ signal }) => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+    openTurn: () => { throw new Error('must not reach openTurn'); },
+  });
+  const keepLoopAlive = setTimeout(() => {}, 500);
+  let authDeadlineRes;
+  try {
+    authDeadlineRes = await authDeadlineFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gemini-neon', stream: true, messages: [{ role: 'user', content: 'slow auth' }] }),
+    });
+  } finally {
+    clearTimeout(keepLoopAlive);
+  }
+  assert.equal(authDeadlineRes.status, 504);
+  assert.equal((await authDeadlineRes.json()).error.code, 'NATIVE_TURN_TIMEOUT');
+
+  // 6. P2-1 & P2-5: Whitespace-padded input_audio.format is rejected; matching reasoning_effort/reasoningEffort normalizes cleanly; thinking_level: 4 is overridable by x-magpie-effort
+  const seenLevels = [];
+  const parityFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-parity', subscriptionTier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      seenLevels.push(opts.thinkingLevel);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('parity ok', { mode: 3, thinking: opts.thinkingLevel }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const wav = 'UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAAAAAAA';
+  const paddedAudioRes = await parityFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      messages: [{
+        role: 'user',
+        content: [{ type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${wav}`, format: '  wav  ' } }],
+      }],
+    }),
+  });
+  assert.equal(paddedAudioRes.status, 400, 'whitespace-padded audio format must be rejected like core');
+
+  const sameCasingRes = await parityFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      reasoning_effort: ' LOW ',
+      reasoningEffort: 'low',
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  assert.equal(sameCasingRes.status, 200);
+
+  const level4Res = await parityFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-effort': 'low' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      thinking_level: 4,
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  assert.equal(level4Res.status, 200);
+  assert.deepEqual(seenLevels, [1, 1]);
 });

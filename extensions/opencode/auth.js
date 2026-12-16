@@ -35,6 +35,48 @@ function isRetryableQuotaAuthError(error) {
   return error?.status === 401;
 }
 
+function awaitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : Object.assign(new Error('Request aborted'), { code: 'ABORT_ERR' }),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : Object.assign(new Error('Request aborted'), { code: 'ABORT_ERR' }),
+      );
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function readAuthStore(getAuth) {
+  try {
+    return await getAuth();
+  } catch {
+    throw Object.assign(new Error('OpenCode OAuth credential store is unavailable.'), {
+      code: 'AUTH_STORE_UNAVAILABLE',
+      status: 500,
+    });
+  }
+}
+
 export function resolveOpenCodeAcceptTerms(env = process.env) {
   const raw = typeof env?.GEMINI_OPENCODE_ACCEPT_TERMS === 'string'
     ? env.GEMINI_OPENCODE_ACCEPT_TERMS.trim().toLowerCase()
@@ -67,15 +109,24 @@ export function createOpenCodeAuthHook({
   // loader() and usage() refreshes never race on refresh token rotation or cross-account write-back.
   const inflightRefreshes = new Map();
 
-  async function verifyOAuthIdentity(getAuth, expectedRefresh) {
-    const current = await getAuth();
+  function clearDisplayTierIfMatches(identity) {
+    if (identity === null || displayTierState.identity === identity) {
+      displayTierState = { identity: null, tier: 'unknown' };
+    }
+  }
+
+  async function verifyOAuthIdentity(getAuth, expectedRefresh, rotatedRefresh = null) {
+    const current = await readAuthStore(getAuth);
     if (!current || current.type !== 'oauth' || typeof current.refresh !== 'string' || !current.refresh) {
+      displayTierState = { identity: null, tier: 'unknown' };
       throw Object.assign(new Error('Google Gemini OAuth session is signed out. Run /connect to sign in again.'), {
         code: 'OAUTH_LOGGED_OUT',
         status: 401,
       });
     }
-    if (current.refresh !== expectedRefresh) {
+    if (current.refresh !== expectedRefresh && (!rotatedRefresh || current.refresh !== rotatedRefresh)) {
+      clearDisplayTierIfMatches(expectedRefresh);
+      if (rotatedRefresh) clearDisplayTierIfMatches(rotatedRefresh);
       throw Object.assign(new Error('Google Gemini OAuth account changed during token refresh; retry request.'), {
         code: 'OAUTH_ACCOUNT_CHANGED',
         status: 401,
@@ -85,54 +136,67 @@ export function createOpenCodeAuthHook({
   }
 
   async function refreshOAuthSession({ getAuth, expectedRefresh, signal } = {}) {
-    const existing = inflightRefreshes.get(expectedRefresh);
-    if (existing) {
-      return await existing;
+    if (signal?.aborted) {
+      await awaitWithSignal(Promise.resolve(), signal);
     }
-    const refreshPromise = (async () => {
-      const config = resolveOAuthConfig({ defaultProfile, env });
-      const refreshed = await refreshNativeCredential(config, expectedRefresh, signal ? { signal } : {});
-      if (!refreshed?.accessToken) {
-        throw Object.assign(new Error('OAuth refresh did not return an access token'), {
-          code: 'OAUTH_REFRESH_FAILED',
-          status: 401,
-        });
-      }
-      // Probe subscription tier BEFORE mutating shared state or writing back, then re-verify
-      // auth identity AFTER all network awaits so account switch / logout during tier detection
-      // can never overwrite the new account or return a stale token.
-      const tier = await detectSubscriptionTier(refreshed.accessToken, signal ? { signal } : {});
-      const current = await verifyOAuthIdentity(getAuth, expectedRefresh);
-      const nextCred = {
-        refresh: refreshed.refreshToken || expectedRefresh,
-        access: refreshed.accessToken,
-        expires: computeExpiresAtMs(refreshed.expiresInSeconds ?? current.expiresInSeconds),
-      };
-      displayTierState = { identity: nextCred.refresh, tier };
-      try {
-        await client?.auth?.set?.({
-          path: { id: PROVIDER_ID },
-          body: {
-            ...current,
-            type: 'oauth',
-            refresh: nextCred.refresh,
-            access: nextCred.access,
-            expires: nextCred.expires,
-          },
-        });
-      } catch {
-        // Non-fatal: keep refreshed access token in memory even if client persistence fails.
-      }
-      return { cred: nextCred, tier };
-    })();
-    inflightRefreshes.set(expectedRefresh, refreshPromise);
-    try {
-      return await refreshPromise;
-    } finally {
-      if (inflightRefreshes.get(expectedRefresh) === refreshPromise) {
-        inflightRefreshes.delete(expectedRefresh);
-      }
+    let refreshPromise = inflightRefreshes.get(expectedRefresh);
+    if (!refreshPromise) {
+      // Decouple shared refresh & tier probe from any individual caller's AbortSignal so
+      // cancelling one caller (e.g. usage()) never aborts another caller (e.g. chat).
+      const createdPromise = (async () => {
+        try {
+          const config = resolveOAuthConfig({ defaultProfile, env });
+          const refreshed = await refreshNativeCredential(config, expectedRefresh);
+          if (!refreshed?.accessToken) {
+            throw Object.assign(new Error('OAuth refresh did not return an access token'), {
+              code: 'OAUTH_REFRESH_FAILED',
+              status: 401,
+            });
+          }
+          // Probe subscription tier BEFORE persisting, then verify auth identity AFTER all
+          // network awaits so account switch / logout during tier detection never writes back stale creds.
+          const tier = await detectSubscriptionTier(refreshed.accessToken);
+          const current = await verifyOAuthIdentity(getAuth, expectedRefresh);
+          const nextCred = {
+            refresh: refreshed.refreshToken || expectedRefresh,
+            access: refreshed.accessToken,
+            expires: computeExpiresAtMs(refreshed.expiresInSeconds ?? current.expiresInSeconds),
+          };
+          try {
+            await client?.auth?.set?.({
+              path: { id: PROVIDER_ID },
+              body: {
+                ...current,
+                type: 'oauth',
+                refresh: nextCred.refresh,
+                access: nextCred.access,
+                expires: nextCred.expires,
+              },
+            });
+          } catch {
+            // Non-fatal: keep refreshed access token in memory even if client persistence fails.
+          }
+          return { cred: nextCred, tier };
+        } finally {
+          if (inflightRefreshes.get(expectedRefresh) === createdPromise) {
+            inflightRefreshes.delete(expectedRefresh);
+          }
+        }
+      })();
+      // Prevent unhandled rejection if every caller aborts before the detached refresh settles.
+      createdPromise.catch(() => {});
+      inflightRefreshes.set(expectedRefresh, createdPromise);
+      refreshPromise = createdPromise;
     }
+
+    const result = await awaitWithSignal(refreshPromise, signal);
+    // Each caller re-verifies with its own getAuth() AFTER persistence completes so a logout or
+    // account switch during client.auth.set() can never dispatch with a stale account.
+    const postCurrent = await verifyOAuthIdentity(getAuth, expectedRefresh, result.cred.refresh);
+    if (result.tier && result.tier !== 'unknown') {
+      displayTierState = { identity: result.cred.refresh, tier: result.tier };
+    }
+    return { cred: result.cred, tier: result.tier, current: postCurrent };
   }
 
   async function detectSubscriptionTier(accessToken, { signal } = {}) {
@@ -270,34 +334,42 @@ export function createOpenCodeAuthHook({
     };
 
     const resolveTierForIdentity = async (accessToken, identity, { signal } = {}) => {
-      if (tierState.identity === identity) return tierState.tier;
-      if (inflightTierProbe && inflightTierProbeIdentity === identity) {
-        return inflightTierProbe;
+      if (tierState.identity === identity && tierState.tier !== 'unknown') return tierState.tier;
+      if (signal?.aborted) {
+        await awaitWithSignal(Promise.resolve(), signal);
       }
-      const probePromise = (async () => {
-        const tier = await detectSubscriptionTier(accessToken, { signal });
-        await verifyIdentityMatches(identity);
-        tierState = { identity, tier };
-        displayTierState = { identity, tier };
-        return tier;
-      })();
-      inflightTierProbe = probePromise;
-      inflightTierProbeIdentity = identity;
-      try {
-        return await probePromise;
-      } finally {
-        if (inflightTierProbe === probePromise) {
-          inflightTierProbe = null;
-          inflightTierProbeIdentity = null;
-        }
+      if (!inflightTierProbe || inflightTierProbeIdentity !== identity) {
+        const probePromise = (async () => {
+          try {
+            const tier = await detectSubscriptionTier(accessToken);
+            await verifyIdentityMatches(identity);
+            if (tier !== 'unknown') {
+              tierState = { identity, tier };
+              displayTierState = { identity, tier };
+            }
+            return tier;
+          } finally {
+            if (inflightTierProbe === probePromise) {
+              inflightTierProbe = null;
+              inflightTierProbeIdentity = null;
+            }
+          }
+        })();
+        probePromise.catch(() => {});
+        inflightTierProbe = probePromise;
+        inflightTierProbeIdentity = identity;
       }
+      const tier = await awaitWithSignal(inflightTierProbe, signal);
+      await verifyIdentityMatches(identity);
+      return tier;
     };
 
     const resolveAccessToken = async ({ signal, forceRefresh = false } = {}) => {
-      const latest = await getAuth();
+      const latest = await readAuthStore(getAuth);
       if (!latest || latest.type !== 'oauth' || typeof latest.refresh !== 'string' || !latest.refresh) {
         liveCred = null;
         tierState = { identity: null, tier: 'unknown' };
+        displayTierState = { identity: null, tier: 'unknown' };
         accountEpoch++;
         throw Object.assign(new Error('Google Gemini OAuth session is signed out. Run /connect to sign in again.'), {
           code: 'OAUTH_LOGGED_OUT',
@@ -307,6 +379,9 @@ export function createOpenCodeAuthHook({
 
       // Account switch detected: replace in-memory state immediately and bump accountEpoch.
       if (!liveCred || latest.refresh !== liveCred.refresh) {
+        if (displayTierState.identity && displayTierState.identity !== latest.refresh) {
+          displayTierState = { identity: null, tier: 'unknown' };
+        }
         liveCred = {
           refresh: latest.refresh,
           access: latest.access || '',
@@ -338,7 +413,7 @@ export function createOpenCodeAuthHook({
           signal,
         });
         liveCred = nextCred;
-        tierState = { identity: nextCred.refresh, tier };
+        tierState = tier !== 'unknown' ? { identity: nextCred.refresh, tier } : { identity: null, tier: 'unknown' };
         return { accessToken: nextCred.access, subscriptionTier: tier, accountEpoch: activeEpoch };
       } catch (err) {
         if (err?.code === 'OAUTH_LOGGED_OUT') {
@@ -365,14 +440,18 @@ export function createOpenCodeAuthHook({
   async function usage(getAuth, _provider, options = {}) {
     let auth;
     try {
-      auth = await getAuth();
-    } catch {
-      return { error: 'AUTH_STORE_UNAVAILABLE', signIn: 'kept' };
+      auth = await readAuthStore(getAuth);
+    } catch (err) {
+      return { error: err?.code || 'AUTH_STORE_UNAVAILABLE', signIn: 'kept' };
     }
     const initialAccess = typeof auth?.access === 'string' ? auth.access : '';
     const initialRefresh = typeof auth?.refresh === 'string' && auth.refresh ? auth.refresh : null;
     if (!auth || auth.type !== 'oauth' || (!initialAccess && !initialRefresh)) {
+      displayTierState = { identity: null, tier: 'unknown' };
       return { error: 'not signed in', signIn: 'kept' };
+    }
+    if (initialRefresh && displayTierState.identity && displayTierState.identity !== initialRefresh) {
+      displayTierState = { identity: null, tier: 'unknown' };
     }
 
     const signal = options?.signal;
@@ -401,8 +480,15 @@ export function createOpenCodeAuthHook({
       try {
         await tryRefresh();
       } catch (err) {
-        if (err?.code === 'OAUTH_LOGGED_OUT' || err?.code === 'OAUTH_ACCOUNT_CHANGED') {
+        if (
+          err?.code === 'OAUTH_LOGGED_OUT' ||
+          err?.code === 'OAUTH_ACCOUNT_CHANGED' ||
+          err?.code === 'AUTH_STORE_UNAVAILABLE'
+        ) {
           return { error: err.code, signIn: 'kept' };
+        }
+        if (signal?.aborted) {
+          return { error: 'QUOTA_CANCELLED', signIn: 'kept' };
         }
         if (!accessToken) {
           return { error: 'OAUTH_REFRESH_FAILED', signIn: 'kept' };
@@ -442,8 +528,15 @@ export function createOpenCodeAuthHook({
           try {
             await tryRefresh();
           } catch (refreshErr) {
-            if (refreshErr?.code === 'OAUTH_LOGGED_OUT' || refreshErr?.code === 'OAUTH_ACCOUNT_CHANGED') {
+            if (
+              refreshErr?.code === 'OAUTH_LOGGED_OUT' ||
+              refreshErr?.code === 'OAUTH_ACCOUNT_CHANGED' ||
+              refreshErr?.code === 'AUTH_STORE_UNAVAILABLE'
+            ) {
               return { error: refreshErr.code, signIn: 'kept' };
+            }
+            if (signal?.aborted) {
+              return { error: 'QUOTA_CANCELLED', signIn: 'kept' };
             }
             return { error: 'OAUTH_REFRESH_FAILED', signIn: 'kept' };
           }
@@ -457,22 +550,27 @@ export function createOpenCodeAuthHook({
       // never returns Account A's quota or updates displayTierState under Account B.
       let postAuth;
       try {
-        postAuth = await getAuth();
+        postAuth = await readAuthStore(getAuth);
       } catch {
         return { error: 'AUTH_STORE_UNAVAILABLE', signIn: didRenew ? 'renewed' : 'kept' };
       }
       if (!postAuth || postAuth.type !== 'oauth') {
+        displayTierState = { identity: null, tier: 'unknown' };
         return { error: 'OAUTH_LOGGED_OUT', signIn: didRenew ? 'renewed' : 'kept' };
       }
       if (identityRefresh) {
         const postRefresh = typeof postAuth.refresh === 'string' && postAuth.refresh ? postAuth.refresh : null;
         if (!postRefresh) {
+          displayTierState = { identity: null, tier: 'unknown' };
           return { error: 'OAUTH_LOGGED_OUT', signIn: didRenew ? 'renewed' : 'kept' };
         }
         if (postRefresh !== identityRefresh && postRefresh !== initialRefresh) {
+          clearDisplayTierIfMatches(identityRefresh);
+          clearDisplayTierIfMatches(initialRefresh);
           return { error: 'OAUTH_ACCOUNT_CHANGED', signIn: didRenew ? 'renewed' : 'kept' };
         }
       } else if (postAuth.access !== initialAccess) {
+        displayTierState = { identity: null, tier: 'unknown' };
         return { error: 'OAUTH_ACCOUNT_CHANGED', signIn: 'kept' };
       }
 

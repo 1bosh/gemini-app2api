@@ -133,13 +133,15 @@ function applyReasoningEffortInput(rawBody, magpieEffort) {
     const rawCamel = rawBody.reasoningEffort;
     delete rawBody.reasoningEffort;
     if (rawCamel !== undefined) {
-      const camelEffort = typeof rawCamel === 'string' ? rawCamel.trim().toLowerCase() : rawCamel;
+      const camelEffort =
+        typeof rawCamel === 'string' && rawCamel.length <= 32 ? rawCamel.trim().toLowerCase() : rawCamel;
       if (rawBody.reasoning_effort === undefined) {
         rawBody.reasoning_effort = camelEffort;
       } else {
-        const existing = typeof rawBody.reasoning_effort === 'string'
-          ? rawBody.reasoning_effort.trim().toLowerCase()
-          : rawBody.reasoning_effort;
+        const existing =
+          typeof rawBody.reasoning_effort === 'string' && rawBody.reasoning_effort.length <= 32
+            ? rawBody.reasoning_effort.trim().toLowerCase()
+            : rawBody.reasoning_effort;
         if (existing !== camelEffort) {
           throw Object.assign(new Error('Conflicting reasoning_effort and reasoningEffort values'), {
             code: 'CONFLICTING_THINKING_SETTINGS',
@@ -147,6 +149,7 @@ function applyReasoningEffortInput(rawBody, magpieEffort) {
             param: 'reasoning_effort',
           });
         }
+        rawBody.reasoning_effort = existing;
       }
     }
   }
@@ -160,13 +163,28 @@ function applyReasoningEffortInput(rawBody, magpieEffort) {
         param: 'reasoning_effort',
       });
     }
-    rawBody.reasoning_effort = effort;
-    if (rawBody.reasoning && typeof rawBody.reasoning === 'object' && !Array.isArray(rawBody.reasoning)) {
-      rawBody.reasoning = { ...rawBody.reasoning, effort };
+    if (
+      rawBody.reasoning_effort === undefined ||
+      (typeof rawBody.reasoning_effort === 'string' && rawBody.reasoning_effort.length <= 32)
+    ) {
+      rawBody.reasoning_effort = effort;
     }
-    // Only clear valid normal-turn thinking_level values (0, 1, 2); leave invalid values
-    // (including 3 / Deep Think) intact so core thinkingSettings() rejects them.
-    if (rawBody.thinking_level === 0 || rawBody.thinking_level === 1 || rawBody.thinking_level === 2) {
+    if (rawBody.reasoning && typeof rawBody.reasoning === 'object' && !Array.isArray(rawBody.reasoning)) {
+      if (
+        rawBody.reasoning.effort === undefined ||
+        (typeof rawBody.reasoning.effort === 'string' && rawBody.reasoning.effort.length <= 32)
+      ) {
+        rawBody.reasoning = { ...rawBody.reasoning, effort };
+      }
+    }
+    // Only clear valid synchronous thinking_level values (0, 1, 2, 4 per openai-contract.mjs);
+    // leave invalid values (including 3 / Deep Think) intact so core thinkingSettings() rejects them.
+    if (
+      rawBody.thinking_level === 0 ||
+      rawBody.thinking_level === 1 ||
+      rawBody.thinking_level === 2 ||
+      rawBody.thinking_level === 4
+    ) {
       delete rawBody.thinking_level;
     }
   }
@@ -229,9 +247,22 @@ export function createOpenCodeFetch({
           });
         }
       } catch (err) {
-        throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
-          code: err?.code || 'OAUTH_REFRESH_FAILED',
-          status: 401,
+        if (err?.code === 'REQUEST_DEADLINE' || signal?.reason?.code === 'REQUEST_DEADLINE') {
+          throw Object.assign(new Error('Gemini turn timed out during auth.'), {
+            code: 'NATIVE_TURN_TIMEOUT',
+            status: 504,
+          });
+        }
+        if (signal?.aborted || err?.code === 'ABORT_ERR' || err?.name === 'AbortError') {
+          throw Object.assign(new Error('Request aborted'), {
+            code: 'NATIVE_TURN_ABORTED',
+            status: 499,
+          });
+        }
+        const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 401;
+        throw Object.assign(new Error(err instanceof Error ? err.message : String(err)), {
+          code: typeof err?.code === 'string' && err.code ? err.code : 'OAUTH_REFRESH_FAILED',
+          status,
         });
       }
 
