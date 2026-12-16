@@ -66,7 +66,7 @@ test('OpenCode config hook registers gemini-app provider from MODEL_SPECS and pr
   assert.equal(cfg.provider[PROVIDER_ID].options.baseURL, VIRTUAL_BASE_URL);
   assert.equal(cfg.provider[PROVIDER_ID].options.customFlag, true);
   assert.equal(cfg.provider[PROVIDER_ID].models['gemini-neon'].name, 'Custom Neon');
-  assert.equal(cfg.provider[PROVIDER_ID].models['gemini-hydrogen'].limit.context, 512000);
+  assert.equal(cfg.provider[PROVIDER_ID].models['gemini-hydrogen'].limit.context, 256000);
 
   // Free tier filter keeps only gemini-auto; Pro keeps all models; Plus hides gemini-neon and gemini-carbon
   assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'free')), ['gemini-auto']);
@@ -83,14 +83,14 @@ test('OpenCode registers gemini-carbon with Neon-equivalent metadata and lists i
   assert.equal(carbon.reasoning, true);
   assert.equal(carbon.tool_call, true);
   assert.equal(carbon.attachment, true);
-  assert.equal(carbon.limit.context, 512000);
+  assert.equal(carbon.limit.context, 256000);
   assert.equal(carbon.limit.output, 16384);
   assert.deepEqual(carbon.modalities.input, ['text', 'image', 'audio', 'video', 'pdf']);
 
   const v2Carbon = buildOpenCodeV2Models().find((m) => m.id === 'gemini-carbon');
   assert.equal(v2Carbon.modelID, 'gemini-carbon');
   assert.equal(v2Carbon.name, 'Gemini Carbon');
-  assert.equal(v2Carbon.limit.context, 512000);
+  assert.equal(v2Carbon.limit.context, 256000);
   assert.equal(v2Carbon.limit.output, 16384);
   assert.equal(v2Carbon.enabled, true);
   assert.deepEqual(v2Carbon.capabilities.input, carbon.modalities.input);

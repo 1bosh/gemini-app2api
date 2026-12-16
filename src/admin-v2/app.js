@@ -1213,12 +1213,12 @@ function poolPulseGrid() {
     el('article', { class: 'pulse-card' },
       el('div', { class: 'pulse-head' }, el('span', {}, L('QUOTA EFFICIENCY', '配額效率策略')), versionTag() && badge(versionTag())),
       el('div', { class: 'pulse-main' }, el('span', { class: 'pulse-value mono', style: 'font-size:15px' }, 'gemini-neon / hydrogen'), el('span', { class: 'pulse-sub pulse-accent' }, L('Neon ~1.6–2× quota vs Hydrogen', 'Neon 僅約 Hydrogen 1.6–2× 配額'))),
-      el('div', { class: 'pulse-sub' }, L('Both 512k · Hydrogen ~2× faster', '兩者均為 512k · Hydrogen 快約 2×'))));
+      el('div', { class: 'pulse-sub' }, L('Both 256k · Hydrogen ~2× faster', '兩者均為 256k · Hydrogen 快約 2×'))));
 }
 function presetSnippetText(preset = S.preset) {
   const base = gatewayBaseUrl();
   if (preset === 'cline') {
-    return `// Plan / Daily Flagship: gemini-neon (512k Pro · ~1.6-2x quota; gemini-argon aliases here)\n// Fast / High-Volume:    gemini-hydrogen (512k · ~2x faster)\n// Google AI Pro / Ultra: gemini-carbon\n{\n  "apiProvider": "openai",\n  "openAiBaseUrl": ${JSON.stringify(base)},\n  "openAiModelId": "gemini-neon"\n}`;
+    return `// Plan / Daily Flagship: gemini-neon (256k Pro · ~1.6-2x quota; gemini-argon aliases here)\n// Fast / High-Volume:    gemini-hydrogen (256k · ~2x faster)\n// Google AI Pro / Ultra: gemini-carbon\n{\n  "apiProvider": "openai",\n  "openAiBaseUrl": ${JSON.stringify(base)},\n  "openAiModelId": "gemini-neon"\n}`;
   }
   if (preset === 'mcp') {
     const mcpUrl = gatewayMcpUrl();
@@ -1237,7 +1237,7 @@ function presetSnippetText(preset = S.preset) {
   if (preset === 'curl') {
     return `curl ${JSON.stringify(`${base}/chat/completions`)} \\\n  -H "Authorization: Bearer $GEMINI_GATEWAY_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gemini-neon","messages":[{"role":"user","content":"Hi"}]}'`;
   }
-  return `model = "gemini-neon" # 512k Pro (~1.6-2x quota vs gemini-hydrogen)\nmodel_provider = "gemini_app2api"\n[model_providers.gemini_app2api]\nbase_url = ${JSON.stringify(base)}\nenv_key = "GEMINI_GATEWAY_KEY"\nwire_api = "responses"`;
+  return `model = "gemini-neon" # 256k Pro (~1.6-2x quota vs gemini-hydrogen)\nmodel_provider = "gemini_app2api"\n[model_providers.gemini_app2api]\nbase_url = ${JSON.stringify(base)}\nenv_key = "GEMINI_GATEWAY_KEY"\nwire_api = "responses"`;
 }
 function bottomDeck() {
   const o = S.overview || {};
@@ -1795,7 +1795,7 @@ function settingsPage() {
   const changed = (key, value) => { const next = { ...(S.draft || {}) }; if (value === S.settings?.[key]) delete next[key]; else next[key] = value; S.draft = Object.keys(next).length ? next : null; S.settingsSaved = false; $('save-settings').disabled = S.settingsBusy || !settingsDirty(); $('discard-settings').disabled = S.settingsBusy || !S.draft; $('settings-feedback').hidden = true; if ($(`conversion-${key}`)) $(`conversion-${key}`).textContent = readableMilliseconds(value); $('draft-state').textContent = settingsDirty() ? L('Unsaved draft retained when changing pages.', '未儲存草稿會在切換頁面時保留。') : L('No unsaved changes.', '沒有未儲存變更。'); };
   const field = (key, { min = '1', max = '2147483647', help = null, validate = null } = {}) => el('label', {}, names[key], el('input', { id: `setting-${key}`, name: key, type: 'number', min, max, step: '1', required: true, value: draft[key] ?? '', disabled: S.settingsBusy, onInput: event => { const parsed = event.target.value === '' ? '' : Number(event.target.value); if (validate) event.target.setCustomValidity(validate(parsed) || ''); changed(key, parsed); } }), key.endsWith('Ms') && el('span', { class: 'help setting-conversion', id: `conversion-${key}` }, readableMilliseconds(draft[key])), help && el('span', { class: 'help' }, help));
   const form = el('form', { id: 'settings-form', class: 'form-stack', onSubmit: event => { event.preventDefault(); saveSettings(); } },
-    el('fieldset', {}, el('legend', {}, L('Request limits', '請求限制')), el('div', { class: 'form-grid' }, field('timeoutMs'), field('maxConcurrent'), field('maxRequestImages', { min: '0', max: '256', help: L('Default 24 returns HTTP 413 context-overflow before upstream multimodal stalls so clients auto-compact; pure-text 512K sessions are unaffected. Set 0 for the 256 protocol ceiling.', '預設 24；超出上限即刻回傳 HTTP 413 上下文超限，觸發客戶端自動壓縮並避開上游多圖卡死，純文字 512K 不受影響。設 0 使用 256 協議硬上限。', '默认 24；超出上限立刻返回 HTTP 413 上下文超限，触发客户端自动压缩并避开上游多图卡死，纯文本 512K 不受影响。设 0 使用 256 协议硬上限。') }))),
+    el('fieldset', {}, el('legend', {}, L('Request limits', '請求限制')), el('div', { class: 'form-grid' }, field('timeoutMs'), field('maxConcurrent'), field('maxRequestImages', { min: '0', max: '256', help: L('Default 24 returns HTTP 413 context-overflow before upstream multimodal stalls so clients auto-compact; pure-text 256K sessions are unaffected. Set 0 for the 256 protocol ceiling.', '預設 24；超出上限即刻回傳 HTTP 413 上下文超限，觸發客戶端自動壓縮並避開上游多圖卡死，純文字 256K 不受影響。設 0 使用 256 協議硬上限。', '默认 24；超出上限立刻返回 HTTP 413 上下文超限，触发客户端自动压缩并避开上游多图卡死，纯文本 256K 不受影响。设 0 使用 256 协议硬上限。') }))),
     el('fieldset', {}, el('legend', {}, L('Traffic shaping & burst queueing', '流量整形與突發排隊', '流量整形与突发排队')), el('div', { class: 'form-grid' },
       field('queueWaitMs', { min: '0', max: '90000', validate: v => (v !== '' && Number.isInteger(v) && v !== 0 && (v < 100 || v > 90000)) ? L('Use 0 (disabled) or 100–90000 ms.', '請填寫 0（關閉）或 100–90000 毫秒。', '请填写 0（关闭）或 100–90000 毫秒。') : '', help: L('Default 0 keeps fail-fast HTTP 429. Set 100–90000 ms (e.g. 15000) to hold burst traffic in a bounded FIFO queue until an account or global slot frees up. Applies immediately on save.', '預設 0 維持即時回傳 HTTP 429。設為 100–90000 毫秒（例如 15000）可將突發請求放入有界 FIFO 佇列等候空位，儲存後即時生效。', '默认 0 保持即时返回 HTTP 429。设为 100–90000 毫秒（例如 15000）可将突发请求放入有界 FIFO 队列等待空位，保存后立即生效。') }),
       field('queueMaxPending', { min: '1', max: '32', help: L('Maximum queued requests when burst queueing is enabled (1–32, default 16; also capped at 16 MiB queued payload and 96 active+queued sockets).', '啟用排隊時最多等候請求數（1–32，預設 16；同時受 16 MiB 排隊總量與 96 並行連線預留上限保護）。', '启用排队时最多等待请求数（1–32，默认 16；同时受 16 MiB 排队总量与 96 并行连接预留上限保护）。') }),

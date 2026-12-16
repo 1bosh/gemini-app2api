@@ -8,7 +8,7 @@
 
 Zero-dependency local **MCP (Model Context Protocol)** server for Google Gemini over direct HTTP/2 (`stdio` transport — no public domain, no local server port, no Docker, and zero external npm dependencies).
 
-Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or any MCP-compatible client direct access to your Google Gemini subscription (**AI Pro**, **AI Ultra**, **AI Plus**, or **Free**) for 512k second-opinion reviews, multimodal image inspection, native Nano Banana image generation/editing, native Lyria 3.5 music generation, native Veo video generation, Google Search grounding with verified citations, interactive MCP App account/settings UI, and live quota checks.
+Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or any MCP-compatible client direct access to your Google Gemini subscription (**AI Pro**, **AI Ultra**, **AI Plus**, or **Free**) for 256k second-opinion reviews, multimodal image inspection, native Nano Banana image generation/editing, native Lyria 3.5 music generation, native Veo video generation, Google Search grounding with verified citations, interactive MCP App account/settings UI, and live quota checks.
 
 ## Tools Exposed
 
