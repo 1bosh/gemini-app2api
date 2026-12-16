@@ -90,10 +90,11 @@ Optional environment overrides if using your own OAuth desktop client:
 >
 > **Auto-Compaction**: The configured `contextWindow` (`256,000` for Neon/Carbon/Hydrogen; `128,000` for Flash Lite/Auto) works automatically with Pi's proactive compaction (`contextWindow - reserveTokens`) and `413` context-overflow recovery compaction (or manual `/compact`).
 
-## Commands & Opt-in Thought Streaming
+## Commands & Opt-in Features
 
 - `/gemini-quota` — Fetches and displays your signed-in account's detected subscription tier, rolling usage percentages, and reset timestamps.
 - `/gemini-thoughts [on|off|toggle|status]` — Toggles live native thought streaming (`thinking_start` / `thinking_delta` / `thinking_end` blocks from verified field `12.1` thoughts) for the current Pi session. Off by default to preserve full automatic pre-output recovery (`thoughts_only`, `tool_protocol`, and short-output retries); set `GEMINI_PI_STREAM_THOUGHTS=1` (or `true`) to enable on startup. Once thoughts begin streaming on a turn, automatic post-thought retry is disabled for that turn.
+- **Opt-in Prefix Caching (`GEMINI_PI_PREFIX_CACHE=1`)** — Off by default. Set `GEMINI_PI_PREFIX_CACHE=1` (or `true`) to reuse ephemeral in-memory `temporaryChat: true` Robin continuation handles for exact-matching multi-turn text and tool-loop prefixes (~78–85% lower weekly quota on long coding sessions, zero Gemini history saved). Reports uncached `input` + `cacheRead` (preserving accurate `totalTokens` for Pi auto-compaction), honors per-request `cacheRetention: "none"`, bypasses media/`gemini-auto`/structured-output turns automatically, and falls back to full replay before output on stale handles.
 
 ## Security & Privacy
 

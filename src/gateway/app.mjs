@@ -23,6 +23,10 @@ import {
   DEFAULT_MAX_TOTAL_SOCKETS,
 } from "./admission-queue.mjs";
 import { ContinuationCache, buildContinuationPlan } from "./continuation-cache.mjs";
+import {
+  GATEWAY_PRE_OUTPUT_CONTINUATION_FALLBACK_CODES,
+  createContinuationTurn,
+} from "./continuation-turn.mjs";
 import { QUOTA_DOWNGRADE_REASONS, quotaDowngradeCode, isExplicitQuotaFailure } from "./quota-failover.mjs";
 import { fault } from "./state.mjs";
 import { resolveSessionIdentity, describeRequest } from "./request-identity.mjs";
@@ -446,13 +450,6 @@ export function createGateway({
     inFlightTasks = new Set();
   let admission = null;
   const continuationCache = new ContinuationCache();
-  const PRE_OUTPUT_CONTINUATION_FALLBACK_CODES = new Set([
-    "CONTINUATION_STALE_HANDLE",
-    "NATIVE_TURN_FAILED",
-    "NATIVE_PRECONDITION_REQUIRED",
-    "NATIVE_HTTP_REJECTED",
-    "NATIVE_INVALID_STATUS",
-  ]);
   const auditEvent = (action, target = null) => {
     audit.unshift({ id: crypto.randomUUID(), at: Date.now(), action, target });
     audit.length = Math.min(audit.length, 200);
@@ -709,9 +706,7 @@ export function createGateway({
     let outputIncomplete = false;
     const providerFailures = [];
     let diagnostic = null;
-    let lease = null;
-    let leaseSettled = false;
-    let deltaAttemptedOnLease = false;
+    let continuationTurn = null;
     res.setHeader("X-Request-ID", id);
     res.setHeader("X-Gemini-Provider-Attempts", "0");
     res.setHeader("X-Gemini-Failover-Count", "0");
@@ -730,35 +725,31 @@ export function createGateway({
       if (publicRequest && canonical.model === 'gemini-neon' && !canonical.native_search && !canonical.native_youtube)
         diagnostic = nativeDiagnostic.claim(id);
       const prefixCacheActive = publicRequest && !mcp && settings.prefixCacheEnabled === true;
-      const requestGuard = continuationCache.captureGuard(owner, null);
-      const cachePartition = sid || "";
-      const continuationPlan = prefixCacheActive
-        ? (preContinuationPlan ?? buildContinuationPlan(canonical))
-        : null;
-      let prefixCacheHeader = null;
-      let winningUsedDelta = false;
-      let winningSavedWireBytes = 0;
-      let winningSeedGuard = null;
-      let winningShouldSeed = false;
-      if (prefixCacheActive) {
-        if (!continuationPlan?.eligible) {
-          continuationCache.recordBypass();
-          prefixCacheHeader = "bypass";
-        } else if (continuationPlan.canHit) {
-          const availableAccountIds = grant?.reservation?.accountId
+      const availableAccountIds = prefixCacheActive
+        ? (grant?.reservation?.accountId
             ? new Set([grant.reservation.accountId])
-            : new Set(pool.available(canonical.model).map((a) => a.id));
-          lease = continuationCache.acquireLease({
-            owner,
-            partition: cachePartition,
-            prefixHash: continuationPlan.prefixHash,
-            availableAccountIds,
-          });
-          prefixCacheHeader = lease ? "hit" : "miss";
-        } else {
-          prefixCacheHeader = "seed";
-        }
-      }
+            : new Set(pool.available(canonical.model).map((a) => a.id)))
+        : null;
+      continuationTurn = createContinuationTurn({
+        cache: continuationCache,
+        enabled: prefixCacheActive,
+        isEnabled: () => store.settings().prefixCacheEnabled === true,
+        canonical,
+        plan: preContinuationPlan,
+        owner,
+        partition: sid || "",
+        availableAccountIds,
+        signal: controller.signal,
+        fallbackCodes: GATEWAY_PRE_OUTPUT_CONTINUATION_FALLBACK_CODES,
+        delivery: {
+          isReplayBlocked: (err) => delivery.attemptDisposition(err).replayBlocked,
+          discard: () => delivery.discard(),
+          setCachedPromptChars: (chars) => delivery.setCachedPromptChars(chars),
+          onStatusChange: (nextStatus) => {
+            if (!res.headersSent && nextStatus) res.setHeader("X-Gemini-Prefix-Cache", nextStatus);
+          },
+        },
+      });
       const turn = async (acc, context) => {
         // A fresh attempt inherits nothing from a discarded short fragment.
         if (providerAttempts > 0) delivery.discard();
@@ -766,33 +757,6 @@ export function createGateway({
         providerAttempts++;
         let attemptDiagnostic = null;
         try { attemptDiagnostic = diagnostic?.attempt(); } catch {}
-        const canUseDelta = Boolean(
-          lease &&
-          !leaseSettled &&
-          !deltaAttemptedOnLease &&
-          acc === lease.accountId &&
-          !context.recoveryCode &&
-          !context.recoveryReason,
-        );
-        if (lease && !leaseSettled && !deltaAttemptedOnLease && acc !== lease.accountId) {
-          lease.releaseWithoutCommit();
-          leaseSettled = true;
-          lease = null;
-          if (prefixCacheHeader === "hit") prefixCacheHeader = "miss";
-        }
-        // If a prior delta attempt failed via pool failover (e.g. quota/transient),
-        // this retry runs Full Replay, so clear provisional "hit" header.
-        if (!canUseDelta && prefixCacheHeader === "hit") {
-          prefixCacheHeader = "miss";
-        }
-        if (!res.headersSent) {
-          res.setHeader("X-Gemini-Provider-Attempts", String(providerAttempts));
-          res.setHeader("X-Gemini-Failover-Count", String(providerAttempts - 1));
-          if (context.responseSessionId) res.setHeader('X-Session-ID', context.responseSessionId);
-          if (context.failoverReason) res.setHeader("X-Gemini-Failover-Reason", context.failoverReason);
-          if (providerFailures.length) res.setHeader('X-Gemini-Recovery-Errors', [...new Set(providerFailures.map(f => f.code))].join(','));
-          if (prefixCacheHeader) res.setHeader("X-Gemini-Prefix-Cache", prefixCacheHeader);
-        }
         let attemptTiming = null;
         try { attemptTiming = requestTimings.startAttempt(); } catch {}
         const includeThoughts = Boolean(
@@ -817,71 +781,27 @@ export function createGateway({
           ...(attemptTiming ? { timing: attemptTiming } : {}),
           ...(attemptDiagnostic ? { nativeDiagnostic: attemptDiagnostic } : {}),
         };
-        const attemptSeedGuard = {
-          ...requestGuard,
-          accountEpoch: continuationCache.captureGuard(owner, acc).accountEpoch,
-        };
-        const shouldCaptureSeed = Boolean(
-          prefixCacheActive &&
-          continuationPlan?.canSeed &&
-          !context.recoveryCode,
-        );
         try {
-          if (canUseDelta) {
-            deltaAttemptedOnLease = true;
-            const fullWireStr = canonical[CANONICAL_BUILT]?.messages?.[0]?.content ?? "";
-            const savedChars = Math.max(0, continuationPlan.fullPromptChars - continuationPlan.deltaPromptChars);
-            const savedBytes = Math.max(0, Buffer.byteLength(fullWireStr, "utf8") - Buffer.byteLength(continuationPlan.deltaPrompt ?? "", "utf8"));
-            delivery.setCachedPromptChars(savedChars);
-            try {
-              const deltaResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
-                ...baseTurnOptions,
-                wireMessages: continuationPlan.deltaMessages,
-                continuation: { bytes: lease.contBytes, expectedConvId: lease.convId },
-                captureContinuation: true,
-              });
-              winningUsedDelta = true;
-              winningSavedWireBytes = savedBytes;
-              winningShouldSeed = false;
-              winningSeedGuard = null;
-              observeNative(attemptTiming, 'finish', true);
-              return deltaResult;
-            } catch (deltaErr) {
-              const disposition = delivery.attemptDisposition(deltaErr);
-              const canFallbackInPlace =
-                !disposition.replayBlocked &&
-                !controller.signal.aborted &&
-                PRE_OUTPUT_CONTINUATION_FALLBACK_CODES.has(deltaErr?.code);
-              lease.invalidate();
-              leaseSettled = true;
-              lease = null;
-              if (!canFallbackInPlace) throw deltaErr;
-              // Pre-output stale/rejected handle: evict without tainting account health
-              // and immediately run Full Replay on the same account slot.
-              continuationCache.recordFallback();
-              prefixCacheHeader = "fallback";
-              delivery.discard();
-              if (!res.headersSent) res.setHeader("X-Gemini-Prefix-Cache", "fallback");
-              const fallbackResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
-                ...baseTurnOptions,
-                captureContinuation: shouldCaptureSeed,
-              });
-              winningUsedDelta = false;
-              winningSavedWireBytes = 0;
-              winningShouldSeed = shouldCaptureSeed;
-              winningSeedGuard = attemptSeedGuard;
-              observeNative(attemptTiming, 'finish', true);
-              return fallbackResult;
-            }
-          }
-          winningUsedDelta = false;
-          winningSavedWireBytes = 0;
-          winningShouldSeed = shouldCaptureSeed;
-          winningSeedGuard = attemptSeedGuard;
-          delivery.setCachedPromptChars(0);
-          const turnResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
-            ...baseTurnOptions,
-            captureContinuation: shouldCaptureSeed,
+          const turnResult = await continuationTurn.runAttempt({
+            accountId: acc,
+            recoveryCode: context.recoveryCode,
+            recoveryReason: context.recoveryReason,
+            onBeforeDispatch: ({ status: cacheStatus }) => {
+              if (!res.headersSent) {
+                res.setHeader("X-Gemini-Provider-Attempts", String(providerAttempts));
+                res.setHeader("X-Gemini-Failover-Count", String(providerAttempts - 1));
+                if (context.responseSessionId) res.setHeader('X-Session-ID', context.responseSessionId);
+                if (context.failoverReason) res.setHeader("X-Gemini-Failover-Reason", context.failoverReason);
+                if (providerFailures.length) res.setHeader('X-Gemini-Recovery-Errors', [...new Set(providerFailures.map(f => f.code))].join(','));
+                if (cacheStatus) res.setHeader("X-Gemini-Prefix-Cache", cacheStatus);
+              }
+            },
+            dispatch: (wireOptions) => provider.runTurn(acc, canonical, event => delivery.accept(event), {
+              ...baseTurnOptions,
+              ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
+              ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
+              captureContinuation: wireOptions.captureContinuation,
+            }),
           });
           observeNative(attemptTiming, 'finish', true);
           return turnResult;
@@ -913,7 +833,7 @@ export function createGateway({
             model: canonical.model,
             reservation: grant?.reservation ?? null,
             deadlineAt,
-            preferredAccountId: lease?.accountId ?? null,
+            preferredAccountId: continuationTurn.preferredAccountId,
           }, turn);
       if (controller.signal.aborted) throw fault("REQUEST_CANCELLED", 499);
       const result = output.result;
@@ -932,42 +852,12 @@ export function createGateway({
       if (!res.headersSent) {
         res.setHeader("X-Request-ID", id);
         res.setHeader("X-Session-ID", output.sessionId);
-        if (prefixCacheHeader) res.setHeader("X-Gemini-Prefix-Cache", prefixCacheHeader);
+        if (continuationTurn.status) res.setHeader("X-Gemini-Prefix-Cache", continuationTurn.status);
         if (Number.isSafeInteger(result.resolvedModeCategory)) res.setHeader("X-Native-Mode", String(result.resolvedModeCategory));
         if (result.thinkingLevel !== null && result.thinkingLevel !== undefined) res.setHeader("X-Thinking-Level", String(result.thinkingLevel));
       }
       await delivery.complete(result);
-      if (prefixCacheActive && !controller.signal.aborted && !outputIncomplete) {
-        const nextPrefixHash = continuationPlan?.computeNextPrefixHash({
-          role: "assistant",
-          content: result.content ?? "",
-          tool_calls: result.calls ?? [],
-        });
-        if (result.continuationHandle && nextPrefixHash && store.settings().prefixCacheEnabled === true) {
-          if (winningUsedDelta && lease && !leaseSettled) {
-            lease.commit({
-              nextPrefixHash,
-              nextContBytes: result.continuationHandle.bytes,
-              nextConvId: result.continuationHandle.conversationId,
-              savedWireBytes: winningSavedWireBytes,
-            });
-            leaseSettled = true;
-          } else if (winningShouldSeed && winningSeedGuard) {
-            continuationCache.commitSeed({
-              owner,
-              partition: cachePartition,
-              accountId,
-              nextPrefixHash,
-              contBytes: result.continuationHandle.bytes,
-              convId: result.continuationHandle.conversationId,
-              guard: winningSeedGuard,
-            });
-          }
-        } else if (lease && !leaseSettled) {
-          lease.invalidate();
-          leaseSettled = true;
-        }
-      }
+      continuationTurn.commit(result, { incomplete: outputIncomplete });
     } catch (error) {
       if (controller.signal.reason?.code === 'REQUEST_DEADLINE') {
         error = Object.assign(fault('NATIVE_TURN_TIMEOUT', 504), { nativeEvidence: error.nativeEvidence });
@@ -1022,11 +912,7 @@ export function createGateway({
       if (res.headersSent) status = res.statusCode;
       throw error;
     } finally {
-      if (lease && !leaseSettled) {
-        if (deltaAttemptedOnLease) lease.invalidate();
-        else lease.releaseWithoutCommit();
-        leaseSettled = true;
-      }
+      continuationTurn?.dispose();
       observeNative(diagnostic, 'finish', { status, errorCode, providerAttempts });
       if (grant) {
         releaseGrant();

@@ -10,10 +10,15 @@ import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../..
 import { decodeSubscription as defaultDecodeSubscription } from '../../src/gateway/subscription.mjs';
 import { identifyGoogleAccount as defaultIdentifyGoogleAccount } from '../../src/gateway/oauth-identity.mjs';
 import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.mjs';
+import { ContinuationCache } from '../../src/gateway/continuation-cache.mjs';
 import { resolveOAuthConfig } from '../pi/auth.js';
 import { PROVIDER_ID, PROVIDER_NAME, buildOpenCodeV2Models, isModelExcludedForTier } from './models.js';
 import { createOpenCodeFetch } from './fetch.js';
-import { resolveOpenCodeAcceptTerms, resolveOpenCodeStreamThoughts } from './auth.js';
+import {
+  resolveOpenCodeAcceptTerms,
+  resolveOpenCodePrefixCache,
+  resolveOpenCodeStreamThoughts,
+} from './auth.js';
 
 export const OPENCODE_V2_PLUGIN_ID = 'opencode-gemini-app';
 export const OPENCODE_V2_OAUTH_METHOD_ID = 'google-gemini-oauth';
@@ -420,6 +425,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
     env = process.env,
     acceptTerms = resolveOpenCodeAcceptTerms(env),
     streamThoughts = resolveOpenCodeStreamThoughts(env),
+    prefixCache = resolveOpenCodePrefixCache(env),
     startLoopbackLogin = defaultStartLoopbackLogin,
     refreshNativeCredential = defaultRefreshNativeCredential,
     acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
@@ -443,6 +449,13 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
       let activeTier = 'unknown';
       let appliedModelTier = 'unknown';
       let accountEpoch = 0;
+      const prefixCacheEnabled = Boolean(prefixCache);
+      const continuationCache = prefixCacheEnabled ? new ContinuationCache() : null;
+      const bumpAccountEpoch = () => {
+        const prev = accountEpoch;
+        accountEpoch++;
+        continuationCache?.evictByOwner(`oc:${prev}`);
+      };
       let switchGeneration = 0;
       let currentConnKey = null;
       let currentIdentity = null;
@@ -591,7 +604,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
               currentIdentity = snap.cred.refresh;
               forcedCred = null;
               tierState = { identity: null, tier: 'unknown' };
-              accountEpoch++;
+              bumpAccountEpoch();
             }
             const metaTier = verifiedMetaTier(snap.cred.metadata);
             if (metaTier) {
@@ -608,7 +621,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
               currentIdentity = null;
               forcedCred = null;
               tierState = { identity: null, tier: 'unknown' };
-              accountEpoch++;
+              bumpAccountEpoch();
             }
             activeTier = 'unknown';
           }
@@ -688,7 +701,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
             currentIdentity = null;
             forcedCred = null;
             tierState = { identity: null, tier: 'unknown' };
-            accountEpoch++;
+            bumpAccountEpoch();
           }
           activeTier = 'unknown';
           throw Object.assign(new Error('Google Gemini OAuth session is signed out. Connect Google Gemini in OpenCode to sign in.'), {
@@ -702,7 +715,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
           currentIdentity = cred.refresh;
           forcedCred = null;
           tierState = { identity: null, tier: 'unknown' };
-          accountEpoch++;
+          bumpAccountEpoch();
         }
         const activeEpoch = accountEpoch;
         const startGen = switchGeneration;
@@ -804,9 +817,12 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
       const openCodeFetch = createOpenCodeFetch({
         resolveAccessToken,
         getSubscriptionTier: () => activeTier,
+        getAccountEpoch: () => accountEpoch,
         ...(openTurn ? { openTurn } : {}),
         ...(uploadImages ? { uploadImages } : {}),
         streamThoughts: Boolean(streamThoughts),
+        prefixCache: prefixCacheEnabled,
+        ...(continuationCache ? { continuationCache } : {}),
         timeoutMs,
       });
 
@@ -816,6 +832,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
       const disposeAll = async () => {
         if (disposed) return;
         disposed = true;
+        continuationCache?.clear();
         eventAbort.abort(new Error('OpenCode V2 plugin unloaded'));
         for (const session of [...activeLoginSessions]) {
           try { session.close('PLUGIN_UNLOADED'); } catch {}

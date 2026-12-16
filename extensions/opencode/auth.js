@@ -13,6 +13,8 @@ import {
   quotaFailureCode,
   sortQuotaUsageRows,
 } from '../../src/gateway/quota.mjs';
+import { ContinuationCache } from '../../src/gateway/continuation-cache.mjs';
+import { parseOptInBooleanEnv } from '../../src/gateway/continuation-turn.mjs';
 import { resolveOAuthConfig, computeExpiresAtMs } from '../pi/auth.js';
 import { PROVIDER_ID, VIRTUAL_BASE_URL } from './models.js';
 import { createOpenCodeFetch } from './fetch.js';
@@ -85,10 +87,11 @@ export function resolveOpenCodeAcceptTerms(env = process.env) {
 }
 
 export function resolveOpenCodeStreamThoughts(env = process.env) {
-  const raw = typeof env?.GEMINI_OPENCODE_STREAM_THOUGHTS === 'string'
-    ? env.GEMINI_OPENCODE_STREAM_THOUGHTS.trim().toLowerCase()
-    : '';
-  return raw === '1' || raw === 'true';
+  return parseOptInBooleanEnv(env?.GEMINI_OPENCODE_STREAM_THOUGHTS);
+}
+
+export function resolveOpenCodePrefixCache(env = process.env) {
+  return parseOptInBooleanEnv(env?.GEMINI_OPENCODE_PREFIX_CACHE);
 }
 
 export function createOpenCodeAuthHook({
@@ -96,6 +99,7 @@ export function createOpenCodeAuthHook({
   env = process.env,
   acceptTerms = resolveOpenCodeAcceptTerms(env),
   streamThoughts = resolveOpenCodeStreamThoughts(env),
+  prefixCache = resolveOpenCodePrefixCache(env),
   startLoopbackLogin = defaultStartLoopbackLogin,
   refreshNativeCredential = defaultRefreshNativeCredential,
   acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
@@ -319,6 +323,11 @@ export function createOpenCodeAuthHook({
       typeof provider?.options?.streamThoughts === 'boolean'
         ? provider.options.streamThoughts
         : Boolean(streamThoughts);
+    const effectivePrefixCache =
+      typeof provider?.options?.prefixCache === 'boolean'
+        ? provider.options.prefixCache
+        : Boolean(prefixCache);
+    const continuationCache = effectivePrefixCache ? new ContinuationCache() : null;
 
     // Track in-memory credential, tier, and accountEpoch strictly per-loader so concurrent loaders
     // or account switches/logouts never cross-contaminate tiers, reuse stale tokens, or write back old accounts.
@@ -329,6 +338,11 @@ export function createOpenCodeAuthHook({
     };
     let tierState = { identity: null, tier: 'unknown' };
     let accountEpoch = 0;
+    const bumpAccountEpoch = () => {
+      const prev = accountEpoch;
+      accountEpoch++;
+      continuationCache?.evictByOwner(`oc:${prev}`);
+    };
     let inflightTierProbe = null;
     let inflightTierProbeIdentity = null;
 
@@ -339,7 +353,7 @@ export function createOpenCodeAuthHook({
         if (err?.code === 'OAUTH_LOGGED_OUT') {
           liveCred = null;
           tierState = { identity: null, tier: 'unknown' };
-          accountEpoch++;
+          bumpAccountEpoch();
         }
         throw err;
       }
@@ -382,7 +396,7 @@ export function createOpenCodeAuthHook({
         liveCred = null;
         tierState = { identity: null, tier: 'unknown' };
         displayTierState = { identity: null, tier: 'unknown' };
-        accountEpoch++;
+        bumpAccountEpoch();
         throw Object.assign(new Error('Google Gemini OAuth session is signed out. Run /connect to sign in again.'), {
           code: 'OAUTH_LOGGED_OUT',
           status: 401,
@@ -400,7 +414,7 @@ export function createOpenCodeAuthHook({
           expires: Number.isFinite(latest.expires) ? latest.expires : 0,
         };
         tierState = { identity: null, tier: 'unknown' };
-        accountEpoch++;
+        bumpAccountEpoch();
       } else if (latest.access && Number.isFinite(latest.expires) && latest.expires > liveCred.expires) {
         liveCred = {
           refresh: latest.refresh,
@@ -431,7 +445,7 @@ export function createOpenCodeAuthHook({
         if (err?.code === 'OAUTH_LOGGED_OUT') {
           liveCred = null;
           tierState = { identity: null, tier: 'unknown' };
-          accountEpoch++;
+          bumpAccountEpoch();
         }
         throw err;
       }
@@ -443,9 +457,12 @@ export function createOpenCodeAuthHook({
       fetch: createOpenCodeFetch({
         resolveAccessToken,
         getSubscriptionTier: () => tierState.tier,
+        getAccountEpoch: () => accountEpoch,
         ...(openTurn ? { openTurn } : {}),
         ...(uploadImages ? { uploadImages } : {}),
         streamThoughts: effectiveStreamThoughts,
+        prefixCache: effectivePrefixCache,
+        ...(continuationCache ? { continuationCache } : {}),
       }),
     };
   }

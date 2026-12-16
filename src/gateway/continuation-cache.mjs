@@ -60,7 +60,7 @@ function hashContinuationPrefix(policyHash, normalizedMessages) {
 
 /**
  * Shared single-source-of-truth planner for opt-in stateless-client Robin
- * continuation prefix caching (`temporaryChat: true`, Gateway Only).
+ * continuation prefix caching (`temporaryChat: true`, Gateway & standalone plugins).
  */
 export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   const ineligible = { eligible: false, canHit: false, canSeed: false, lastAssistantIdx: -1, prefixHash: null, deltaMessages: null, deltaPrompt: null, fullPromptChars: 0, deltaPromptChars: 0, computeNextPrefixHash: () => null };
@@ -97,8 +97,9 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   }
   if (lastAssistantIdx === body.messages.length - 1) return ineligible;
 
-  const policy = isCompiledToolPolicy(compiledPolicy)
-    ? compiledPolicy
+  const effectivePolicy = compiledPolicy ?? built?.policy;
+  const policy = isCompiledToolPolicy(effectivePolicy)
+    ? effectivePolicy
     : compileToolPolicy(body.tools ?? [], body.tool_choice ?? "auto");
   const serializedTools = getCompiledSerializedTools(policy) ?? "[]";
   const identities = body[RESPONSE_TOOL_IDENTITIES];
