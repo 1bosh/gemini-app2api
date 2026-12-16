@@ -136,7 +136,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
         properties: {
           query: {
             type: 'string',
-            description: 'Public web search query (max ~16 KiB).',
+            description: 'Public web search query (max 16 KiB by default; configurable via GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES).',
           },
           system: {
             type: 'string',

@@ -1266,7 +1266,7 @@ export function createMcpToolHandlers({
     const payload = normalizeGeminiSearchArgs(args);
     if (route.mode === CONNECTION_MODE_GATEWAY) {
       const res = await executeGatewayChat(payload, { gw: route.gateway, signal, timeoutMs: reqTimeoutMs });
-      if (!res.nativeSearch && (!Array.isArray(res.annotations) || res.annotations.length === 0)) {
+      if (res.nativeSearch ? res.nativeSearch.googleToolReported !== true : (!Array.isArray(res.annotations) || res.annotations.length === 0)) {
         throw Object.assign(
           new Error('Configured Gateway did not confirm native Google Search grounding (missing native_search metadata and citations); refusing ungrounded reply.'),
           { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },

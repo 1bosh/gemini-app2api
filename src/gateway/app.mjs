@@ -4,7 +4,12 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { TextDecoder } from "node:util";
 import * as protocol from "../native-provider.mjs";
-import { CANONICAL_BUILT, CANONICAL_PROMPT_CHARS, CANONICAL_IMAGE_COUNT } from "../openai-contract.mjs";
+import {
+  CANONICAL_BUILT,
+  CANONICAL_PROMPT_CHARS,
+  CANONICAL_IMAGE_COUNT,
+  resolveNativeSearchMaxPromptBytes,
+} from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { Security } from "./security.mjs";
 import { openDirectTurn } from "./native-transport.mjs";
@@ -393,8 +398,12 @@ export function createGateway({
   downgradeBackoffRetries = undefined,
   downgradeBackoffScheduleMs = DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS,
   downgradeBackoffJitter = 0.15,
+  nativeSearchMaxPromptBytes = undefined,
 } = {}) {
   if (!store) throw new TypeError("store required");
+  const effectiveNativeSearchMaxPromptBytes = resolveNativeSearchMaxPromptBytes(
+    nativeSearchMaxPromptBytes ?? process.env.GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES,
+  );
   if (queueWaitMs !== undefined && (!Number.isSafeInteger(queueWaitMs) || (queueWaitMs !== 0 && (queueWaitMs < 100 || queueWaitMs > 90000)))) {
     throw fault("INVALID_QUEUE_WAIT_MS");
   }
@@ -613,8 +622,15 @@ export function createGateway({
       canonical =
         preNormalized ??
         (route === "responses"
-          ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
-          : protocol.normalizeChatRequest(body, { maxImages }));
+          ? protocol.normalizeResponsesRequest(body, {
+              maxImages,
+              nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
+              includePrompts: false,
+            }).body
+          : protocol.normalizeChatRequest(body, {
+              maxImages,
+              nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
+            }));
       if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
         Array.isArray(message.content) && message.content.some(part =>
           part.type === "image_url" && /^https?:/i.test(part.image_url.url))))
@@ -771,6 +787,7 @@ export function createGateway({
           ...context,
           timeoutMs: settings.timeoutMs,
           preNormalized: true,
+          nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
           incrementalOutput: true,
           deferToolCalls: true,
           outputMode: outputStreaming ? 'stream' : 'buffered',
@@ -1883,8 +1900,15 @@ export function createGateway({
           }
           const maxImages = effectiveMaxImages(settings);
           const canonical = route === 'responses'
-            ? protocol.normalizeResponsesRequest(body, { maxImages, includePrompts: false }).body
-            : protocol.normalizeChatRequest(body, { maxImages });
+            ? protocol.normalizeResponsesRequest(body, {
+                maxImages,
+                nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
+                includePrompts: false,
+              }).body
+            : protocol.normalizeChatRequest(body, {
+                maxImages,
+                nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
+              });
           if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
             Array.isArray(message.content) && message.content.some(part =>
               part.type === "image_url" && /^https?:/i.test(part.image_url.url)))) {

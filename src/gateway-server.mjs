@@ -12,6 +12,7 @@ import {
   fault,
 } from "./gateway/state.mjs";
 import { createGateway, parseProbeHosts } from "./gateway/app.mjs";
+import { resolveNativeSearchMaxPromptBytes } from "./openai-contract.mjs";
 import { loadLocalEnvironment } from "./gateway/environment.mjs";
 import { parseRoutingAccountIds } from './gateway/routing-policy.mjs';
 
@@ -47,6 +48,7 @@ try {
   const queueWaitMsDefault = parseQueueWaitMsEnv(process.env.GATEWAY_QUEUE_WAIT_MS);
   const queueMaxPendingDefault = parseQueueMaxPendingEnv(process.env.GATEWAY_QUEUE_MAX_PENDING);
   const downgradeBackoffRetriesDefault = parseDowngradeBackoffRetriesEnv(process.env.GATEWAY_DOWNGRADE_BACKOFF_RETRIES);
+  const nativeSearchMaxPromptBytes = resolveNativeSearchMaxPromptBytes(process.env.GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES);
   store = new StateStore({
     nativeYoutubeDefault,
     prefixCacheDefault,
@@ -131,6 +133,7 @@ try {
     probeHosts,
     callbackPort,
     callbackHost,
+    nativeSearchMaxPromptBytes,
   });
   const origin = await app.listen(settings);
   let stopping = false;

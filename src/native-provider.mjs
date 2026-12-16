@@ -237,7 +237,19 @@ export class NativeDirectProvider {
     });
   }
 
-  buildTurn(body) { return buildCanonicalPrompt(normalizeChatRequest(body, { allowAutoModel: this.allowAutoModel })); }
+  buildTurn(body, { nativeSearchMaxPromptBytes } = {}) {
+    return buildCanonicalPrompt(
+      normalizeChatRequest(body, {
+        allowAutoModel: this.allowAutoModel,
+        ...(nativeSearchMaxPromptBytes !== undefined ? { nativeSearchMaxPromptBytes } : {}),
+      }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      nativeSearchMaxPromptBytes,
+    );
+  }
 
   async runNativeSearch(accountId, body, onDelta, context) {
     return this.runNativeTool(accountId, body, onDelta, context);
@@ -254,10 +266,14 @@ export class NativeDirectProvider {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) fail('INVALID_TIMEOUT', 400);
     const body =
       context.preNormalized === true &&
-      canonicalChatBody?.[CANONICAL_BUILT]?.allowAutoModel === this.allowAutoModel
+      canonicalChatBody?.[CANONICAL_BUILT]?.allowAutoModel === this.allowAutoModel &&
+      (!canonicalChatBody.native_search ||
+        context.nativeSearchMaxPromptBytes === undefined ||
+        canonicalChatBody?.[CANONICAL_BUILT]?.nativeSearchMaxPromptBytes === context.nativeSearchMaxPromptBytes)
         ? canonicalChatBody
         : normalizeChatRequest(canonicalChatBody, {
             allowAutoModel: this.allowAutoModel,
+            ...(context.nativeSearchMaxPromptBytes !== undefined ? { nativeSearchMaxPromptBytes: context.nativeSearchMaxPromptBytes } : {}),
             ...(context.imageCache ? { _imageCache: context.imageCache } : {}),
           });
     if (body.native_search) return this.runNativeSearch(accountId, body, onDelta, { ...context, timeoutMs });
@@ -306,8 +322,9 @@ export class NativeDirectProvider {
     };
     if (allowTextSnapshotReplacement && body.tools.length) fail('NATIVE_TEXT_SNAPSHOT_TOOLS_FORBIDDEN', 400);
     const built = body[CANONICAL_BUILT];
+    const effectiveSearchMaxBytes = context.nativeSearchMaxPromptBytes ?? built?.nativeSearchMaxPromptBytes;
     const policy = isCompiledToolPolicy(built?.policy) ? built.policy : compileToolPolicy(body.tools, body.tool_choice);
-    let { messages, images } = built ?? buildCanonicalPrompt(body, undefined, undefined, policy);
+    let { messages, images } = built ?? buildCanonicalPrompt(body, undefined, undefined, policy, undefined, effectiveSearchMaxBytes);
     const continuationRequest = context.continuation && Buffer.isBuffer(context.continuation.bytes) && typeof context.continuation.expectedConvId === 'string' && context.continuation.expectedConvId.length > 0
       ? context.continuation
       : null;
@@ -512,7 +529,7 @@ export class NativeDirectProvider {
         } finally {
           observeNative(context.timing, 'imageDownload', performance.now() - downloadStart);
         }
-        ({ messages, images } = buildCanonicalPrompt(body, images, undefined, policy));
+        ({ messages, images } = buildCanonicalPrompt(body, images, undefined, policy, undefined, effectiveSearchMaxBytes));
         messages = appendRecovery(messages);
       }
       phase = 'auth';
@@ -1126,7 +1143,12 @@ export class NativeDirectProvider {
    * gateway calls normalizer -> runTurn -> writer itself. */
   async executeChatCompletion(accountId, payload, res, context = {}) {
     try {
-      const body = normalizeChatRequest(payload);
+      const body = normalizeChatRequest(
+        payload,
+        context.nativeSearchMaxPromptBytes !== undefined
+          ? { nativeSearchMaxPromptBytes: context.nativeSearchMaxPromptBytes }
+          : undefined,
+      );
       const result = await this.runTurn(accountId, body, () => {}, context);
       writeChatResponse(res, result, { stream: body.stream, includeUsage: body.stream_options?.include_usage ?? false });
     } catch (error) {
