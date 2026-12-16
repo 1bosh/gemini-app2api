@@ -39,7 +39,8 @@ import {
   normalizeGeminiGenerateMusicArgs,
   normalizeGeminiGenerateVideoArgs,
   formatMcpCitationsMarkdown,
-  formatGatewayPoolQuotaSummary,
+  buildGatewayPoolQuotaSummary,
+  formatGatewayPoolQuotaText,
   jsonRpcError,
 } from './mcp-core.mjs';
 import {
@@ -2459,11 +2460,12 @@ export function createGateway({
                 };
               }
               if (name === "gemini_quota") {
-                const text = formatGatewayPoolQuotaSummary({
+                const structuredContent = buildGatewayPoolQuotaSummary({
                   overviewData: overview(),
                   accountsList: accounts.list(),
                 });
-                return { content: [{ type: "text", text }] };
+                const text = formatGatewayPoolQuotaText(structuredContent);
+                return { content: [{ type: "text", text }], structuredContent };
               }
               return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
             } catch (err) {

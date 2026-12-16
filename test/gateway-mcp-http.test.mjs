@@ -309,11 +309,38 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
     body: { jsonrpc: '2.0', id: 101, method: 'ping' },
   })).status, 200);
 
-  // 12. gemini_quota distinguishes usageRows snapshots (remainingPercent: null) from "none recorded yet"
+  // 12. gemini_quota emits per-tier structuredContent + usageRows windows without blending tiers
+  f.store.data.accounts[0].subscription = {
+    source: 'official',
+    provider: 'google-robin',
+    rpc: 'GetUserStatus',
+    status: 'ok',
+    nativeTier: 2,
+  };
   f.store.data.accounts[0].quota = {
     source: 'official',
+    provider: 'google-robin',
+    status: 'ok',
     remainingPercent: null,
-    usageRows: [{ label: 'Weekly limit', providerPercent: 32, percentMeaning: 'used' }],
+    usageRows: [
+      { label: 'Weekly limit', providerPercent: 32, percentMeaning: 'used' },
+      { label: 'Current usage', providerPercent: 10, percentMeaning: 'used' },
+    ],
+    updatedAt: new Date().toISOString(),
+  };
+  f.store.data.accounts[1].subscription = {
+    source: 'official',
+    provider: 'google-robin',
+    rpc: 'GetUserStatus',
+    status: 'ok',
+    nativeTier: 4,
+  };
+  f.store.data.accounts[1].quota = {
+    source: 'official',
+    provider: 'google-robin',
+    status: 'ok',
+    remainingPercent: null,
+    usageRows: [{ label: 'Current usage', providerPercent: 0, percentMeaning: 'used' }],
     updatedAt: new Date().toISOString(),
   };
   f.store.save();
@@ -321,7 +348,19 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
     method: 'POST',
     body: { jsonrpc: '2.0', id: 102, method: 'tools/call', params: { name: 'gemini_quota', arguments: {} } },
   })).json();
-  assert.match(rowQuotaBody.result.content[0].text, /1 account\(s\) recorded/);
+  assert.match(rowQuotaBody.result.content[0].text, /2 account\(s\) recorded/);
+  assert.match(rowQuotaBody.result.content[0].text, /Quota \[pro\].*Current usage 90% left, Weekly limit 68% left/);
+  assert.match(rowQuotaBody.result.content[0].text, /Quota \[plus\].*Current usage 100% left/);
+  assert.doesNotMatch(rowQuotaBody.result.content[0].text, /avg across 2 account/);
+  const sc = rowQuotaBody.result.structuredContent;
+  assert.equal(sc.snapshotCount, 2);
+  assert.deepEqual(sc.tiers.map((t) => t.tier), ['pro', 'plus']);
+  assert.equal(sc.tiers[0].windows[0].label, 'Current usage');
+  assert.equal(sc.tiers[0].windows[0].avgRemainingPercent, 90);
+  assert.equal(sc.tiers[0].windows[1].label, 'Weekly limit');
+  assert.equal(sc.tiers[0].windows[1].avgRemainingPercent, 68);
+  assert.equal(sc.tiers[1].windows[0].avgRemainingPercent, 100);
+  assert.equal(JSON.stringify(sc).includes('@'), false);
 
   // 13. Gateway POST /mcp preserves -32601 Method not found for resources/list and resources/read (standalone UI stays isolated)
   const gwResList = await (await f.api('/mcp', {

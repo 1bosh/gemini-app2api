@@ -288,6 +288,57 @@ async function requestGatewayJson({
   }
 }
 
+function sanitizeStructuredPoolQuota(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.ready !== 'boolean' || !Array.isArray(raw.tiers)) return null;
+  const clampPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
+  const nonNegInt = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
+  const tiers = raw.tiers
+    .filter((item) => item && typeof item === 'object' && typeof item.tier === 'string' && item.tier.trim())
+    .slice(0, 16)
+    .map((item) => {
+      const windows = Array.isArray(item.windows)
+        ? item.windows
+            .filter((w) => w && typeof w === 'object' && typeof w.label === 'string' && clampPct(w.avgRemainingPercent) !== null)
+            .slice(0, 16)
+            .map((w) => {
+              const avg = clampPct(w.avgRemainingPercent);
+              const rawMin = clampPct(w.minRemainingPercent);
+              const rawMax = clampPct(w.maxRemainingPercent);
+              return {
+                label: w.label.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 64) || 'Usage window',
+                accountCount: Math.max(1, nonNegInt(w.accountCount)),
+                avgRemainingPercent: avg,
+                minRemainingPercent: rawMin === null ? avg : Math.min(avg, rawMin),
+                maxRemainingPercent: rawMax === null ? avg : Math.max(avg, rawMax),
+              };
+            })
+        : [];
+      const remAvg = clampPct(item.remainingPercentAvg);
+      const rawRemMin = clampPct(item.remainingPercentMin);
+      return {
+        tier: item.tier.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase().slice(0, 32) || 'unknown',
+        accountCount: nonNegInt(item.accountCount),
+        snapshotCount: nonNegInt(item.snapshotCount),
+        windows,
+        remainingPercentAvg: remAvg,
+        remainingPercentMin: remAvg === null ? null : (rawRemMin === null ? remAvg : Math.min(remAvg, rawRemMin)),
+        remainingPercentCount: nonNegInt(item.remainingPercentCount),
+      };
+    });
+  return {
+    version: typeof raw.version === 'string' ? raw.version.replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, 32) || null : null,
+    ready: raw.ready,
+    eligibleAccounts: nonNegInt(raw.eligibleAccounts),
+    totalAccounts: nonNegInt(raw.totalAccounts),
+    verifiedAccounts: nonNegInt(raw.verifiedAccounts),
+    snapshotCount: nonNegInt(raw.snapshotCount),
+    subscriptionTiers: tiers.length ? tiers.map((t) => `${t.tier}: ${t.accountCount}`).join(', ') : null,
+    tiers,
+    snapshotNote: null,
+  };
+}
+
 export function parseGatewayPoolQuotaSummary(rawText) {
   const text = typeof rawText === 'string' ? rawText.trim() : '';
   const lines = text ? text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
@@ -297,8 +348,6 @@ export function parseGatewayPoolQuotaSummary(rawText) {
   let totalAccounts = null;
   let verifiedAccounts = null;
   let subscriptionTiers = null;
-  let avgRemainingPercent = null;
-  let avgRemainingAccountCount = null;
   let snapshotNote = null;
 
   for (const line of lines) {
@@ -324,12 +373,6 @@ export function parseGatewayPoolQuotaSummary(rawText) {
       subscriptionTiers = tiersMatch[1].trim();
       continue;
     }
-    const avgMatch = line.match(/^-\s*Saved remaining quota \(avg across (\d+) account\(s\)\):\s*(\d+)%/i);
-    if (avgMatch) {
-      avgRemainingAccountCount = Number.parseInt(avgMatch[1], 10);
-      avgRemainingPercent = Math.max(0, Math.min(100, Number.parseInt(avgMatch[2], 10)));
-      continue;
-    }
     const snapMatch = line.match(/^-\s*Saved quota snapshots:\s*(.+)$/i);
     if (snapMatch) {
       snapshotNote = snapMatch[1].trim();
@@ -342,9 +385,9 @@ export function parseGatewayPoolQuotaSummary(rawText) {
     eligibleAccounts,
     totalAccounts,
     verifiedAccounts,
+    snapshotCount: null,
     subscriptionTiers,
-    avgRemainingPercent,
-    avgRemainingAccountCount,
+    tiers: [],
     snapshotNote,
   };
 }
@@ -470,9 +513,10 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
         status: 502,
       });
     }
+    const structured = sanitizeStructuredPoolQuota(result?.structuredContent);
     return {
       text,
-      parsed: parseGatewayPoolQuotaSummary(text),
+      parsed: structured || parseGatewayPoolQuotaSummary(text),
     };
   }
 
@@ -481,6 +525,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     let quota = null;
     let mcpAvailable = false;
     let mcpNote = null;
+    let mcpErrorCode = null;
     try {
       quota = await fetchPoolQuota({ url, apiKey, signal, timeoutMs });
       mcpAvailable = true;
@@ -488,11 +533,14 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       if (signal?.aborted) throw err;
       if (err?.code === 'GATEWAY_AUTH_FAILED') throw err;
       mcpAvailable = false;
+      mcpErrorCode = err?.code || null;
       mcpNote = err?.message || 'Pool quota summary (/mcp) unavailable on this gateway.';
     }
+    const isGeminiApp2Api = mcpAvailable || mcpErrorCode === 'GATEWAY_MCP_DISABLED';
     return {
       ok: true,
       url: normalizeGatewayUrl(url),
+      gatewayKind: isGeminiApp2Api ? 'gemini-app2api' : 'openai-compatible',
       models,
       mcpAvailable,
       mcpNote,
@@ -536,6 +584,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       toolCalls,
       model: typeof data?.model === 'string' && data.model ? data.model : body.model,
       annotations: Array.isArray(msg?.annotations) ? msg.annotations : [],
+      ...(data?.native_search ? { nativeSearch: data.native_search } : {}),
       ...(data?.native_youtube ? { nativeYoutube: data.native_youtube } : {}),
       usage: data?.usage ?? null,
       incomplete,

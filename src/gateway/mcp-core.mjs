@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { MODEL_SPECS, canonicalModel, isNativeYoutubeModeAllowed, extractPublicYouTubeVideoId } from '../openai-contract.mjs';
 import { decodeDocumentDataUrl, decodeImageDataUrl } from '../image-input.mjs';
+import { sortQuotaUsageRows } from './quota.mjs';
 import {
   IMAGE_GEN_ASPECT_RATIOS,
   MAX_IMAGE_GEN_REFERENCE_IMAGES,
@@ -943,49 +944,174 @@ export function createCaptureResponse() {
   return res;
 }
 
-/** Sanitized pool-level quota summary for Gateway POST /mcp (never exposes emails, labels, tokens, or account IDs). */
-export function formatGatewayPoolQuotaSummary({ overviewData, accountsList = [] } = {}) {
+const TIER_SORT_ORDER = Object.freeze({
+  ultra_neon: 0,
+  ultra: 1,
+  pro: 2,
+  plus: 3,
+  free: 4,
+  unknown: 5,
+});
+
+function tierSortRank(tier) {
+  return Object.hasOwn(TIER_SORT_ORDER, tier) ? TIER_SORT_ORDER[tier] : 99;
+}
+
+function normalizeQuotaWindowKey(rawLabel) {
+  return typeof rawLabel === 'string'
+    ? rawLabel.normalize('NFKC').trim().toLowerCase().replace(/[\s_-]+/g, ' ')
+    : '';
+}
+
+function remainingPercentFromUsageRow(row) {
+  const pct = row?.providerPercent;
+  if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 100) return null;
+  const remaining = row?.percentMeaning === 'remaining' ? pct : 100 - pct;
+  return Math.max(0, Math.min(100, Math.round(remaining)));
+}
+
+/** Sanitized structured per-tier pool quota summary for Gateway POST /mcp.
+ * Never blends different subscription tiers into one average, and never exposes
+ * emails, labels, tokens, or account IDs.
+ */
+export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] } = {}) {
   const avail = overviewData?.availability || {};
-  const tierCounts = new Map();
-  let remainingKnown = 0;
-  let remainingSum = 0;
+  const tierGroups = new Map();
   let snapshotCount = 0;
-  let usageRowsAccountCount = 0;
+
   for (const acc of accountsList) {
-    const tier = acc?.subscription?.tier || 'unknown';
-    tierCounts.set(tier, (tierCounts.get(tier) || 0) + 1);
+    const rawTier = typeof acc?.subscription?.tier === 'string' && acc.subscription.tier.trim()
+      ? acc.subscription.tier.trim().toLowerCase()
+      : 'unknown';
+    let group = tierGroups.get(rawTier);
+    if (!group) {
+      group = {
+        tier: rawTier,
+        accountCount: 0,
+        snapshotCount: 0,
+        windowsByKey: new Map(),
+        remainingSum: 0,
+        remainingCount: 0,
+        remainingMin: null,
+      };
+      tierGroups.set(rawTier, group);
+    }
+    group.accountCount += 1;
+
     const q = acc?.quota;
     const pct = q?.remainingPercent;
-    const hasRows = Array.isArray(q?.usageRows) && q.usageRows.length > 0;
+    const usageRows = Array.isArray(q?.usageRows) ? q.usageRows : [];
+    const hasRows = usageRows.length > 0;
     const hasBudgets = Array.isArray(q?.budgets) && q.budgets.length > 0;
-    const hasOfficialSnapshot = Boolean(q && (typeof pct === 'number' || hasRows || hasBudgets || q.source === 'official'));
-    if (hasOfficialSnapshot) snapshotCount++;
-    if (hasRows || hasBudgets) usageRowsAccountCount++;
-    if (typeof pct === 'number' && Number.isFinite(pct)) {
-      remainingKnown++;
-      remainingSum += pct;
+    const hasNumericRemaining = typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 && pct <= 100;
+    const hasOfficialSnapshot = Boolean(q && (hasNumericRemaining || hasRows || hasBudgets || q.source === 'official'));
+    if (hasOfficialSnapshot) {
+      snapshotCount += 1;
+      group.snapshotCount += 1;
+    }
+
+    if (hasRows) {
+      const seenWindowKeysForAccount = new Set();
+      for (const row of sortQuotaUsageRows(usageRows)) {
+        const rem = remainingPercentFromUsageRow(row);
+        if (rem === null) continue;
+        const rawLabel = typeof row?.label === 'string'
+          ? row.label.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 64)
+          : '';
+        const label = rawLabel || 'Usage window';
+        const key = normalizeQuotaWindowKey(label) || 'usage window';
+        if (seenWindowKeysForAccount.has(key)) continue;
+        seenWindowKeysForAccount.add(key);
+        let win = group.windowsByKey.get(key);
+        if (!win) {
+          win = { label, sum: 0, count: 0, min: rem, max: rem };
+          group.windowsByKey.set(key, win);
+        }
+        win.sum += rem;
+        win.count += 1;
+        if (rem < win.min) win.min = rem;
+        if (rem > win.max) win.max = rem;
+      }
+    }
+
+    if (hasNumericRemaining) {
+      const rounded = Math.max(0, Math.min(100, Math.round(pct)));
+      group.remainingSum += rounded;
+      group.remainingCount += 1;
+      group.remainingMin = group.remainingMin === null ? rounded : Math.min(group.remainingMin, rounded);
     }
   }
+
+  const tiers = [...tierGroups.values()]
+    .sort((a, b) => (tierSortRank(a.tier) - tierSortRank(b.tier)) || a.tier.localeCompare(b.tier))
+    .map((group) => {
+      const rawWindows = [...group.windowsByKey.values()].map((win) => ({
+        label: win.label,
+        accountCount: win.count,
+        avgRemainingPercent: Math.round(win.sum / win.count),
+        minRemainingPercent: win.min,
+        maxRemainingPercent: win.max,
+      }));
+      const windows = sortQuotaUsageRows(rawWindows).slice(0, 16);
+      return {
+        tier: group.tier,
+        accountCount: group.accountCount,
+        snapshotCount: group.snapshotCount,
+        windows,
+        remainingPercentAvg: group.remainingCount > 0 ? Math.round(group.remainingSum / group.remainingCount) : null,
+        remainingPercentMin: group.remainingMin,
+        remainingPercentCount: group.remainingCount,
+      };
+    });
+
+  return {
+    version: typeof overviewData?.version === 'string' && overviewData.version ? overviewData.version : 'unknown',
+    ready: Boolean(overviewData?.ready),
+    eligibleAccounts: Number.isFinite(avail.eligibleAccounts) ? avail.eligibleAccounts : 0,
+    totalAccounts: accountsList.length,
+    verifiedAccounts: Number.isFinite(avail.verifiedAccounts) ? avail.verifiedAccounts : 0,
+    snapshotCount,
+    tiers,
+  };
+}
+
+/** Format an already-built sanitized pool summary into human-readable text. */
+export function formatGatewayPoolQuotaText(summary) {
   const lines = [
-    `Gemini App2API Pool Status (v${overviewData?.version || 'unknown'})`,
-    `- Ready: ${overviewData?.ready ? 'yes' : 'no'}`,
-    `- Eligible accounts: ${avail.eligibleAccounts ?? 0} / ${accountsList.length} total (${avail.verifiedAccounts ?? 0} verified)`,
+    `Gemini App2API Pool Status (v${summary.version})`,
+    `- Ready: ${summary.ready ? 'yes' : 'no'}`,
+    `- Eligible accounts: ${summary.eligibleAccounts} / ${summary.totalAccounts} total (${summary.verifiedAccounts} verified)`,
   ];
-  if (tierCounts.size) {
-    const tiers = [...tierCounts.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, n]) => `${k}: ${n}`)
-      .join(', ');
-    lines.push(`- Subscription tiers: ${tiers}`);
+  if (summary.tiers.length) {
+    lines.push(`- Subscription tiers: ${summary.tiers.map((t) => `${t.tier}: ${t.accountCount}`).join(', ')}`);
   }
-  if (remainingKnown > 0) {
-    lines.push(`- Saved remaining quota (avg across ${remainingKnown} account(s)): ${Math.round(remainingSum / remainingKnown)}%`);
-  } else if (snapshotCount > 0) {
-    lines.push(
-      `- Saved quota snapshots: ${snapshotCount} account(s) recorded${usageRowsAccountCount ? ` (${usageRowsAccountCount} with detailed usage windows/budgets, not reducible to a single percentage; inspect in /admin Accounts)` : ''}`,
-    );
+  if (summary.snapshotCount > 0) {
+    lines.push(`- Saved quota snapshots: ${summary.snapshotCount} account(s) recorded`);
+    for (const t of summary.tiers) {
+      if (t.windows.length > 0) {
+        const winParts = t.windows.map((w) => {
+          const cov = w.accountCount < t.accountCount ? ` [${w.accountCount}/${t.accountCount}]` : '';
+          return w.accountCount > 1
+            ? `${w.label}${cov} avg ${w.avgRemainingPercent}% (min ${w.minRemainingPercent}%)`
+            : `${w.label}${cov} ${w.avgRemainingPercent}% left`;
+        });
+        const tierCov = t.snapshotCount < t.accountCount ? `${t.snapshotCount}/${t.accountCount} acc` : `${t.snapshotCount} acc`;
+        lines.push(`- Quota [${t.tier}] (${tierCov}): ${winParts.join(', ')}`);
+      } else if (t.remainingPercentCount > 0) {
+        const tierCov = t.remainingPercentCount < t.accountCount ? `${t.remainingPercentCount}/${t.accountCount} acc` : `${t.remainingPercentCount} acc`;
+        const remPart = t.remainingPercentCount > 1
+          ? `avg ${t.remainingPercentAvg}% (min ${t.remainingPercentMin}%)`
+          : `${t.remainingPercentAvg}% left`;
+        lines.push(`- Quota [${t.tier}] (${tierCov}): ${remPart}`);
+      }
+    }
   } else {
     lines.push('- Saved quota snapshots: none recorded yet (refresh in /admin Accounts to fetch live Google usage)');
   }
   return lines.join('\n');
+}
+
+/** Sanitized pool-level quota summary text for Gateway POST /mcp (per-tier breakdown, never blending tiers). */
+export function formatGatewayPoolQuotaSummary({ overviewData, accountsList = [] } = {}) {
+  return formatGatewayPoolQuotaText(buildGatewayPoolQuotaSummary({ overviewData, accountsList }));
 }

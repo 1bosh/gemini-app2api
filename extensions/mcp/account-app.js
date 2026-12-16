@@ -509,9 +509,59 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': 'Gateway 连接',
   }),
   gatewayBadge: Object.freeze({
-    en: 'Multi-account pool',
-    'zh-HK': '多帳號池',
-    'zh-CN': '多账号池',
+    en: 'Pool / OpenAI /v1',
+    'zh-HK': '多帳號池 / OpenAI /v1',
+    'zh-CN': '多账号池 / OpenAI /v1',
+  }),
+  gatewayKindNative: Object.freeze({
+    en: 'gemini-app2api Pool',
+    'zh-HK': 'gemini-app2api 多帳號池',
+    'zh-CN': 'gemini-app2api 多账号池',
+  }),
+  gatewayKindOpenAi: Object.freeze({
+    en: 'OpenAI /v1 Endpoint',
+    'zh-HK': 'OpenAI /v1 相容端點',
+    'zh-CN': 'OpenAI /v1 兼容端点',
+  }),
+  gatewayOpenAiCompatNote: Object.freeze({
+    en: 'Connected as an OpenAI-compatible /v1 endpoint (supports ask & Worker subagent, plus compatible /v1/images/generations). Pool quota, Search, YouTube, Music, and Video require a gemini-app2api Gateway.',
+    'zh-HK': '目前已連線為 OpenAI /v1 相容端點（支援對話、Worker 子代理及相容之圖片生成）。帳號池額度、搜尋、YouTube、音樂與影片功能須連線至 gemini-app2api Gateway。',
+    'zh-CN': '当前已连接为 OpenAI /v1 兼容端点（支持对话、Worker 子代理及兼容的生图接口）。账号池额度、搜索、YouTube、音乐与视频功能需连接 gemini-app2api Gateway。',
+  }),
+  gatewayTierAccounts: Object.freeze({
+    en: '{count} acc',
+    'zh-HK': '{count} 個帳號',
+    'zh-CN': '{count} 个账号',
+  }),
+  gatewayTierAccountsPartial: Object.freeze({
+    en: '{total} acc ({snaps} recorded)',
+    'zh-HK': '{total} 個帳號（{snaps} 個已記錄）',
+    'zh-CN': '{total} 个账号（{snaps} 个已记录）',
+  }),
+  gatewayTierNonPctSnapshot: Object.freeze({
+    en: 'Quota snapshot recorded (inspect in Gateway /admin)',
+    'zh-HK': '已記錄額度快照（請於 Gateway /admin 檢視詳情）',
+    'zh-CN': '已记录额度快照（请在 Gateway /admin 查看详情）',
+  }),
+  gatewayTierAvgMin: Object.freeze({
+    en: 'avg {avg}% · min {min}%',
+    'zh-HK': '平均 {avg}% · 最低 {min}%',
+    'zh-CN': '平均 {avg}% · 最低 {min}%',
+  }),
+  gatewayTierNoSnapshot: Object.freeze({
+    en: 'No saved quota snapshot yet',
+    'zh-HK': '尚未記錄額度快照',
+    'zh-CN': '尚未记录额度快照',
+  }),
+  gatewayNoSnapshotsHint: Object.freeze({
+    en: 'No quota snapshots recorded yet. Refresh accounts in Gateway /admin to view per-tier usage.',
+    'zh-HK': '尚未記錄任何額度快照，請於 Gateway /admin 帳號頁重新整理後再檢視各方案用量。',
+    'zh-CN': '尚未记录任何额度快照，请在 Gateway /admin 账号页刷新后再查看各方案用量。',
+  }),
+  workerAutoGatewayDefaultResolved: Object.freeze({
+    en: 'Auto (Gateway: {model})',
+    'zh-HK': '自動（Gateway：{model}）',
+    'zh-CN': '自动（Gateway：{model}）',
   }),
   gatewayIntro: Object.freeze({
     en: 'Connect to a local or remote gemini-app2api Gateway (or compatible OpenAI /v1 endpoint) to share its multi-account pool, automatic failover, and quota.',
@@ -602,16 +652,6 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     en: 'Subscription tiers',
     'zh-HK': '訂閱方案分佈',
     'zh-CN': '订阅方案分布',
-  }),
-  gatewayPoolAvgRemaining: Object.freeze({
-    en: 'Pool avg remaining ({count} acc)',
-    'zh-HK': '帳號池平均剩餘額度（{count} 個帳號）',
-    'zh-CN': '账号池平均剩余额度（{count} 个账号）',
-  }),
-  gatewayPoolAvgRemainingPlain: Object.freeze({
-    en: 'Pool avg remaining',
-    'zh-HK': '帳號池平均剩餘額度',
-    'zh-CN': '账号池平均剩余额度',
   }),
   gatewayClickRefresh: Object.freeze({
     en: 'Click Test or Refresh to check Gateway connection and pool status.',
@@ -971,6 +1011,28 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   }
   .gw-metric-label { color: var(--fg-muted); font-weight: 500; }
   .gw-metric-val { font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; text-align: right; }
+  .tier-quota-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .tier-quota-group {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+  }
+  .tier-quota-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .tier-quota-name { font-weight: 650; color: var(--fg); }
   .foot { font-size: 11px; color: var(--fg-faint); line-height: 1.45; }
   .account-identity {
     display: flex;
@@ -1223,11 +1285,13 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       url: null,
       hasApiKey: false,
       apiKeyMask: null,
+      defaultModel: 'auto',
+      autoResolvedModel: null,
       connected: false,
+      gatewayKind: null,
       models: [],
       mcpAvailable: null,
       mcpNote: null,
-      quotaText: null,
       quotaParsed: null,
       quotaUpdatedAt: null,
       error: null,
@@ -1546,11 +1610,15 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         url: typeof data.gateway.url === 'string' && data.gateway.url ? data.gateway.url : null,
         hasApiKey: Boolean(data.gateway.hasApiKey),
         apiKeyMask: typeof data.gateway.apiKeyMask === 'string' && data.gateway.apiKeyMask ? data.gateway.apiKeyMask : null,
+        defaultModel: typeof data.gateway.defaultModel === 'string' && data.gateway.defaultModel ? data.gateway.defaultModel : 'auto',
+        autoResolvedModel: typeof data.gateway.autoResolvedModel === 'string' && data.gateway.autoResolvedModel ? data.gateway.autoResolvedModel : null,
         connected: Boolean(data.gateway.connected),
+        gatewayKind: data.gateway.gatewayKind === 'gemini-app2api' || data.gateway.gatewayKind === 'openai-compatible'
+          ? data.gateway.gatewayKind
+          : null,
         models: Array.isArray(data.gateway.models) ? data.gateway.models : [],
         mcpAvailable: typeof data.gateway.mcpAvailable === 'boolean' ? data.gateway.mcpAvailable : null,
         mcpNote: typeof data.gateway.mcpNote === 'string' && data.gateway.mcpNote ? data.gateway.mcpNote : null,
-        quotaText: typeof data.gateway.quotaText === 'string' && data.gateway.quotaText ? data.gateway.quotaText : null,
         quotaParsed: data.gateway.quotaParsed && typeof data.gateway.quotaParsed === 'object' ? data.gateway.quotaParsed : null,
         quotaUpdatedAt: typeof data.gateway.quotaUpdatedAt === 'string' && data.gateway.quotaUpdatedAt ? data.gateway.quotaUpdatedAt : null,
         error: typeof data.gateway.error === 'string' && data.gateway.error ? data.gateway.error : null,
@@ -2025,10 +2093,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     );
   }
 
-  function sameGatewayHost(a, b) {
+  function sameGatewayOrigin(a, b) {
     if (!a || !b) return false;
     try {
-      return new URL(a).hostname.toLowerCase() === new URL(b).hostname.toLowerCase();
+      return new URL(a).origin === new URL(b).origin;
     } catch {
       return false;
     }
@@ -2036,11 +2104,11 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   function renderGatewayConfigCard() {
     const gw = state.gateway || {};
-    const hostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayHost(gw.url, state.gatewayUrlInput.trim()));
+    const hostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayOrigin(gw.url, state.gatewayUrlInput.trim()));
     const syncGatewayDirtyDom = () => {
       const testBtn = root.querySelector('[data-role="gateway-test-btn"]');
       if (testBtn) testBtn.disabled = Boolean(state.busy || state.gatewayDirty);
-      const nextHostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayHost(gw.url, state.gatewayUrlInput.trim()));
+      const nextHostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayOrigin(gw.url, state.gatewayUrlInput.trim()));
       const keyInputEl = root.querySelector('[data-role="gateway-apikey-input"]');
       if (keyInputEl) {
         keyInputEl.setAttribute(
@@ -2127,10 +2195,16 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         )
       : null;
 
+    const kindBadgeText = gw.gatewayKind === 'gemini-app2api'
+      ? t('gatewayKindNative')
+      : gw.gatewayKind === 'openai-compatible'
+        ? t('gatewayKindOpenAi')
+        : t('gatewayBadge');
+
     return el('div', { class: 'card', 'data-role': 'gateway-config-card' },
       el('div', { class: 'section-head' },
         el('span', { class: 'section-title' }, t('gatewaySection')),
-        el('span', { class: 'subtitle' }, t('gatewayBadge')),
+        el('span', { class: 'subtitle', 'data-role': 'gateway-kind-badge' }, kindBadgeText),
       ),
       el('div', { class: 'subtitle' }, t('gatewayIntro')),
       el('div', { class: 'field-group' },
@@ -2172,6 +2246,89 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     );
   }
 
+  function formatTierDisplayName(tier) {
+    const key = String(tier || 'unknown').toLowerCase();
+    if (key === 'ultra_neon') return 'Google AI Ultra (Neon)';
+    if (key === 'ultra') return 'Google AI Ultra';
+    if (key === 'pro') return 'Google AI Pro';
+    if (key === 'plus') return 'Google AI Plus';
+    if (key === 'free') return 'Free';
+    return String(tier || 'Unknown');
+  }
+
+  function renderTierQuotaGroup(tierInfo) {
+    const rows = [];
+    if (Array.isArray(tierInfo.windows) && tierInfo.windows.length > 0) {
+      for (const win of tierInfo.windows) {
+        const pct = typeof win.avgRemainingPercent === 'number' && Number.isFinite(win.avgRemainingPercent)
+          ? Math.max(0, Math.min(100, Math.round(win.avgRemainingPercent)))
+          : null;
+        const minPct = typeof win.minRemainingPercent === 'number' && Number.isFinite(win.minRemainingPercent)
+          ? Math.max(0, Math.min(100, Math.round(win.minRemainingPercent)))
+          : pct;
+        const fillClass = pct === null ? '' : pct <= 15 ? 'err' : pct <= 35 ? 'warn' : '';
+        let track = null;
+        if (pct !== null) {
+          const fill = el('div', { class: 'bar-fill ' + fillClass });
+          fill.style.width = pct + '%';
+          track = el('div', { class: 'bar-track' }, fill);
+        }
+        const valText = pct === null
+          ? t('quotaAvailable')
+          : win.accountCount > 1
+            ? t('gatewayTierAvgMin', { avg: pct, min: minPct })
+            : t('quotaPercentLeft', { pct });
+        rows.push(
+          el('div', { class: 'quota-row' },
+            el('div', { class: 'quota-meta' },
+              el('span', { class: 'quota-label' }, String(win.label || t('quotaUsageWindow'))),
+              el('span', { class: 'quota-val' }, valText),
+            ),
+            track,
+          ),
+        );
+      }
+    } else if (typeof tierInfo.remainingPercentAvg === 'number' && Number.isFinite(tierInfo.remainingPercentAvg)) {
+      const pct = Math.max(0, Math.min(100, Math.round(tierInfo.remainingPercentAvg)));
+      const minPct = typeof tierInfo.remainingPercentMin === 'number' && Number.isFinite(tierInfo.remainingPercentMin)
+        ? Math.max(0, Math.min(100, Math.round(tierInfo.remainingPercentMin)))
+        : pct;
+      const fillClass = pct <= 15 ? 'err' : pct <= 35 ? 'warn' : '';
+      const fill = el('div', { class: 'bar-fill ' + fillClass });
+      fill.style.width = pct + '%';
+      const valText = tierInfo.remainingPercentCount > 1
+        ? t('gatewayTierAvgMin', { avg: pct, min: minPct })
+        : t('quotaPercentLeft', { pct });
+      rows.push(
+        el('div', { class: 'quota-row' },
+          el('div', { class: 'quota-meta' },
+            el('span', { class: 'quota-label' }, t('quotaUsageWindow')),
+            el('span', { class: 'quota-val' }, valText),
+          ),
+          el('div', { class: 'bar-track' }, fill),
+        ),
+      );
+    } else if (typeof tierInfo.snapshotCount === 'number' && tierInfo.snapshotCount > 0) {
+      rows.push(el('div', { class: 'subtitle' }, t('gatewayTierNonPctSnapshot')));
+    } else {
+      rows.push(el('div', { class: 'subtitle' }, t('gatewayTierNoSnapshot')));
+    }
+
+    const totalAcc = tierInfo.accountCount || 0;
+    const snapAcc = typeof tierInfo.snapshotCount === 'number' ? tierInfo.snapshotCount : totalAcc;
+    const countLabel = snapAcc > 0 && snapAcc < totalAcc
+      ? t('gatewayTierAccountsPartial', { total: totalAcc, snaps: snapAcc })
+      : t('gatewayTierAccounts', { count: totalAcc });
+
+    return el('div', { class: 'tier-quota-group', 'data-tier': String(tierInfo.tier || 'unknown') },
+      el('div', { class: 'tier-quota-head' },
+        el('span', { class: 'tier-quota-name' }, formatTierDisplayName(tierInfo.tier)),
+        el('span', { class: 'subtitle' }, countLabel),
+      ),
+      ...rows,
+    );
+  }
+
   function renderGatewayPoolCard() {
     const gw = state.gateway || {};
     if (!gw.configured) return null;
@@ -2197,7 +2354,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         ),
       );
     }
-    if (parsed && parsed.subscriptionTiers) {
+    const tierGroups = parsed && Array.isArray(parsed.tiers) && parsed.tiers.length > 0
+      ? el('div', { class: 'tier-quota-list', 'data-role': 'tier-quota-list' }, ...parsed.tiers.map(renderTierQuotaGroup))
+      : null;
+    if (!tierGroups && parsed && parsed.subscriptionTiers) {
       metricNodes.push(
         el('div', { class: 'gw-metric-row' },
           el('span', { class: 'gw-metric-label' }, t('gatewayTiersLabel')),
@@ -2205,17 +2365,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         ),
       );
     }
-    const poolQuotaRows = parsed && typeof parsed.avgRemainingPercent === 'number' && Number.isFinite(parsed.avgRemainingPercent)
-      ? el('div', { class: 'quota-list' }, renderQuotaRow({
-          label: typeof parsed.avgRemainingAccountCount === 'number' && parsed.avgRemainingAccountCount > 0
-            ? t('gatewayPoolAvgRemaining', { count: parsed.avgRemainingAccountCount })
-            : t('gatewayPoolAvgRemainingPlain'),
-          remainingPercent: parsed.avgRemainingPercent,
-          usedPercent: 100 - parsed.avgRemainingPercent,
-          resetText: null,
-          valueText: null,
-        }))
-      : null;
     const modelsSection = Array.isArray(gw.models) && gw.models.length
       ? el('details', {
           class: 'models-details',
@@ -2235,11 +2384,15 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (gw.error) {
       bodyNode = el('div', { class: 'subtitle' }, gw.error);
     } else if (gw.connected) {
+      const noSnapshotsYet = Boolean(parsed && parsed.snapshotCount === 0);
       bodyNode = el('div', { class: 'gw-metrics' },
         ...metricNodes,
-        poolQuotaRows,
+        tierGroups,
+        noSnapshotsYet ? el('div', { class: 'subtitle' }, t('gatewayNoSnapshotsHint')) : null,
         parsed && parsed.snapshotNote ? el('div', { class: 'subtitle' }, String(parsed.snapshotNote)) : null,
-        !parsed && gw.mcpNote ? el('div', { class: 'subtitle' }, String(gw.mcpNote)) : null,
+        !parsed && gw.gatewayKind === 'openai-compatible'
+          ? el('div', { class: 'subtitle', 'data-role': 'openai-compat-note' }, t('gatewayOpenAiCompatNote'))
+          : (!parsed && gw.mcpNote ? el('div', { class: 'subtitle' }, String(gw.mcpNote)) : null),
       );
     } else {
       bodyNode = el('div', { class: 'subtitle' }, t('gatewayClickRefresh'));
@@ -2263,24 +2416,38 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function renderWorkerCard() {
     const features = state.features;
     if (!features) return null;
-    const savedDefault = typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto';
     const isGateway = state.connectionMode === 'gateway';
-    const eligible = !isGateway && state.signedIn && state.tierConfirmed && state.eligibleModels.length
-      ? state.eligibleModels
-      : state.availableModels;
-    const autoResolved = !isGateway && state.signedIn && state.tierConfirmed ? state.autoResolvedModel : null;
+    const gw = state.gateway || {};
+    const savedDefault = isGateway
+      ? (typeof gw.defaultModel === 'string' && gw.defaultModel ? gw.defaultModel : 'auto')
+      : (typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto');
+    const eligible = isGateway
+      ? (Array.isArray(gw.models) && gw.models.length > 0 ? gw.models : state.availableModels)
+      : (state.signedIn && state.tierConfirmed && state.eligibleModels.length
+          ? state.eligibleModels
+          : state.availableModels);
+    const autoResolved = isGateway
+      ? (gw.autoResolvedModel || null)
+      : (state.signedIn && state.tierConfirmed ? state.autoResolvedModel : null);
     const autoLabel = isGateway
-      ? t('workerAutoGatewayDefault')
+      ? (autoResolved ? t('workerAutoGatewayDefaultResolved', { model: autoResolved }) : t('workerAutoGatewayDefault'))
       : autoResolved
         ? t('workerAutoByPlanResolved', { model: autoResolved })
         : t('workerAutoByPlan');
     const savedUnavailable = savedDefault !== 'auto' && eligible.indexOf(savedDefault) === -1;
 
+    const seenOpts = new Set(['auto']);
     const optionSpecs = [{ value: 'auto', label: autoLabel }];
-    if (savedUnavailable) {
-      optionSpecs.push({ value: savedDefault, label: t('workerModelUnavailableOpt', { model: savedDefault }) });
+    if (savedUnavailable && !seenOpts.has(savedDefault)) {
+      seenOpts.add(savedDefault);
+      optionSpecs.push({
+        value: savedDefault,
+        label: isGateway ? savedDefault : t('workerModelUnavailableOpt', { model: savedDefault }),
+      });
     }
     for (const id of eligible) {
+      if (typeof id !== 'string' || !id || seenOpts.has(id)) continue;
+      seenOpts.add(id);
       optionSpecs.push({ value: id, label: id });
     }
 
@@ -2289,7 +2456,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       {
         'aria-label': t('workerDefaultModelAria'),
         'data-role': 'worker-default-model',
-        disabled: state.busy || Boolean(features.corrupt),
+        disabled: state.busy || Boolean(features.corrupt) || (isGateway && !gw.configured),
         onchange: (e) => onSetDefaultModel(e.target.value),
       },
       ...optionSpecs.map((opt) =>
@@ -2310,7 +2477,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         ),
         selectEl,
       ),
-      savedUnavailable && autoResolved
+      !isGateway && savedUnavailable && autoResolved
         ? el('div', { class: 'subtitle' }, t('workerModelFallbackNote', {
             saved: savedDefault,
             tier: (state.tierConfirmed && state.tierLabel) ? state.tierLabel : t('thisPlan'),

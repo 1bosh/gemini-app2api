@@ -12,8 +12,10 @@ import {
   maskGatewayApiKey,
   normalizeConnectionMode,
   normalizeGatewayApiKey,
+  normalizeGatewayDefaultModel,
   normalizeGatewayUrl,
 } from '../extensions/mcp/settings.js';
+import { buildGatewayPoolQuotaSummary, formatGatewayPoolQuotaSummary } from '../src/gateway/mcp-core.mjs';
 import { parseGatewayPoolQuotaSummary } from '../extensions/mcp/gateway-client.js';
 import { createMcpToolHandlers } from '../extensions/mcp/tools.js';
 import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
@@ -153,17 +155,32 @@ test('Gateway settings validation, URL normalization, secret masking, profile is
   assert.equal(def.readState().connectionMode, CONNECTION_MODE_DIRECT);
   assert.equal(def.readState().gateway, null);
 
-  // Updating URL on the same hostname without passing apiKey keeps existing key
-  agy.setGatewayConfig({ url: 'http://127.0.0.1:49688/mcp' });
-  assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:49688');
-  assert.equal(agy.readState().gateway.apiKey, 'sk-super-secret-9876');
+  // Updating URL on the exact same origin (e.g. path edit /v1 -> /mcp) keeps existing key and gateway defaultModel
+  agy.setGatewayDefaultModel('claude-sonnet-4');
+  assert.equal(agy.readState().gateway.defaultModel, 'claude-sonnet-4');
+  assert.equal(agy.readState().defaultModel, 'auto', 'Direct defaultModel must remain independent');
+  assert.throws(() => normalizeGatewayDefaultModel('bad model with space'), { code: 'INVALID_MODEL' });
 
-  // Updating URL to a DIFFERENT hostname drops saved apiKey to prevent cross-host exfiltration
+  agy.setGatewayConfig({ url: 'http://127.0.0.1:18989/mcp' });
+  assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:18989');
+  assert.equal(agy.readState().gateway.apiKey, 'sk-super-secret-9876');
+  assert.equal(agy.readState().gateway.defaultModel, 'claude-sonnet-4');
+
+  // Switching to a DIFFERENT port on loopback (e.g. 18989 -> 11434 Ollama) drops BOTH apiKey and gateway defaultModel
+  agy.setGatewayConfig({ url: 'http://127.0.0.1:11434' });
+  assert.equal(agy.readState().gateway.url, 'http://127.0.0.1:11434');
+  assert.equal(agy.readState().gateway.apiKey, null);
+  assert.equal(agy.readState().gateway.defaultModel, 'auto');
+
+  // Switching to a DIFFERENT hostname also drops BOTH apiKey and gateway defaultModel
+  agy.setGatewayConfig({ url: 'http://127.0.0.1:49688', apiKey: 'sk-super-secret-9876' });
+  agy.setGatewayDefaultModel('gemini-hydrogen');
   agy.setGatewayConfig({ url: 'https://other-gateway.example.com' });
   assert.equal(agy.readState().gateway.url, 'https://other-gateway.example.com');
   assert.equal(agy.readState().gateway.apiKey, null);
+  assert.equal(agy.readState().gateway.defaultModel, 'auto');
 
-  // Restore same-host key for mask & explicit clear checks
+  // Restore same-origin key for mask & explicit clear checks
   agy.setGatewayConfig({ url: 'http://127.0.0.1:49688', apiKey: 'sk-super-secret-9876' });
 
   const uiSnap = agy.snapshotForUi();
@@ -237,18 +254,94 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
         res.end(JSON.stringify({ error: { code: 'MCP_DISABLED', message: 'MCP endpoint disabled' } }));
         return;
       }
-      const poolText = [
-        'Gemini App2API Pool Status (v1.16.3)',
-        '- Ready: yes',
-        '- Eligible accounts: 3 / 4 total (4 verified)',
-        '- Subscription tiers: plus: 1, pro: 3',
-        '- Saved remaining quota (avg across 3 account(s)): 82%',
-      ].join('\n');
+      const poolSummary = buildGatewayPoolQuotaSummary({
+        overviewData: {
+          version: '1.16.3',
+          ready: true,
+          availability: { eligibleAccounts: 3, verifiedAccounts: 4 },
+        },
+        accountsList: [
+          {
+            subscription: { tier: 'pro' },
+            quota: {
+              source: 'official',
+              usageRows: [
+                { label: 'Weekly limit', providerPercent: 30, percentMeaning: 'used' },
+                { label: 'Current usage', providerPercent: 10, percentMeaning: 'used' },
+              ],
+            },
+          },
+          {
+            subscription: { tier: 'pro' },
+            quota: {
+              source: 'official',
+              usageRows: [
+                { label: 'Current usage', providerPercent: 40, percentMeaning: 'used' },
+                { label: 'Weekly limit', providerPercent: 50, percentMeaning: 'used' },
+              ],
+            },
+          },
+          {
+            subscription: { tier: 'plus' },
+            quota: {
+              source: 'official',
+              usageRows: [{ label: 'Current usage', providerPercent: 5, percentMeaning: 'used' }],
+            },
+          },
+          {
+            subscription: { tier: 'free' },
+            quota: { source: 'official', remainingPercent: 100, usageRows: [] },
+          },
+        ],
+      });
+      const poolText = formatGatewayPoolQuotaSummary({
+        overviewData: {
+          version: '1.16.3',
+          ready: true,
+          availability: { eligibleAccounts: 3, verifiedAccounts: 4 },
+        },
+        accountsList: [
+          {
+            subscription: { tier: 'pro' },
+            quota: {
+              source: 'official',
+              usageRows: [
+                { label: 'Weekly limit', providerPercent: 30, percentMeaning: 'used' },
+                { label: 'Current usage', providerPercent: 10, percentMeaning: 'used' },
+              ],
+            },
+          },
+          {
+            subscription: { tier: 'pro' },
+            quota: {
+              source: 'official',
+              usageRows: [
+                { label: 'Current usage', providerPercent: 40, percentMeaning: 'used' },
+                { label: 'Weekly limit', providerPercent: 50, percentMeaning: 'used' },
+              ],
+            },
+          },
+          {
+            subscription: { tier: 'plus' },
+            quota: {
+              source: 'official',
+              usageRows: [{ label: 'Current usage', providerPercent: 5, percentMeaning: 'used' }],
+            },
+          },
+          {
+            subscription: { tier: 'free' },
+            quota: { source: 'official', remainingPercent: 100, usageRows: [] },
+          },
+        ],
+      });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         jsonrpc: '2.0',
         id: jsonBody?.id ?? 1,
-        result: { content: [{ type: 'text', text: poolText }] },
+        result: {
+          content: [{ type: 'text', text: poolText }],
+          structuredContent: poolSummary,
+        },
       }));
       return;
     }
@@ -391,17 +484,25 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
     defaultVideoOutputDir: path.join(dir, 'out-video'),
   });
 
-  // 1. Switching to Gateway mode without URL yields clear [GATEWAY_NOT_CONFIGURED]
+  // 1. Switching Direct -> Gateway emits notifications/tools/list_changed and yields [GATEWAY_NOT_CONFIGURED] without URL
+  let toolsChangedCount = 0;
+  handlers.onToolsChanged(() => { toolsChangedCount += 1; });
   await handlers.callTool(
     'gemini_account_ui_action',
     { action: 'set_connection_mode', connection_mode: 'gateway' },
     { clientSupportsMcpApps: true },
   );
+  assert.equal(toolsChangedCount, 1, 'Switching Direct -> Gateway must emit tools/list_changed');
   const unconfiguredRes = await handlers.callTool('ask_gemini', { prompt: 'hello' });
   assert.equal(unconfiguredRes.isError, true);
   assert.match(unconfiguredRes.content[0].text, /GATEWAY_NOT_CONFIGURED/);
 
-  // 2. Save & Test Gateway config via UI action
+  // 2. Save & Test Gateway config via UI action (verifies per-tier structuredContent & dynamic ask_gemini schema)
+  assert.equal(
+    handlers.getTools().find((tool) => tool.name === 'ask_gemini').inputSchema.properties.model.enum,
+    undefined,
+    'Gateway mode ask_gemini schema should allow arbitrary Gateway model IDs',
+  );
   const saveRes = await handlers.callTool(
     'gemini_account_ui_action',
     {
@@ -415,13 +516,25 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.equal(saveRes.isError, undefined);
   assert.equal(saveRes.structuredContent.connectionMode, 'gateway');
   assert.equal(saveRes.structuredContent.gateway.connected, true);
+  assert.equal(saveRes.structuredContent.gateway.gatewayKind, 'gemini-app2api');
   assert.deepEqual(saveRes.structuredContent.gateway.models, ['gemini-neon', 'gemini-hydrogen', 'claude-sonnet-4']);
   assert.equal(saveRes.structuredContent.gateway.quotaParsed.eligibleAccounts, 3);
-  assert.equal(saveRes.structuredContent.gateway.quotaParsed.avgRemainingPercent, 82);
+  assert.deepEqual(saveRes.structuredContent.gateway.quotaParsed.tiers.map((x) => x.tier), ['pro', 'plus', 'free']);
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.tiers[0].windows[0].label, 'Current usage');
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.tiers[0].windows[0].avgRemainingPercent, 75);
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.tiers[0].windows[0].minRemainingPercent, 60);
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.tiers[1].windows[0].avgRemainingPercent, 95);
+  assert.equal(saveRes.structuredContent.gateway.quotaParsed.tiers[2].remainingPercentAvg, 100);
   assert.equal(JSON.stringify(saveRes).includes(apiKey), false, 'Raw API key must never appear in structuredContent');
 
-  // 3. ask_gemini with local image + PDF path preload & defaultModel honor
-  settingsStore.setDefaultModel('gemini-hydrogen');
+  // 3. ask_gemini with local image + PDF path preload & Gateway defaultModel honor via UI action
+  const setGwModelRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_default_model', model: 'gemini-hydrogen' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(setGwModelRes.isError, undefined);
+  assert.equal(setGwModelRes.structuredContent.gateway.defaultModel, 'gemini-hydrogen');
   const askRes = await handlers.callTool('ask_gemini', {
     prompt: 'Describe image and PDF',
     images: [{ path: refImgPath }],
@@ -561,6 +674,7 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   const quotaNoMcp = await handlers.callTool('gemini_quota', {});
   assert.equal(quotaNoMcp.isError, undefined);
   assert.equal(quotaNoMcp._meta.mcpAvailable, false);
+  assert.equal(quotaNoMcp.structuredContent.gateway.gatewayKind, 'gemini-app2api', 'MCP_DISABLED (403) still identifies gemini-app2api');
   assert.match(quotaNoMcp.content[0].text, /Connected \(3 model\(s\) via \/v1\/models\)/);
 
   // 11. Failed gemini_quota clears stale connected state and preserves error across subsequent poll
@@ -632,8 +746,83 @@ test('Gateway Mode refuses HTTP redirects, never leaks API key on 401, and parse
   assert.equal(parsed.ready, false);
   assert.equal(parsed.eligibleAccounts, 0);
   assert.equal(parsed.totalAccounts, 2);
-  assert.equal(parsed.avgRemainingPercent, null);
+  assert.deepEqual(parsed.tiers, []);
   assert.match(parsed.snapshotNote, /none recorded yet/);
+});
+
+test('Third-party OpenAI /v1-only Gateway omits thinking_level by default, auto-selects discovered model, and blocks ungrounded YouTube replies', async (t) => {
+  const seenBodies = [];
+  const thirdPartyGw = await startMockGateway((req, res, { jsonBody }) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'gpt-5', object: 'model' },
+          { id: 'claude-sonnet-4', object: 'model' },
+        ],
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      seenBodies.push(jsonBody);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: jsonBody.model,
+        choices: [{ message: { content: `Third-party reply from ${jsonBody.model}` } }],
+      }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Not found' } }));
+  });
+  t.after(() => thirdPartyGw.close());
+
+  const settingsStore = createMcpFeatureSettingsStore({ persist: false, youtubeDefault: true });
+  const handlers = createMcpToolHandlers({
+    authManager: createFakeAuthManager({ signedIn: false }),
+    featureSettings: settingsStore,
+  });
+
+  // 1. Cold-start unprobed ask_gemini lazily probes /v1/models, auto-selects gpt-5, and omits thinking_level
+  settingsStore.setGatewayConfig({ url: thirdPartyGw.url, mode: CONNECTION_MODE_GATEWAY });
+  const coldStartAsk = await handlers.callTool('ask_gemini', { prompt: 'Cold start hello' });
+  assert.equal(coldStartAsk.isError, undefined);
+  assert.equal(coldStartAsk.content[0].text, 'Third-party reply from gpt-5');
+  assert.equal(seenBodies.at(-1).model, 'gpt-5');
+  assert.equal(Object.hasOwn(seenBodies.at(-1), 'thinking_level'), false);
+
+  // 2. Save & Test confirms openai-compatible kind and auto-resolves first model (gpt-5)
+  const saveRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'save_gateway_config', gateway_url: thirdPartyGw.url, test_connection: true },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(saveRes.isError, undefined);
+  assert.equal(saveRes.structuredContent.gateway.connected, true);
+  assert.equal(saveRes.structuredContent.gateway.gatewayKind, 'openai-compatible');
+  assert.equal(saveRes.structuredContent.gateway.autoResolvedModel, 'gpt-5');
+
+  // 3. Explicit gateway default model can be set to any discovered third-party model
+  const setModelRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_default_model', model: 'claude-sonnet-4' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(setModelRes.isError, undefined);
+  const workerAsk = await handlers.callTool('ask_gemini', { prompt: 'Run as worker' });
+  assert.equal(workerAsk.isError, undefined);
+  assert.equal(workerAsk.content[0].text, 'Third-party reply from claude-sonnet-4');
+
+  // 4. gemini_search and gemini_youtube fail fast without burning a paid completion on confirmed OpenAI-only gateways
+  const bodiesBeforeNative = seenBodies.length;
+  const searchFailRes = await handlers.callTool('gemini_search', { query: 'test search' });
+  assert.equal(searchFailRes.isError, true);
+  assert.match(searchFailRes.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
+  const ytFailRes = await handlers.callTool('gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+  assert.equal(ytFailRes.isError, true);
+  assert.match(ytFailRes.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
+  assert.equal(seenBodies.length, bodiesBeforeNative, 'Must not waste an upstream completion on confirmed OpenAI-only gateway');
 });
 
 test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key, trilingual formal zh-HK, and dirty-guard auto-refresh', async () => {
@@ -740,20 +929,46 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
       url: savedGw?.url || null,
       hasApiKey: Boolean(savedGw?.apiKey),
       apiKeyMask: savedGw?.apiKey ? maskGatewayApiKey(savedGw.apiKey) : null,
+      defaultModel: 'auto',
+      autoResolvedModel: savedGw ? 'gemini-neon' : null,
       connected: Boolean(savedGw),
-      models: savedGw ? ['gemini-neon', 'gemini-hydrogen'] : [],
+      gatewayKind: savedGw ? 'gemini-app2api' : null,
+      models: savedGw ? ['gemini-neon', 'gemini-hydrogen', 'gpt-5'] : [],
       mcpAvailable: Boolean(savedGw),
       mcpNote: null,
-      quotaText: savedGw ? 'Gemini App2API Pool Status (v1.16.3)\n- Ready: yes\n- Eligible accounts: 2 / 2 total (2 verified)' : null,
       quotaParsed: savedGw
         ? {
             ready: true,
-            eligibleAccounts: 2,
-            totalAccounts: 2,
-            verifiedAccounts: 2,
-            subscriptionTiers: 'pro: 2',
-            avgRemainingPercent: 88,
-            avgRemainingAccountCount: 2,
+            eligibleAccounts: 3,
+            totalAccounts: 3,
+            verifiedAccounts: 3,
+            snapshotCount: 3,
+            subscriptionTiers: 'pro: 2, plus: 1',
+            tiers: [
+              {
+                tier: 'pro',
+                accountCount: 2,
+                snapshotCount: 2,
+                windows: [
+                  { label: 'Current usage', accountCount: 2, avgRemainingPercent: 78, minRemainingPercent: 60, maxRemainingPercent: 96 },
+                  { label: 'Weekly limit', accountCount: 2, avgRemainingPercent: 72, minRemainingPercent: 55, maxRemainingPercent: 89 },
+                ],
+                remainingPercentAvg: null,
+                remainingPercentMin: null,
+                remainingPercentCount: 0,
+              },
+              {
+                tier: 'plus',
+                accountCount: 1,
+                snapshotCount: 1,
+                windows: [
+                  { label: 'Current usage', accountCount: 1, avgRemainingPercent: 95, minRemainingPercent: 95, maxRemainingPercent: 95 },
+                ],
+                remainingPercentAvg: null,
+                remainingPercentMin: null,
+                remainingPercentCount: 0,
+              },
+            ],
           }
         : null,
       quotaUpdatedAt: savedGw ? new Date().toISOString() : null,
@@ -888,14 +1103,20 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(saveCall.arguments.gateway_url, 'http://127.0.0.1:18989');
   assert.equal(saveCall.arguments.gateway_api_key, 'sk-demo-key-9999');
 
-  // 4. Pool card renders structured metrics, localized zh-HK avg quota label, masked key placeholder, and zero colloquialisms
+  // 4. Pool card renders per-tier quota cards, endpoint badge, discovered models in Worker select, masked key, formal zh-HK
   assert.match(root.textContent, /Gateway 已連線/);
+  assert.match(root.textContent, /gemini-app2api 多帳號池/);
   assert.match(root.textContent, /帳號池狀態與模型/);
-  assert.match(root.textContent, /帳號池平均剩餘額度（2 個帳號）/);
-  assert.match(root.textContent, /2 \/ 共 2 個/);
-  assert.match(root.textContent, /pro: 2/);
+  assert.match(root.textContent, /Google AI Pro/);
+  assert.match(root.textContent, /Google AI Plus/);
+  assert.match(root.textContent, /平均 78% · 最低 60%/);
+  assert.match(root.textContent, /剩餘 95%/);
+  assert.match(root.textContent, /3 \/ 共 3 個/);
   assert.doesNotMatch(root.textContent, /sk-demo-key-9999/);
   assert.doesNotMatch(root.textContent, /[嘅唔喺啲咗佢畀俾嚟咩冇]/);
+  const workerSelect = root.querySelector('[data-role="worker-default-model"]');
+  assert.ok(workerSelect, 'Expected Worker default model select');
+  assert.match(workerSelect.textContent, /gpt-5/, 'Worker select should include discovered Gateway /v1/models');
   const keyInputAfter = root.querySelector('[data-role="gateway-apikey-input"]');
   assert.match(keyInputAfter.getAttribute('placeholder') || '', /••••9999/);
 

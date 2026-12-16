@@ -69,6 +69,7 @@ import {
   DEFAULT_WORKER_MODEL_AUTO,
   FEATURE_BY_TOOL,
   FEATURE_DEFINITIONS,
+  SAFE_GATEWAY_MODEL_RE,
   createMcpFeatureSettingsStore,
 } from './settings.js';
 import { createGatewayClient } from './gateway-client.js';
@@ -76,7 +77,6 @@ import { createGatewayClient } from './gateway-client.js';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
-const SAFE_GATEWAY_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 const ACCOUNT_UI_META = Object.freeze({
   ui: { resourceUri: ACCOUNT_APP_URI },
@@ -91,17 +91,31 @@ const ACCOUNT_ENTRYPOINT_META = Object.freeze({
   },
 });
 
-function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
+function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = false } = {}) {
   const base = buildMcpToolDefinitions({
     allowLocalImagePaths: true,
     allowOutputPath: true,
     includeYoutube,
     models: ALLOWED_DIRECT_MODELS,
-  }).map((tool) =>
-    tool.name === 'gemini_quota'
-      ? Object.freeze({ ...tool, _meta: ACCOUNT_UI_META })
-      : tool,
-  );
+  }).map((tool) => {
+    if (tool.name === 'gemini_quota') {
+      return Object.freeze({ ...tool, _meta: ACCOUNT_UI_META });
+    }
+    if (gatewayMode && tool.name === 'ask_gemini') {
+      const nextProps = {
+        ...tool.inputSchema.properties,
+        model: {
+          type: 'string',
+          description: 'Model ID supported by the configured Gateway (omit to use the Gateway default model).',
+        },
+      };
+      return Object.freeze({
+        ...tool,
+        inputSchema: { ...tool.inputSchema, properties: nextProps },
+      });
+    }
+    return tool;
+  });
   return Object.freeze([
     ...base,
     Object.freeze({
@@ -166,10 +180,12 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
             enum: FEATURE_DEFINITIONS.map((f) => f.id),
           },
           enabled: { type: 'boolean' },
-          model: {
-            type: 'string',
-            enum: ALLOWED_WORKER_DEFAULT_MODELS,
-          },
+          model: gatewayMode
+            ? { type: 'string' }
+            : {
+                type: 'string',
+                enum: ALLOWED_WORKER_DEFAULT_MODELS,
+              },
           connection_mode: {
             type: 'string',
             enum: ALLOWED_CONNECTION_MODES,
@@ -749,6 +765,7 @@ export function createMcpToolHandlers({
   const serverInstanceId = crypto.randomBytes(8).toString('hex');
   let accountStateSeq = 0;
   let lastGatewayProbe = null;
+  let inFlightGatewayProbe = null;
   const imageBlobCache = createImageBlobCache();
   const toolsChangedListeners = new Set();
   const emitToolsChanged = () => {
@@ -762,15 +779,23 @@ export function createMcpToolHandlers({
     persist: false,
     youtubeDefault: youtubeEnabled,
   });
-  const allTools = buildStandaloneToolDefinitions({
+  const directTools = buildStandaloneToolDefinitions({
     includeYoutube: true,
+    gatewayMode: false,
+  });
+  const gatewayTools = buildStandaloneToolDefinitions({
+    includeYoutube: true,
+    gatewayMode: true,
   });
   function getTools() {
     const state = settingsStore.readState();
-    return allTools.filter((tool) => settingsStore.isToolEnabled(tool.name, state));
+    const list = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY ? gatewayTools : directTools;
+    return list.filter((tool) => settingsStore.isToolEnabled(tool.name, state));
   }
   function enabledToolsSignature() {
-    return getTools().map((tool) => tool.name).join(',');
+    const state = settingsStore.readState();
+    const mode = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY ? CONNECTION_MODE_GATEWAY : CONNECTION_MODE_DIRECT;
+    return `${mode}:${getTools().map((tool) => tool.name).join(',')}`;
   }
   function onToolsChanged(listener) {
     if (typeof listener !== 'function') return () => {};
@@ -820,7 +845,7 @@ export function createMcpToolHandlers({
     return {
       url: state.gateway.url,
       apiKey: state.gateway.apiKey || null,
-      defaultModel: state.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
+      defaultModel: state.gateway.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
       fingerprint: gatewayConfigFingerprint(state.gateway),
     };
   }
@@ -861,18 +886,65 @@ export function createMcpToolHandlers({
     }
   }
 
-  function executeGatewayChat(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit = true } = {}) {
+  function resolveGatewayAutoModel(probe, fallback = 'gemini-neon') {
+    if (probe?.ok && Array.isArray(probe.models) && probe.models.length > 0) {
+      if (probe.models.includes(fallback)) return fallback;
+      return probe.models[0];
+    }
+    return fallback;
+  }
+
+  async function ensureGatewayProbeForChat(gw, { signal } = {}) {
+    if (lastGatewayProbe && lastGatewayProbe.fingerprint === gw.fingerprint && lastGatewayProbe.ok) {
+      return lastGatewayProbe;
+    }
+    if (inFlightGatewayProbe && inFlightGatewayProbe.fingerprint === gw.fingerprint) {
+      return inFlightGatewayProbe.promise.catch(() => null);
+    }
+    const promise = probeActiveGateway({ signal, timeoutMs: 5_000 })
+      .catch(() => null)
+      .finally(() => {
+        if (inFlightGatewayProbe?.promise === promise) inFlightGatewayProbe = null;
+      });
+    inFlightGatewayProbe = { fingerprint: gw.fingerprint, promise };
+    return promise;
+  }
+
+  async function executeGatewayChat(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit = true, thinkingExplicit = false } = {}) {
     const gw = getActiveGatewayConfig();
+    let matchedProbe = lastGatewayProbe && lastGatewayProbe.fingerprint === gw.fingerprint && lastGatewayProbe.ok
+      ? lastGatewayProbe
+      : null;
+    const isNativeTool = Boolean(payload?.native_search || payload?.native_youtube);
+    // Lazily probe once on cold start so strict third-party OpenAI /v1 endpoints
+    // still omit thinking_level and auto-resolve their first model without requiring a prior UI click.
+    if (!matchedProbe && !isNativeTool && (!thinkingExplicit || (!modelExplicit && gw.defaultModel === DEFAULT_WORKER_MODEL_AUTO))) {
+      const probed = await ensureGatewayProbeForChat(gw, { signal });
+      if (probed && probed.fingerprint === gw.fingerprint && probed.ok) {
+        matchedProbe = probed;
+      }
+    }
+    const isOpenAiOnlyGateway = Boolean(matchedProbe && matchedProbe.gatewayKind === 'openai-compatible');
+    if (isNativeTool && isOpenAiOnlyGateway) {
+      const featureName = payload?.native_youtube ? 'YouTube Summary' : 'Google Search';
+      throw Object.assign(
+        new Error(`${featureName} requires a gemini-app2api Gateway; the configured OpenAI-compatible /v1 endpoint does not support native Gemini tools.`),
+        { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
+      );
+    }
     const effectiveModel =
-      !modelExplicit &&
-      !payload?.native_search &&
-      !payload?.native_youtube &&
-      gw.defaultModel &&
-      gw.defaultModel !== DEFAULT_WORKER_MODEL_AUTO
-        ? gw.defaultModel
+      !modelExplicit && !isNativeTool
+        ? gw.defaultModel && gw.defaultModel !== DEFAULT_WORKER_MODEL_AUTO
+          ? gw.defaultModel
+          : resolveGatewayAutoModel(matchedProbe, payload.model)
         : payload.model;
     const gwPayload = { ...payload, model: effectiveModel };
     if (effectiveModel === 'gemini-auto') delete gwPayload.thinking_level;
+    // Strict third-party OpenAI /v1 endpoints may reject non-standard `thinking_level`;
+    // omit it on OpenAI-only gateways unless the caller passed thinking_level explicitly.
+    if (isOpenAiOnlyGateway && !thinkingExplicit && !isNativeTool) {
+      delete gwPayload.thinking_level;
+    }
     return gatewayClient.runChatCompletion({
       url: gw.url,
       apiKey: gw.apiKey,
@@ -1126,15 +1198,22 @@ export function createMcpToolHandlers({
     }
     if (responseFormat) payload.response_format = responseFormat;
     const modelExplicit = args?.model !== undefined;
+    const thinkingExplicit = args?.thinking_level !== undefined && args?.thinking_level !== null;
     if (gatewayMode) {
-      return executeGatewayChat(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit });
+      return executeGatewayChat(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit, thinkingExplicit });
     }
     return callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit });
   }
 
   async function runChatTurn(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit = true } = {}) {
     if (isGatewayModeActive()) {
-      return executeGatewayChat(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit });
+      return executeGatewayChat(payload, {
+        signal,
+        onTextDelta,
+        timeoutMs: reqTimeoutMs,
+        modelExplicit,
+        thinkingExplicit: payload?.thinking_level !== undefined,
+      });
     }
     return callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit });
   }
@@ -1142,7 +1221,14 @@ export function createMcpToolHandlers({
   async function runGeminiSearch(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const payload = normalizeGeminiSearchArgs(args);
     if (isGatewayModeActive()) {
-      return executeGatewayChat(payload, { signal, timeoutMs: reqTimeoutMs });
+      const res = await executeGatewayChat(payload, { signal, timeoutMs: reqTimeoutMs });
+      if (!res.nativeSearch && (!Array.isArray(res.annotations) || res.annotations.length === 0)) {
+        throw Object.assign(
+          new Error('Configured Gateway did not confirm native Google Search grounding (missing native_search metadata and citations); refusing ungrounded reply.'),
+          { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
+        );
+      }
+      return res;
     }
     return callDirectNative(payload, { signal, timeoutMs: reqTimeoutMs });
   }
@@ -1150,7 +1236,14 @@ export function createMcpToolHandlers({
   async function runGeminiYoutube(args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const payload = normalizeGeminiYoutubeArgs(args);
     if (isGatewayModeActive()) {
-      return executeGatewayChat(payload, { signal, timeoutMs: reqTimeoutMs });
+      const res = await executeGatewayChat(payload, { signal, timeoutMs: reqTimeoutMs });
+      if (!res.nativeYoutube) {
+        throw Object.assign(
+          new Error('Configured Gateway did not confirm native YouTube analysis (missing native_youtube response metadata); refusing ungrounded reply.'),
+          { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
+        );
+      }
+      return res;
     }
     return callDirectNative(payload, { signal, timeoutMs: reqTimeoutMs });
   }
@@ -1307,7 +1400,12 @@ export function createMcpToolHandlers({
       url: settingsState.gateway?.url || null,
       hasApiKey: Boolean(settingsState.gateway?.apiKey),
       apiKeyMask: featuresSnap.gateway?.apiKeyMask || null,
+      defaultModel: settingsState.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
+      autoResolvedModel: matchedGatewayProbe?.ok ? resolveGatewayAutoModel(matchedGatewayProbe, 'gemini-neon') : null,
       connected: Boolean(matchedGatewayProbe?.ok),
+      gatewayKind: matchedGatewayProbe?.ok
+        ? (matchedGatewayProbe.gatewayKind || (matchedGatewayProbe.mcpAvailable ? 'gemini-app2api' : 'openai-compatible'))
+        : null,
       models: matchedGatewayProbe?.ok && Array.isArray(matchedGatewayProbe.models) ? matchedGatewayProbe.models : [],
       mcpAvailable: matchedGatewayProbe?.ok ? Boolean(matchedGatewayProbe.mcpAvailable) : null,
       mcpNote: matchedGatewayProbe?.ok ? (matchedGatewayProbe.mcpNote || null) : null,
@@ -2131,8 +2229,10 @@ export function createMcpToolHandlers({
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
     }
     if (action === 'set_connection_mode') {
+      const beforeSig = enabledToolsSignature();
       const mode = typeof args?.connection_mode === 'string' ? args.connection_mode.trim() : '';
       const next = settingsStore.setConnectionMode(mode);
+      if (enabledToolsSignature() !== beforeSig) emitToolsChanged();
       let gatewayProbe;
       let gatewayError = null;
       if (next.connectionMode === CONNECTION_MODE_GATEWAY && next.gateway?.url) {
@@ -2158,6 +2258,7 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'save_gateway_config') {
+      const beforeSig = enabledToolsSignature();
       const rawUrl = typeof args?.gateway_url === 'string' ? args.gateway_url : '';
       const rawKey = typeof args?.gateway_api_key === 'string' ? args.gateway_api_key : '';
       const clearKey = args?.clear_api_key === true;
@@ -2167,6 +2268,7 @@ export function createMcpToolHandlers({
         clearApiKey: clearKey,
         mode: CONNECTION_MODE_GATEWAY,
       });
+      if (enabledToolsSignature() !== beforeSig) emitToolsChanged();
       lastGatewayProbe = null;
       const shouldTest = args?.test_connection !== false;
       let gatewayProbe;
@@ -2255,6 +2357,20 @@ export function createMcpToolHandlers({
           new Error(`Invalid default model. Supported values: ${ALLOWED_WORKER_DEFAULT_MODELS.join(', ')}`),
           { code: 'INVALID_MODEL' },
         );
+      }
+      if (isGatewayModeActive()) {
+        const next = settingsStore.setGatewayDefaultModel(modelId);
+        const savedGwModel = next.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO;
+        const label = savedGwModel === DEFAULT_WORKER_MODEL_AUTO ? 'Auto (Gateway default)' : savedGwModel;
+        const structuredContent = buildAccountStructuredState({
+          notice: `Gateway default model set to ${label}.`,
+          noticeKind: 'ok',
+          includeLoginUrl: true,
+        });
+        return {
+          content: [{ type: 'text', text: `Gateway default model is now ${label}.` }],
+          structuredContent,
+        };
       }
       const next = settingsStore.setDefaultModel(modelId);
       const label = next.defaultModel === DEFAULT_WORKER_MODEL_AUTO ? 'Auto (by plan)' : next.defaultModel;
