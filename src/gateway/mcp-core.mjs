@@ -355,7 +355,7 @@ export function formatMcpCitationsMarkdown(annotations) {
   return lines.length ? `\n\n### Sources\n${lines.join('\n')}` : '';
 }
 
-export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL_SPECS), loadImages, loadDocuments, deferInlineDecode = false, preserveRawModelId = false } = {}) {
+export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL_SPECS), loadImages, loadDocuments, deferInlineDecode = false } = {}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
   }
@@ -371,8 +371,7 @@ export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL
   if (typeof rawModel !== 'string') {
     throw Object.assign(new Error('`model` must be a string'), { code: 'UNSUPPORTED_MODEL' });
   }
-  const trimmedModel = rawModel.trim();
-  const model = preserveRawModelId ? trimmedModel : canonicalModel(trimmedModel);
+  const model = canonicalModel(rawModel.trim());
   if (!allowedModels.includes(model)) {
     throw Object.assign(new Error(`Unsupported model "${rawModel}". Supported: ${allowedModels.join(', ')}`), {
       code: 'UNSUPPORTED_MODEL',

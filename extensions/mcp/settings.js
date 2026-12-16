@@ -21,13 +21,6 @@ export const ALLOWED_CONNECTION_MODES = Object.freeze([
   CONNECTION_MODE_GATEWAY,
 ]);
 const ALLOWED_CONNECTION_MODE_SET = new Set(ALLOWED_CONNECTION_MODES);
-export const GATEWAY_KIND_NATIVE = 'gemini-app2api';
-export const GATEWAY_KIND_OPENAI = 'openai-compatible';
-export const ALLOWED_GATEWAY_KINDS = Object.freeze([
-  GATEWAY_KIND_NATIVE,
-  GATEWAY_KIND_OPENAI,
-]);
-const ALLOWED_GATEWAY_KIND_SET = new Set(ALLOWED_GATEWAY_KINDS);
 export const ALLOWED_WORKER_DEFAULT_MODELS = Object.freeze([
   DEFAULT_WORKER_MODEL_AUTO,
   ...Object.keys(MODEL_SPECS),
@@ -148,23 +141,6 @@ export function normalizeConnectionMode(raw) {
     throw Object.assign(
       new Error(`Unsupported connection mode "${raw}". Expected "direct" or "gateway".`),
       { code: 'INVALID_CONNECTION_MODE' },
-    );
-  }
-  return trimmed;
-}
-
-export function normalizeGatewayKind(raw) {
-  if (raw === undefined || raw === null || raw === '') return GATEWAY_KIND_NATIVE;
-  if (typeof raw !== 'string') {
-    throw Object.assign(new Error('`gateway_kind` must be "gemini-app2api" or "openai-compatible".'), {
-      code: 'INVALID_GATEWAY_KIND',
-    });
-  }
-  const trimmed = raw.trim().toLowerCase();
-  if (!ALLOWED_GATEWAY_KIND_SET.has(trimmed)) {
-    throw Object.assign(
-      new Error(`Unsupported gateway kind "${raw}". Expected "gemini-app2api" or "openai-compatible".`),
-      { code: 'INVALID_GATEWAY_KIND' },
     );
   }
   return trimmed;
@@ -640,14 +616,10 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
       return corruptState('corrupt_profile', 'Invalid gateway configuration in settings; optional features are paused until you reset settings.');
     }
     let normalizedUrl;
-    let normalizedKind = GATEWAY_KIND_NATIVE;
     let normalizedApiKey = null;
     let normalizedGatewayModel = DEFAULT_WORKER_MODEL_AUTO;
     try {
       normalizedUrl = canonicalizeGatewayBaseUrl(profileEntry.gateway.url);
-      if (Object.hasOwn(profileEntry.gateway, 'kind') && profileEntry.gateway.kind !== undefined && profileEntry.gateway.kind !== null) {
-        normalizedKind = normalizeGatewayKind(profileEntry.gateway.kind);
-      }
       if (Object.hasOwn(profileEntry.gateway, 'apiKey') && profileEntry.gateway.apiKey !== undefined && profileEntry.gateway.apiKey !== null) {
         normalizedApiKey = normalizeGatewayApiKey(profileEntry.gateway.apiKey);
       }
@@ -655,9 +627,9 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
         normalizedGatewayModel = normalizeGatewayDefaultModel(profileEntry.gateway.defaultModel);
       }
     } catch {
-      return corruptState('corrupt_profile', 'Invalid gateway URL, kind, API key, or defaultModel in settings; optional features are paused until you reset settings.');
+      return corruptState('corrupt_profile', 'Invalid gateway URL, API key, or defaultModel in settings; optional features are paused until you reset settings.');
     }
-    gateway = { url: normalizedUrl, kind: normalizedKind, apiKey: normalizedApiKey, defaultModel: normalizedGatewayModel };
+    gateway = { url: normalizedUrl, apiKey: normalizedApiKey, defaultModel: normalizedGatewayModel };
   }
   const merged = { ...defaults };
   const overrides = {};
@@ -695,7 +667,6 @@ function buildProfileRecord(overrides, defaultModel, connectionMode = CONNECTION
       ? {
           gateway: {
             url: gateway.url,
-            ...(gateway.kind && gateway.kind !== GATEWAY_KIND_NATIVE ? { kind: gateway.kind } : {}),
             ...(gateway.apiKey ? { apiKey: gateway.apiKey } : {}),
             ...(gateway.defaultModel && gateway.defaultModel !== DEFAULT_WORKER_MODEL_AUTO
               ? { defaultModel: gateway.defaultModel }
@@ -706,24 +677,20 @@ function buildProfileRecord(overrides, defaultModel, connectionMode = CONNECTION
   };
 }
 
-function deriveNextGatewayConfig(prevGateway, { normalizedUrl, explicitApiKey, explicitKind }) {
-  // Only carry forward an existing API key and kind when staying on the exact same origin
+function deriveNextGatewayConfig(prevGateway, { normalizedUrl, explicitApiKey }) {
+  // Only carry forward an existing API key when staying on the exact same origin
   // (scheme + hostname + port) so switching local ports or downgrading https->http never leaks credentials.
-  // Reset gateway defaultModel whenever the canonical base URL or Gateway Type changes so third-party
-  // model IDs never bleed into a gemini-app2api Gateway (or vice versa).
+  // Reset gateway defaultModel whenever the canonical base URL changes.
   const keepPrevOrigin = sameGatewayOrigin(prevGateway?.url, normalizedUrl);
-  const prevKind = prevGateway?.kind || GATEWAY_KIND_NATIVE;
   const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevOrigin ? (prevGateway?.apiKey || null) : null);
-  const nextKind = explicitKind !== undefined ? explicitKind : (keepPrevOrigin ? prevKind : GATEWAY_KIND_NATIVE);
-  const keepPrevModel = keepPrevOrigin && prevGateway?.url === normalizedUrl && nextKind === prevKind;
+  const keepPrevModel = keepPrevOrigin && prevGateway?.url === normalizedUrl;
   const nextGwModel = keepPrevModel ? (prevGateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) : DEFAULT_WORKER_MODEL_AUTO;
-  return { url: normalizedUrl, kind: nextKind, apiKey: nextApiKey, defaultModel: nextGwModel };
+  return { url: normalizedUrl, apiKey: nextApiKey, defaultModel: nextGwModel };
 }
 
 function gatewayEqual(a, b) {
   return (
     (a?.url || null) === (b?.url || null) &&
-    (a?.kind || GATEWAY_KIND_NATIVE) === (b?.kind || GATEWAY_KIND_NATIVE) &&
     (a?.apiKey || null) === (b?.apiKey || null) &&
     (a?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) === (b?.defaultModel || DEFAULT_WORKER_MODEL_AUTO)
   );
@@ -897,7 +864,7 @@ export function createMcpFeatureSettingsStore({
     return nextState;
   }
 
-  function setGatewayConfig({ url, apiKey, clearApiKey = false, kind, mode } = {}) {
+  function setGatewayConfig({ url, apiKey, clearApiKey = false, mode } = {}) {
     // Validate syntax and cleartext rules upfront before acquiring locks.
     const canonicalUrl = canonicalizeGatewayBaseUrl(url);
     const strippedUrl = normalizeGatewayUrl(url);
@@ -909,12 +876,11 @@ export function createMcpFeatureSettingsStore({
       : apiKey !== undefined
         ? normalizeGatewayApiKey(apiKey)
         : undefined;
-    const explicitKind = kind !== undefined ? normalizeGatewayKind(kind) : undefined;
     const normalizedMode = mode !== undefined ? normalizeConnectionMode(mode) : undefined;
     if (!persist) {
       const prev = readMemoryState();
       const normalizedUrl = resolveTargetUrl(prev.gateway);
-      memoryGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey, explicitKind });
+      memoryGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey });
       if (normalizedMode !== undefined) memoryConnectionMode = normalizedMode;
       const next = readMemoryState();
       if (prev.connectionMode !== next.connectionMode || !gatewayEqual(prev.gateway, next.gateway)) {
@@ -930,7 +896,7 @@ export function createMcpFeatureSettingsStore({
         ? { ...currentFile.data.profiles }
         : {};
       const normalizedUrl = resolveTargetUrl(prev.gateway);
-      const nextGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey, explicitKind });
+      const nextGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey });
       const nextMode = normalizedMode !== undefined ? normalizedMode : prev.connectionMode;
       existingProfiles[normalizedProfile] = buildProfileRecord(prev.overrides, prev.defaultModel, nextMode, nextGateway);
       const payload = { version: 1, profiles: existingProfiles };
@@ -1100,7 +1066,6 @@ export function createMcpFeatureSettingsStore({
       gateway: {
         configured: Boolean(state.gateway?.url),
         url: state.gateway?.url || null,
-        kind: state.gateway?.kind || GATEWAY_KIND_NATIVE,
         hasApiKey: Boolean(state.gateway?.apiKey),
         apiKeyMask: maskGatewayApiKey(state.gateway?.apiKey),
         defaultModel: state.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO,

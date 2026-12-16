@@ -463,11 +463,6 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': 'Gateway 模式 · 多帳號池與自動故障轉移',
     'zh-CN': 'Gateway 模式 · 多账号池与自动故障转移',
   }),
-  headerSubtitleGatewayOpenAi: Object.freeze({
-    en: 'Gateway Mode · OpenAI /v1 compatible endpoint',
-    'zh-HK': 'Gateway 模式 · OpenAI /v1 相容端點',
-    'zh-CN': 'Gateway 模式 · OpenAI /v1 兼容端点',
-  }),
   connectionModeLabel: Object.freeze({
     en: 'Connection Mode',
     'zh-HK': '連線模式',
@@ -513,56 +508,6 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': 'Gateway 連線',
     'zh-CN': 'Gateway 连接',
   }),
-  gatewayKindLabel: Object.freeze({
-    en: 'Gateway Type',
-    'zh-HK': 'Gateway 類型',
-    'zh-CN': 'Gateway 类型',
-  }),
-  gatewayKindNativeOpt: Object.freeze({
-    en: 'gemini-app2api',
-    'zh-HK': 'gemini-app2api',
-    'zh-CN': 'gemini-app2api',
-  }),
-  gatewayKindOpenAiOpt: Object.freeze({
-    en: 'OpenAI /v1',
-    'zh-HK': 'OpenAI /v1',
-    'zh-CN': 'OpenAI /v1',
-  }),
-  gatewayKindNative: Object.freeze({
-    en: 'gemini-app2api Pool',
-    'zh-HK': 'gemini-app2api 多帳號池',
-    'zh-CN': 'gemini-app2api 多账号池',
-  }),
-  gatewayKindOpenAi: Object.freeze({
-    en: 'OpenAI /v1 Endpoint',
-    'zh-HK': 'OpenAI /v1 相容端點',
-    'zh-CN': 'OpenAI /v1 兼容端点',
-  }),
-  gatewayEndpointSection: Object.freeze({
-    en: 'Endpoint Status & Models',
-    'zh-HK': '端點狀態與模型',
-    'zh-CN': '端点状态与模型',
-  }),
-  featureImageLabelOpenAi: Object.freeze({
-    en: 'Image Generation (/v1/images/generations)',
-    'zh-HK': '圖片生成（/v1/images/generations）',
-    'zh-CN': '图片生成（/v1/images/generations）',
-  }),
-  featureImageDescOpenAi: Object.freeze({
-    en: 'Route image generation to this OpenAI /v1 endpoint; turn off if your gateway is text-only to use the built-in image generator.',
-    'zh-HK': '將圖片生成轉發至此 OpenAI /v1 端點；若此端點僅支援純文字對話，關閉後將自動改回內建圖片生成工具。',
-    'zh-CN': '将生图请求转发至此 OpenAI /v1 端点；若该端点仅支持纯文本对话，关闭后将自动改回内置生图工具。',
-  }),
-  toolRoutingFootOpenAi: Object.freeze({
-    en: 'OpenAI /v1 mode exposes only Worker subagent chat and optional image generation. Switch to gemini-app2api or Direct OAuth for Search, YouTube, Music, and Video.',
-    'zh-HK': 'OpenAI /v1 模式僅提供 Worker 子代理對話與選用圖片生成；搜尋、YouTube、音樂與影片功能請切換至 gemini-app2api 或直連 OAuth。',
-    'zh-CN': 'OpenAI /v1 模式仅提供 Worker 子代理对话与可选图片生成；搜索、YouTube、音乐与视频功能请切换至 gemini-app2api 或直连 OAuth。',
-  }),
-  gatewayOpenAiCompatNote: Object.freeze({
-    en: 'Connected as an OpenAI-compatible /v1 endpoint (supports ask & Worker subagent, plus compatible /v1/images/generations). Pool quota, Search, YouTube, Music, and Video require a gemini-app2api Gateway.',
-    'zh-HK': '目前已連線為 OpenAI /v1 相容端點（支援對話、Worker 子代理及相容之圖片生成）。帳號池額度、搜尋、YouTube、音樂與影片功能須連線至 gemini-app2api Gateway。',
-    'zh-CN': '当前已连接为 OpenAI /v1 兼容端点（支持对话、Worker 子代理及兼容的生图接口）。账号池额度、搜索、YouTube、音乐与视频功能需连接 gemini-app2api Gateway。',
-  }),
   gatewayTierAccounts: Object.freeze({
     en: '{count} acc',
     'zh-HK': '{count} 個帳號',
@@ -602,11 +547,6 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     en: 'Connect to a local or remote gemini-app2api Gateway to share its multi-account pool, automatic failover, and per-tier quota.',
     'zh-HK': '連線至本機或遠端 gemini-app2api Gateway，即可共用多帳號池、自動故障轉移與分方案額度。',
     'zh-CN': '连接到本地或远程 gemini-app2api Gateway，即可共享多账号池、自动故障转移与分方案额度。',
-  }),
-  gatewayIntroOpenAi: Object.freeze({
-    en: 'Connect to a third-party OpenAI-compatible /v1 endpoint for Worker subagent chat and optional image generation.',
-    'zh-HK': '連線至第三方 OpenAI /v1 相容端點，用於 Worker 子代理對話與選用圖片生成。',
-    'zh-CN': '连接到第三方 OpenAI /v1 兼容端点，用于 Worker 子代理对话与可选图片生成。',
   }),
   gatewayUrlLabel: Object.freeze({
     en: 'Gateway URL',
@@ -1336,7 +1276,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       defaultModel: 'auto',
       autoResolvedModel: null,
       connected: false,
-      gatewayKind: 'gemini-app2api',
       models: [],
       mcpAvailable: null,
       mcpNote: null,
@@ -1345,7 +1284,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       error: null,
     },
     gatewayUrlInput: '',
-    gatewayKindInput: 'gemini-app2api',
     gatewayApiKeyInput: '',
     gatewayClearApiKey: false,
     gatewayDirty: false,
@@ -1525,7 +1463,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (typeof document.hidden === 'boolean' && document.hidden) return false;
     if (state.connectionMode === 'gateway') {
       if (!state.gateway || !state.gateway.configured || !state.gateway.connected || state.gatewayDirty) return false;
-      if (state.gateway.gatewayKind === 'openai-compatible') return false;
       return true;
     }
     if (!state.signedIn) return false;
@@ -1563,7 +1500,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     clearAutoRefresh();
     if (disposed || !initialized || isPendingOAuthFlow()) return;
     if (state.connectionMode === 'gateway') {
-      if (!state.gateway || !state.gateway.configured || !state.gateway.connected || state.gateway.gatewayKind === 'openai-compatible') return;
+      if (!state.gateway || !state.gateway.configured || !state.gateway.connected) return;
     } else if (!state.signedIn) {
       return;
     }
@@ -1675,7 +1612,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         defaultModel: typeof data.gateway.defaultModel === 'string' && data.gateway.defaultModel ? data.gateway.defaultModel : 'auto',
         autoResolvedModel: typeof data.gateway.autoResolvedModel === 'string' && data.gateway.autoResolvedModel ? data.gateway.autoResolvedModel : null,
         connected: Boolean(data.gateway.connected),
-        gatewayKind: data.gateway.gatewayKind === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api',
         models: Array.isArray(data.gateway.models) ? data.gateway.models : [],
         mcpAvailable: typeof data.gateway.mcpAvailable === 'boolean' ? data.gateway.mcpAvailable : null,
         mcpNote: typeof data.gateway.mcpNote === 'string' && data.gateway.mcpNote ? data.gateway.mcpNote : null,
@@ -1685,7 +1621,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       };
       if (!state.gatewayDirty || state.gateway.url !== prevGwUrl) {
         state.gatewayUrlInput = state.gateway.url || '';
-        state.gatewayKindInput = state.gateway.gatewayKind || 'gemini-app2api';
         if (state.gateway.url !== prevGwUrl) {
           state.gatewayApiKeyInput = '';
           state.gatewayClearApiKey = false;
@@ -2101,18 +2036,15 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
     const keyVal = (state.gatewayApiKeyInput || '').trim();
     const clearKey = Boolean(state.gatewayClearApiKey && !keyVal);
-    const kindVal = state.gatewayKindInput === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api';
     const res = await callTool('gemini_account_ui_action', {
       action: 'save_gateway_config',
       gateway_url: urlVal,
-      gateway_kind: kindVal,
       ...(keyVal ? { gateway_api_key: keyVal } : {}),
       ...(clearKey ? { clear_api_key: true } : {}),
       test_connection: true,
     });
     if (res && res.structuredContent && res.structuredContent.gateway && res.structuredContent.gateway.configured) {
       state.gatewayUrlInput = res.structuredContent.gateway.url || '';
-      state.gatewayKindInput = res.structuredContent.gateway.gatewayKind || kindVal;
       state.gatewayApiKeyInput = '';
       state.gatewayClearApiKey = false;
       state.gatewayDirty = false;
@@ -2130,7 +2062,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const res = await callTool('gemini_account_ui_action', { action: 'clear_gateway_config' });
     if (res && !res.isError) {
       state.gatewayUrlInput = '';
-      state.gatewayKindInput = 'gemini-app2api';
       state.gatewayApiKeyInput = '';
       state.gatewayClearApiKey = false;
       state.gatewayDirty = false;
@@ -2268,49 +2199,12 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         )
       : null;
 
-    const draftKind = state.gatewayKindInput === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api';
-    const committedKind = gw.gatewayKind === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api';
-    const kindBadgeText = (gw.configured ? committedKind : draftKind) === 'openai-compatible'
-      ? t('gatewayKindOpenAi')
-      : t('gatewayKindNative');
-    const selectGatewayKind = (nextKind) => {
-      if (state.busy || Boolean(state.features && state.features.corrupt)) return;
-      if (state.gatewayKindInput === nextKind) return;
-      state.gatewayKindInput = nextKind;
-      state.gatewayDirty = true;
-      render();
-    };
-    const kindSelector = el('div', { class: 'field-row' },
-      el('span', { class: 'field-label' }, t('gatewayKindLabel')),
-      el('div', { class: 'mode-switch', role: 'group', 'aria-label': t('gatewayKindLabel'), 'data-role': 'gateway-kind-switch' },
-        el('button', {
-          type: 'button',
-          class: 'mode-btn',
-          'data-role': 'gateway-kind-btn',
-          'data-kind': 'gemini-app2api',
-          'aria-pressed': draftKind === 'gemini-app2api' ? 'true' : 'false',
-          disabled: state.busy || Boolean(state.features && state.features.corrupt),
-          onclick: () => selectGatewayKind('gemini-app2api'),
-        }, t('gatewayKindNativeOpt')),
-        el('button', {
-          type: 'button',
-          class: 'mode-btn',
-          'data-role': 'gateway-kind-btn',
-          'data-kind': 'openai-compatible',
-          'aria-pressed': draftKind === 'openai-compatible' ? 'true' : 'false',
-          disabled: state.busy || Boolean(state.features && state.features.corrupt),
-          onclick: () => selectGatewayKind('openai-compatible'),
-        }, t('gatewayKindOpenAiOpt')),
-      ),
-    );
-
     return el('div', { class: 'card', 'data-role': 'gateway-config-card' },
       el('div', { class: 'section-head' },
         el('span', { class: 'section-title' }, t('gatewaySection')),
-        el('span', { class: 'subtitle', 'data-role': 'gateway-kind-badge' }, kindBadgeText),
+        el('span', { class: 'subtitle' }, 'gemini-app2api'),
       ),
-      el('div', { class: 'subtitle' }, draftKind === 'openai-compatible' ? t('gatewayIntroOpenAi') : t('gatewayIntro')),
-      kindSelector,
+      el('div', { class: 'subtitle' }, t('gatewayIntro')),
       el('div', { class: 'field-group' },
         el('label', { class: 'field-label' }, t('gatewayUrlLabel')),
         urlInput,
@@ -2494,9 +2388,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         tierGroups,
         noSnapshotsYet ? el('div', { class: 'subtitle' }, t('gatewayNoSnapshotsHint')) : null,
         parsed && parsed.snapshotNote ? el('div', { class: 'subtitle' }, String(parsed.snapshotNote)) : null,
-        !parsed && gw.gatewayKind === 'openai-compatible'
-          ? el('div', { class: 'subtitle', 'data-role': 'openai-compat-note' }, t('gatewayOpenAiCompatNote'))
-          : (!parsed && gw.mcpNote ? el('div', { class: 'subtitle' }, String(gw.mcpNote)) : null),
+        !parsed && gw.mcpNote ? el('div', { class: 'subtitle' }, String(gw.mcpNote)) : null,
       );
     } else {
       bodyNode = el('div', { class: 'subtitle' }, t('gatewayClickRefresh'));
@@ -2504,7 +2396,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
     return el('div', { class: 'card', 'data-role': 'gateway-pool-card' },
       el('div', { class: 'section-head' },
-        el('span', { class: 'section-title' }, gw.gatewayKind === 'openai-compatible' ? t('gatewayEndpointSection') : t('gatewayPoolSection')),
+        el('span', { class: 'section-title' }, t('gatewayPoolSection')),
         el('button', {
           type: 'button',
           class: 'sm',
@@ -2527,9 +2419,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       ? (typeof gw.defaultModel === 'string' && gw.defaultModel ? gw.defaultModel : 'auto')
       : (typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto');
     const eligible = isGateway
-      ? (Array.isArray(gw.models) && gw.models.length > 0
-          ? gw.models
-          : (gw.gatewayKind === 'openai-compatible' ? [] : state.availableModels))
+      ? (Array.isArray(gw.models) && gw.models.length > 0 ? gw.models : state.availableModels)
       : (state.signedIn && state.tierConfirmed && state.eligibleModels.length
           ? state.eligibleModels
           : state.availableModels);
@@ -2597,22 +2487,13 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function renderFeaturesCard() {
     const features = state.features;
     if (!features || !Array.isArray(features.items)) return null;
-    const isOpenAiOnly = state.connectionMode === 'gateway' && Boolean(state.gateway && state.gateway.gatewayKind === 'openai-compatible');
-    const toggleItems = features.items.filter((item) => {
-      if (!item || item.id === 'worker') return false;
-      if (isOpenAiOnly) return item.id === 'image';
-      return true;
-    });
+    const toggleItems = features.items.filter((item) => item && item.id !== 'worker');
     if (!toggleItems.length) return null;
     const rows = toggleItems.map((item) => {
       const checked = Boolean(item.enabled);
       const keys = FEATURE_I18N_KEYS[item.id];
-      const featureLabel = isOpenAiOnly && item.id === 'image'
-        ? t('featureImageLabelOpenAi')
-        : (keys ? t(keys[0]) : String(item.label || item.id));
-      const featureDesc = isOpenAiOnly && item.id === 'image'
-        ? t('featureImageDescOpenAi')
-        : (keys ? t(keys[1]) : String(item.description || ''));
+      const featureLabel = keys ? t(keys[0]) : String(item.label || item.id);
+      const featureDesc = keys ? t(keys[1]) : String(item.description || '');
       const toggle = el('button', {
         type: 'button',
         class: 'switch',
@@ -2646,7 +2527,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           )
         : null,
       el('div', { class: 'feature-list' }, ...rows),
-      el('div', { class: 'subtitle' }, isOpenAiOnly ? t('toolRoutingFootOpenAi') : t('toolRoutingFoot')),
+      el('div', { class: 'subtitle' }, t('toolRoutingFoot')),
     );
   }
 
@@ -2751,9 +2632,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           el('img', { class: 'logo', src: AVATAR_DATA_URI, alt: 'Gemini App' }),
           el('div', null,
             el('div', { class: 'title' }, 'Gemini App'),
-            el('div', { class: 'subtitle' }, isGatewayMode
-              ? (state.gateway && state.gateway.gatewayKind === 'openai-compatible' ? t('headerSubtitleGatewayOpenAi') : t('headerSubtitleGateway'))
-              : t('headerSubtitle')),
+            el('div', { class: 'subtitle' }, isGatewayMode ? t('headerSubtitleGateway') : t('headerSubtitle')),
           ),
         ),
         el('div', { class: 'header-right' },

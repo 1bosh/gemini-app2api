@@ -8,10 +8,7 @@ import { runNativeToolTurn } from '../../src/gateway/native-search-diagnostic.mj
 import {
   runNativeImageGeneration,
   downloadGeneratedImage as defaultDownloadGeneratedImage,
-  normalizeReferenceImages,
-  MAX_IMAGE_GEN_PROMPT_BYTES,
   MAX_IMAGE_GEN_REFERENCE_IMAGES,
-  OPENAI_IMAGE_SIZE_TO_ASPECT,
 } from '../../src/gateway/native-image-generation.mjs';
 import {
   runNativeMusicGeneration,
@@ -66,15 +63,12 @@ import {
 } from './account-app.js';
 import {
   ALLOWED_CONNECTION_MODES,
-  ALLOWED_GATEWAY_KINDS,
   ALLOWED_WORKER_DEFAULT_MODELS,
   CONNECTION_MODE_DIRECT,
   CONNECTION_MODE_GATEWAY,
   DEFAULT_WORKER_MODEL_AUTO,
   FEATURE_BY_TOOL,
   FEATURE_DEFINITIONS,
-  GATEWAY_KIND_NATIVE,
-  GATEWAY_KIND_OPENAI,
   SAFE_GATEWAY_MODEL_RE,
   createMcpFeatureSettingsStore,
 } from './settings.js';
@@ -83,17 +77,6 @@ import { createGatewayClient } from './gateway-client.js';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
-const OPENAI_COMPAT_UNSUPPORTED_TOOLS = Object.freeze(
-  new Set(['gemini_search', 'gemini_youtube', 'gemini_generate_music', 'gemini_generate_video', 'gemini_quota']),
-);
-const ASPECT_RATIO_TO_OPENAI_SIZE = Object.freeze(
-  Object.fromEntries(
-    Object.entries(OPENAI_IMAGE_SIZE_TO_ASPECT)
-      .filter(([, aspect]) => typeof aspect === 'string' && aspect)
-      .map(([size, aspect]) => [aspect, size]),
-  ),
-);
-const OPENAI_COMPAT_IMAGE_ASPECT_RATIOS = Object.freeze(Object.keys(ASPECT_RATIO_TO_OPENAI_SIZE));
 
 const ACCOUNT_UI_META = Object.freeze({
   ui: { resourceUri: ACCOUNT_APP_URI },
@@ -108,7 +91,7 @@ const ACCOUNT_ENTRYPOINT_META = Object.freeze({
   },
 });
 
-function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = false, openAiCompat = false } = {}) {
+function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = false } = {}) {
   const base = buildMcpToolDefinitions({
     allowLocalImagePaths: true,
     allowOutputPath: true,
@@ -128,28 +111,6 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
       };
       return Object.freeze({
         ...tool,
-        ...(openAiCompat
-          ? { description: 'Send a prompt (with optional image/PDF attachments) to the configured OpenAI-compatible /v1 endpoint.' }
-          : {}),
-        inputSchema: { ...tool.inputSchema, properties: nextProps },
-      });
-    }
-    if (openAiCompat && tool.name === 'gemini_generate_image') {
-      const nextProps = {
-        ...tool.inputSchema.properties,
-        model: {
-          type: 'string',
-          description: 'Optional image model ID supported by the configured OpenAI /v1 endpoint.',
-        },
-        aspect_ratio: {
-          type: 'string',
-          enum: [...OPENAI_COMPAT_IMAGE_ASPECT_RATIOS],
-          description: `Optional aspect ratio mapped to OpenAI /v1 image size (${OPENAI_COMPAT_IMAGE_ASPECT_RATIOS.join(', ')}).`,
-        },
-      };
-      return Object.freeze({
-        ...tool,
-        description: 'Generate or edit an image via the configured OpenAI-compatible /v1/images/generations endpoint.',
         inputSchema: { ...tool.inputSchema, properties: nextProps },
       });
     }
@@ -230,10 +191,6 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
             enum: ALLOWED_CONNECTION_MODES,
           },
           gateway_url: { type: 'string' },
-          gateway_kind: {
-            type: 'string',
-            enum: ALLOWED_GATEWAY_KINDS,
-          },
           gateway_api_key: { type: 'string' },
           clear_api_key: { type: 'boolean' },
           test_connection: { type: 'boolean' },
@@ -808,7 +765,6 @@ export function createMcpToolHandlers({
   const serverInstanceId = crypto.randomBytes(8).toString('hex');
   let accountStateSeq = 0;
   let lastGatewayProbe = null;
-  let inFlightGatewayProbe = null;
   const imageBlobCache = createImageBlobCache();
   const toolsChangedListeners = new Set();
   const emitToolsChanged = () => {
@@ -830,33 +786,16 @@ export function createMcpToolHandlers({
     includeYoutube: true,
     gatewayMode: true,
   });
-  const openAiGatewayTools = buildStandaloneToolDefinitions({
-    includeYoutube: true,
-    gatewayMode: true,
-    openAiCompat: true,
-  });
-  function isOpenAiCompatGatewayActive(state = settingsStore.readState()) {
-    return Boolean(
-      !state.corrupt &&
-      state.connectionMode === CONNECTION_MODE_GATEWAY &&
-      state.gateway?.kind === GATEWAY_KIND_OPENAI,
-    );
-  }
   function getTools() {
     const state = settingsStore.readState();
     const isGw = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY;
-    const isOpenAiOnly = isOpenAiCompatGatewayActive(state);
-    const list = isOpenAiOnly ? openAiGatewayTools : isGw ? gatewayTools : directTools;
-    return list.filter((tool) => {
-      if (isOpenAiOnly && OPENAI_COMPAT_UNSUPPORTED_TOOLS.has(tool.name)) return false;
-      return settingsStore.isToolEnabled(tool.name, state);
-    });
+    const list = isGw ? gatewayTools : directTools;
+    return list.filter((tool) => settingsStore.isToolEnabled(tool.name, state));
   }
   function enabledToolsSignature() {
     const state = settingsStore.readState();
     const mode = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY ? CONNECTION_MODE_GATEWAY : CONNECTION_MODE_DIRECT;
-    const kind = mode === CONNECTION_MODE_GATEWAY ? (state.gateway?.kind || GATEWAY_KIND_NATIVE) : 'direct';
-    return `${mode}:${kind}:${getTools().map((tool) => tool.name).join(',')}`;
+    return `${mode}:${getTools().map((tool) => tool.name).join(',')}`;
   }
   function onToolsChanged(listener) {
     if (typeof listener !== 'function') return () => {};
@@ -883,10 +822,9 @@ export function createMcpToolHandlers({
 
   function gatewayConfigFingerprint(gw) {
     if (!gw?.url) return null;
-    const kind = gw.kind || GATEWAY_KIND_NATIVE;
     return crypto
       .createHash('sha256')
-      .update(`${gw.url}\0${kind}\0${gw.apiKey || ''}`)
+      .update(`${gw.url}\0${gw.apiKey || ''}`)
       .digest('hex');
   }
 
@@ -914,7 +852,6 @@ export function createMcpToolHandlers({
         mode: CONNECTION_MODE_GATEWAY,
         gateway: Object.freeze({
           url: state.gateway.url,
-          kind: state.gateway.kind || GATEWAY_KIND_NATIVE,
           apiKey: state.gateway.apiKey || null,
           defaultModel: state.gateway.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
           fingerprint: gatewayConfigFingerprint(state.gateway),
@@ -981,7 +918,6 @@ export function createMcpToolHandlers({
       const res = await gatewayClient.testConnection({
         url: gw.url,
         apiKey: gw.apiKey,
-        kind: gw.kind,
         signal,
         timeoutMs: reqTimeoutMs,
       });
@@ -1020,23 +956,7 @@ export function createMcpToolHandlers({
     return fallback;
   }
 
-  async function ensureGatewayProbeForChat(gw, { signal } = {}) {
-    if (lastGatewayProbe && lastGatewayProbe.fingerprint === gw.fingerprint && lastGatewayProbe.ok) {
-      return lastGatewayProbe;
-    }
-    if (inFlightGatewayProbe && inFlightGatewayProbe.fingerprint === gw.fingerprint) {
-      return inFlightGatewayProbe.promise.catch(() => null);
-    }
-    const promise = probeActiveGateway({ gw, signal, timeoutMs: 5_000 })
-      .catch(() => null)
-      .finally(() => {
-        if (inFlightGatewayProbe?.promise === promise) inFlightGatewayProbe = null;
-      });
-    inFlightGatewayProbe = { fingerprint: gw.fingerprint, promise };
-    return promise;
-  }
-
-  async function executeGatewayChat(payload, { gw: explicitGw, signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit = true, thinkingExplicit = false } = {}) {
+  async function executeGatewayChat(payload, { gw: explicitGw, signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit = true } = {}) {
     const gw = explicitGw || getActiveGatewayConfig();
     if (!gw) {
       throw Object.assign(
@@ -1044,45 +964,18 @@ export function createMcpToolHandlers({
         { code: 'GATEWAY_NOT_CONFIGURED', fromGateway: true },
       );
     }
-    const isOpenAiOnlyGateway = gw.kind === GATEWAY_KIND_OPENAI;
     const isNativeTool = Boolean(payload?.native_search || payload?.native_youtube);
-    if (isNativeTool && isOpenAiOnlyGateway) {
-      const featureName = payload?.native_youtube ? 'YouTube Summary' : 'Google Search';
-      throw Object.assign(
-        new Error(`${featureName} requires a gemini-app2api Gateway; the selected OpenAI /v1 endpoint mode does not support native Gemini tools.`),
-        { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
-      );
-    }
-    let matchedProbe = lastGatewayProbe && lastGatewayProbe.fingerprint === gw.fingerprint && lastGatewayProbe.ok
+    const matchedProbe = lastGatewayProbe && lastGatewayProbe.fingerprint === gw.fingerprint && lastGatewayProbe.ok
       ? lastGatewayProbe
       : null;
-    // For OpenAI /v1 endpoints with Auto model on cold start, lazily fetch /v1/models once
-    // so Auto picks a valid model advertised by that endpoint instead of sending 'gemini-neon'.
-    if (isOpenAiOnlyGateway && !matchedProbe && !modelExplicit && !isNativeTool && gw.defaultModel === DEFAULT_WORKER_MODEL_AUTO) {
-      const probed = await ensureGatewayProbeForChat(gw, { signal });
-      if (probed && probed.fingerprint === gw.fingerprint && probed.ok) {
-        matchedProbe = probed;
-      }
-    }
     const effectiveModel =
       !modelExplicit && !isNativeTool
         ? gw.defaultModel && gw.defaultModel !== DEFAULT_WORKER_MODEL_AUTO
           ? gw.defaultModel
-          : resolveGatewayAutoModel(matchedProbe, isOpenAiOnlyGateway ? null : payload.model)
+          : resolveGatewayAutoModel(matchedProbe, payload.model)
         : payload.model;
-    if (!effectiveModel) {
-      throw Object.assign(
-        new Error('OpenAI /v1 endpoint did not advertise any models via /v1/models (or model discovery failed). Select a default model in the Gemini App panel or pass an explicit `model` argument.'),
-        { code: 'GATEWAY_MODEL_REQUIRED', status: 400, fromGateway: true },
-      );
-    }
     const gwPayload = { ...payload, model: effectiveModel };
     if (effectiveModel === 'gemini-auto') delete gwPayload.thinking_level;
-    // Strict OpenAI /v1 endpoints may reject non-standard `thinking_level`;
-    // omit it in openai-compatible mode unless the caller passed thinking_level explicitly.
-    if (isOpenAiOnlyGateway && !thinkingExplicit && !isNativeTool) {
-      delete gwPayload.thinking_level;
-    }
     return gatewayClient.runChatCompletion({
       url: gw.url,
       apiKey: gw.apiKey,
@@ -1093,66 +986,12 @@ export function createMcpToolHandlers({
     });
   }
 
-  function resolveGatewayAllowedModels(rawModel, { preserveRawModelId = false } = {}) {
+  function resolveGatewayAllowedModels(rawModel) {
     if (typeof rawModel !== 'string' || !rawModel.trim()) return ALLOWED_DIRECT_MODELS;
-    const trimmed = preserveRawModelId ? rawModel.trim() : canonicalModel(rawModel.trim());
+    const trimmed = canonicalModel(rawModel.trim());
     if (ALLOWED_DIRECT_MODELS.includes(trimmed)) return ALLOWED_DIRECT_MODELS;
     if (SAFE_GATEWAY_MODEL_RE.test(trimmed)) return [...ALLOWED_DIRECT_MODELS, trimmed];
     return ALLOWED_DIRECT_MODELS;
-  }
-
-  function normalizeOpenAiGatewayImageArgs(args, loadedImages) {
-    if (!args || typeof args !== 'object' || Array.isArray(args)) {
-      throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
-    }
-    const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
-    if (!prompt) {
-      throw Object.assign(new Error('`prompt` must be a non-empty string'), { code: 'INVALID_ARGUMENTS' });
-    }
-    if (Buffer.byteLength(prompt, 'utf8') > MAX_IMAGE_GEN_PROMPT_BYTES) {
-      throw Object.assign(
-        new Error(`\`prompt\` exceeds maximum length (${MAX_IMAGE_GEN_PROMPT_BYTES} bytes).`),
-        { code: 'INVALID_ARGUMENTS' },
-      );
-    }
-    const outputPath = args.output_path === undefined || args.output_path === null
-      ? null
-      : typeof args.output_path === 'string' && args.output_path.trim()
-        ? args.output_path.trim()
-        : (() => {
-            throw Object.assign(new Error('`output_path` must be a non-empty string'), { code: 'INVALID_ARGUMENTS' });
-          })();
-    let model = null;
-    if (args.model !== undefined && args.model !== null) {
-      if (typeof args.model !== 'string' || !args.model.trim() || !SAFE_GATEWAY_MODEL_RE.test(args.model.trim())) {
-        throw Object.assign(
-          new Error(`Invalid OpenAI image model "${String(args.model)}".`),
-          { code: 'INVALID_MODEL' },
-        );
-      }
-      model = args.model.trim();
-    }
-    let aspectRatio = null;
-    let size = null;
-    if (args.aspect_ratio !== undefined && args.aspect_ratio !== null) {
-      if (typeof args.aspect_ratio !== 'string' || !Object.hasOwn(ASPECT_RATIO_TO_OPENAI_SIZE, args.aspect_ratio.trim())) {
-        throw Object.assign(
-          new Error(`Unsupported aspect_ratio "${String(args.aspect_ratio)}" for OpenAI /v1 endpoint. Supported: ${OPENAI_COMPAT_IMAGE_ASPECT_RATIOS.join(', ')}`),
-          { code: 'INVALID_ASPECT_RATIO', status: 400 },
-        );
-      }
-      aspectRatio = args.aspect_ratio.trim();
-      size = ASPECT_RATIO_TO_OPENAI_SIZE[aspectRatio];
-    }
-    const images = normalizeReferenceImages(loadedImages, MAX_IMAGE_GEN_REFERENCE_IMAGES);
-    return {
-      prompt,
-      model,
-      aspectRatio,
-      size,
-      images,
-      outputPath,
-    };
   }
 
   function toDataUrlList(refImages) {
@@ -1356,14 +1195,10 @@ export function createMcpToolHandlers({
   async function runAskGemini(args, { signal, onTextDelta, timeoutMs: reqTimeoutMs, responseFormat } = {}) {
     const route = resolveRequestRoute();
     const gatewayMode = route.mode === CONNECTION_MODE_GATEWAY;
-    const preserveRawModelId = gatewayMode && route.gateway.kind === GATEWAY_KIND_OPENAI;
-    const allowedModels = gatewayMode
-      ? resolveGatewayAllowedModels(args?.model, { preserveRawModelId })
-      : ALLOWED_DIRECT_MODELS;
+    const allowedModels = gatewayMode ? resolveGatewayAllowedModels(args?.model) : ALLOWED_DIRECT_MODELS;
     // Validate non-attachment args synchronously first so argument/model errors precede filesystem reads.
     let payload = normalizeAskGeminiArgs(args, {
       allowedModels,
-      preserveRawModelId,
       loadImages: () => [],
       loadDocuments: () => [],
     });
@@ -1390,7 +1225,6 @@ export function createMcpToolHandlers({
       if (preloadedImages.length > 0 || preloadedDocuments.length > 0) {
         payload = normalizeAskGeminiArgs(args, {
           allowedModels,
-          preserveRawModelId,
           loadImages: () => preloadedImages,
           loadDocuments: () => preloadedDocuments,
         });
@@ -1401,7 +1235,6 @@ export function createMcpToolHandlers({
     }
     if (responseFormat) payload.response_format = responseFormat;
     const modelExplicit = args?.model !== undefined;
-    const thinkingExplicit = args?.thinking_level !== undefined && args?.thinking_level !== null;
     if (gatewayMode) {
       return executeGatewayChat(payload, {
         gw: route.gateway,
@@ -1409,7 +1242,6 @@ export function createMcpToolHandlers({
         onTextDelta,
         timeoutMs: reqTimeoutMs,
         modelExplicit,
-        thinkingExplicit,
       });
     }
     return callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit });
@@ -1424,7 +1256,6 @@ export function createMcpToolHandlers({
         onTextDelta,
         timeoutMs: reqTimeoutMs,
         modelExplicit,
-        thinkingExplicit: payload?.thinking_level !== undefined,
       });
     }
     return callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit });
@@ -1610,16 +1441,14 @@ export function createMcpToolHandlers({
     )
       ? candidateProbe
       : null;
-    const gwKind = settingsState.gateway?.kind || GATEWAY_KIND_NATIVE;
     const gatewayStatus = {
       configured: Boolean(settingsState.gateway?.url),
       url: settingsState.gateway?.url || null,
-      gatewayKind: gwKind,
       hasApiKey: Boolean(settingsState.gateway?.apiKey),
       apiKeyMask: featuresSnap.gateway?.apiKeyMask || null,
       defaultModel: settingsState.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
       autoResolvedModel: matchedGatewayProbe?.ok
-        ? resolveGatewayAutoModel(matchedGatewayProbe, gwKind === GATEWAY_KIND_OPENAI ? null : 'gemini-neon')
+        ? resolveGatewayAutoModel(matchedGatewayProbe, 'gemini-neon')
         : null,
       connected: Boolean(matchedGatewayProbe?.ok),
       models: matchedGatewayProbe?.ok && Array.isArray(matchedGatewayProbe.models) ? matchedGatewayProbe.models : [],
@@ -1726,33 +1555,6 @@ export function createMcpToolHandlers({
     const deadlineAt = Date.now() + effectiveTimeout;
     if (route.mode === CONNECTION_MODE_GATEWAY) {
       const gw = route.gateway;
-      const isOpenAiOnly = gw.kind === GATEWAY_KIND_OPENAI;
-      if (isOpenAiOnly) {
-        // Validate prompt, model, aspect_ratio synchronously before reading local files.
-        normalizeOpenAiGatewayImageArgs(args, []);
-        const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
-        if (args?.images !== undefined) assertRouteUnchanged(route);
-        const normalized = normalizeOpenAiGatewayImageArgs(args, loadedImages);
-        const refDataUrls = toDataUrlList(normalized.images);
-        const generated = await gatewayClient.runImageGeneration({
-          url: gw.url,
-          apiKey: gw.apiKey,
-          defaultModelLabel: 'openai-image',
-          body: {
-            prompt: normalized.prompt,
-            ...(normalized.model ? { model: normalized.model } : {}),
-            ...(normalized.size ? { size: normalized.size } : {}),
-            response_format: 'b64_json',
-            ...(refDataUrls.length ? { images: refDataUrls } : {}),
-          },
-          signal,
-          timeoutMs: Math.max(1, deadlineAt - Date.now()),
-        });
-        return {
-          ...generated,
-          outputPath: normalized.outputPath,
-        };
-      }
       const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
       if (args?.images !== undefined) assertRouteUnchanged(route);
       const explicitModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : null;
@@ -1911,12 +1713,6 @@ export function createMcpToolHandlers({
     const deadlineAt = Date.now() + effectiveTimeoutMs;
     if (route.mode === CONNECTION_MODE_GATEWAY) {
       const gw = route.gateway;
-      if (gw.kind === GATEWAY_KIND_OPENAI) {
-        throw Object.assign(
-          new Error('Music generation requires Direct OAuth or a gemini-app2api Gateway; it is unavailable in OpenAI /v1 endpoint mode.'),
-          { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
-        );
-      }
       const normalized = normalizeGeminiGenerateMusicArgs(
         args,
         {
@@ -2108,12 +1904,6 @@ export function createMcpToolHandlers({
     const deadlineAt = Date.now() + effectiveTimeoutMs;
     if (route.mode === CONNECTION_MODE_GATEWAY) {
       const gw = route.gateway;
-      if (gw.kind === GATEWAY_KIND_OPENAI) {
-        throw Object.assign(
-          new Error('Video generation requires Direct OAuth or a gemini-app2api Gateway; it is unavailable in OpenAI /v1 endpoint mode.'),
-          { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
-        );
-      }
       const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_VIDEO_GEN_REFERENCE_IMAGES);
       if (args?.images !== undefined) assertRouteUnchanged(route);
       const normalized = normalizeGeminiGenerateVideoArgs(
@@ -2321,12 +2111,6 @@ export function createMcpToolHandlers({
   async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const route = resolveRequestRoute();
     if (route.mode === CONNECTION_MODE_GATEWAY) {
-      if (route.gateway.kind === GATEWAY_KIND_OPENAI) {
-        throw Object.assign(
-          new Error('Tool `gemini_quota` requires Direct OAuth or a gemini-app2api Gateway; it is unavailable in OpenAI /v1 endpoint mode.'),
-          { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
-        );
-      }
       const probe = await probeActiveGateway({ gw: route.gateway, signal, timeoutMs: reqTimeoutMs ?? 10_000 });
       assertRouteUnchanged(route);
       const structuredContent = buildAccountStructuredState({
@@ -2590,12 +2374,10 @@ export function createMcpToolHandlers({
     if (action === 'save_gateway_config') {
       const beforeSig = enabledToolsSignature();
       const rawUrl = typeof args?.gateway_url === 'string' ? args.gateway_url : '';
-      const rawKind = typeof args?.gateway_kind === 'string' && args.gateway_kind.trim() ? args.gateway_kind.trim() : undefined;
       const rawKey = typeof args?.gateway_api_key === 'string' ? args.gateway_api_key : '';
       const clearKey = args?.clear_api_key === true;
       const saved = settingsStore.setGatewayConfig({
         url: rawUrl,
-        ...(rawKind !== undefined ? { kind: rawKind } : {}),
         apiKey: rawKey.trim() ? rawKey : undefined,
         clearApiKey: clearKey,
         mode: CONNECTION_MODE_GATEWAY,
@@ -2983,17 +2765,6 @@ export function createMcpToolHandlers({
     try {
       const disabled = featureDisabledResult(name);
       if (disabled) return disabled;
-      if (isOpenAiCompatGatewayActive() && OPENAI_COMPAT_UNSUPPORTED_TOOLS.has(name)) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: `[GATEWAY_UNSUPPORTED_ENDPOINT] Tool \`${name}\` requires Direct OAuth or a gemini-app2api Gateway; it is unavailable in OpenAI /v1 endpoint mode.`,
-            },
-          ],
-        };
-      }
       if (name === 'ask_gemini') return await handleAskGemini(args, { signal });
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
       if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });

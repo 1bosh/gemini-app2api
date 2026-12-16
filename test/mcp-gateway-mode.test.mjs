@@ -8,15 +8,12 @@ import vm from 'node:vm';
 import {
   CONNECTION_MODE_DIRECT,
   CONNECTION_MODE_GATEWAY,
-  GATEWAY_KIND_NATIVE,
-  GATEWAY_KIND_OPENAI,
   canonicalizeGatewayBaseUrl,
   createMcpFeatureSettingsStore,
   maskGatewayApiKey,
   normalizeConnectionMode,
   normalizeGatewayApiKey,
   normalizeGatewayDefaultModel,
-  normalizeGatewayKind,
   normalizeGatewayUrl,
 } from '../extensions/mcp/settings.js';
 import { buildGatewayPoolQuotaSummary, formatGatewayPoolQuotaSummary } from '../src/gateway/mcp-core.mjs';
@@ -141,9 +138,6 @@ test('Gateway settings validation, URL normalization, secret masking, profile is
   assert.equal(maskGatewayApiKey('sk-test-12345678'), '••••5678');
   assert.equal(normalizeConnectionMode('gateway'), CONNECTION_MODE_GATEWAY);
   assert.throws(() => normalizeConnectionMode('proxy'), { code: 'INVALID_CONNECTION_MODE' });
-  assert.equal(normalizeGatewayKind(undefined), GATEWAY_KIND_NATIVE);
-  assert.equal(normalizeGatewayKind('openai-compatible'), GATEWAY_KIND_OPENAI);
-  assert.throws(() => normalizeGatewayKind('litellm'), { code: 'INVALID_GATEWAY_KIND' });
 
   // Profile isolation + preserving secret on URL update + never leaking raw key in snapshotForUi()
   const agy = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
@@ -523,7 +517,6 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.equal(saveRes.isError, undefined);
   assert.equal(saveRes.structuredContent.connectionMode, 'gateway');
   assert.equal(saveRes.structuredContent.gateway.connected, true);
-  assert.equal(saveRes.structuredContent.gateway.gatewayKind, 'gemini-app2api');
   assert.deepEqual(saveRes.structuredContent.gateway.models, ['gemini-neon', 'gemini-hydrogen', 'claude-sonnet-4']);
   assert.equal(saveRes.structuredContent.gateway.quotaParsed.eligibleAccounts, 3);
   assert.deepEqual(saveRes.structuredContent.gateway.quotaParsed.tiers.map((x) => x.tier), ['pro', 'plus', 'free']);
@@ -681,7 +674,6 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   const quotaNoMcp = await handlers.callTool('gemini_quota', {});
   assert.equal(quotaNoMcp.isError, undefined);
   assert.equal(quotaNoMcp._meta.mcpAvailable, false);
-  assert.equal(quotaNoMcp.structuredContent.gateway.gatewayKind, 'gemini-app2api', 'MCP_DISABLED (403) still identifies gemini-app2api');
   assert.match(quotaNoMcp.content[0].text, /Connected \(3 model\(s\) via \/v1\/models\)/);
 
   // 11. Failed gemini_quota clears stale connected state and preserves error across subsequent poll
@@ -757,48 +749,48 @@ test('Gateway Mode refuses HTTP redirects, never leaks API key on 401, and parse
   assert.match(parsed.snapshotNote, /none recorded yet/);
 });
 
-test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_level, auto-selects model, and blocks native Gemini tools', async (t) => {
-  const seenBodies = [];
-  let mcpCalls = 0;
-  const thirdPartyGw = await startMockGateway((req, res, { jsonBody }) => {
+test('Gateway Mode gracefully degrades when /mcp is unavailable or unrelated, and fails closed on ungrounded search/youtube', async (t) => {
+  let mcpMode = '404';
+  const gw = await startMockGateway((req, res, { jsonBody }) => {
     if (req.url === '/mcp') {
-      mcpCalls += 1;
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'Not found' } }));
-      return;
+      if (mcpMode === '404') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Not found' } }));
+        return;
+      }
+      if (mcpMode === 'unrelated-text') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'mcp-quota-1',
+          result: { content: [{ type: 'text', text: 'Hello from an unrelated MCP server' }] },
+        }));
+        return;
+      }
     }
     if (req.method === 'GET' && req.url === '/v1/models') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         object: 'list',
         data: [
-          { id: 'gpt-5', object: 'model' },
-          { id: 'claude-sonnet-4', object: 'model' },
+          { id: 'gemini-neon', object: 'model' },
+          { id: 'gemini-hydrogen', object: 'model' },
         ],
       }));
       return;
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
-      seenBodies.push(jsonBody);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         model: jsonBody.model,
-        choices: [{ message: { content: `Third-party reply from ${jsonBody.model}` } }],
-      }));
-      return;
-    }
-    if (req.method === 'POST' && req.url === '/v1/images/generations') {
-      seenBodies.push({ __endpoint: 'images', ...jsonBody });
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        data: [{ b64_json: TINY_PNG.toString('base64') }],
+        choices: [{ message: { content: `Ungrounded reply from ${jsonBody.model}` } }],
       }));
       return;
     }
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Not found' } }));
   });
-  t.after(() => thirdPartyGw.close());
+  t.after(() => gw.close());
 
   const settingsStore = createMcpFeatureSettingsStore({ persist: false, youtubeDefault: true });
   const handlers = createMcpToolHandlers({
@@ -806,101 +798,39 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
     featureSettings: settingsStore,
   });
 
-  // 1. Cold-start unprobed ask_gemini in explicit openai-compatible mode fetches /v1/models only (0 /mcp calls),
-  // auto-selects gpt-5, and omits thinking_level
-  settingsStore.setGatewayConfig({ url: thirdPartyGw.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
-  const coldStartAsk = await handlers.callTool('ask_gemini', { prompt: 'Cold start hello' });
-  assert.equal(coldStartAsk.isError, undefined);
-  assert.equal(coldStartAsk.content[0].text, 'Third-party reply from gpt-5');
-  assert.equal(seenBodies.at(-1).model, 'gpt-5');
-  assert.equal(Object.hasOwn(seenBodies.at(-1), 'thinking_level'), false);
-  assert.equal(mcpCalls, 0, 'OpenAI /v1 mode must never send POST /mcp requests');
-
-  // 2. Save & Test with gateway_kind='openai-compatible' skips /mcp and auto-resolves first model (gpt-5)
+  // 1. /v1-only reverse proxy (404 /mcp) still connects and surfaces clear mcpNote
   const saveRes = await handlers.callTool(
     'gemini_account_ui_action',
-    {
-      action: 'save_gateway_config',
-      gateway_url: thirdPartyGw.url,
-      gateway_kind: GATEWAY_KIND_OPENAI,
-      test_connection: true,
-    },
+    { action: 'save_gateway_config', gateway_url: gw.url, test_connection: true },
     { clientSupportsMcpApps: true },
   );
   assert.equal(saveRes.isError, undefined);
   assert.equal(saveRes.structuredContent.gateway.connected, true);
-  assert.equal(saveRes.structuredContent.gateway.gatewayKind, GATEWAY_KIND_OPENAI);
-  assert.equal(saveRes.structuredContent.gateway.autoResolvedModel, 'gpt-5');
-  assert.equal(mcpCalls, 0, 'testConnection in OpenAI /v1 mode must not hit /mcp');
+  assert.equal(saveRes.structuredContent.gateway.mcpAvailable, false);
+  assert.match(saveRes.structuredContent.gateway.mcpNote || '', /gemini-app2api Gateway/i);
 
-  // 3. Explicit gateway default model can be set to any discovered third-party model
-  const setModelRes = await handlers.callTool(
+  // 2. Unrelated /mcp server returning non-quota 200 OK text is NOT mistaken for gemini-app2api pool quota
+  mcpMode = 'unrelated-text';
+  const unrelatedRes = await handlers.callTool(
     'gemini_account_ui_action',
-    { action: 'set_default_model', model: 'claude-sonnet-4' },
+    { action: 'test_gateway_connection' },
     { clientSupportsMcpApps: true },
   );
-  assert.equal(setModelRes.isError, undefined);
-  const workerAsk = await handlers.callTool('ask_gemini', { prompt: 'Run as worker' });
-  assert.equal(workerAsk.isError, undefined);
-  assert.equal(workerAsk.content[0].text, 'Third-party reply from claude-sonnet-4');
+  assert.equal(unrelatedRes.structuredContent.gateway.connected, true);
+  assert.equal(unrelatedRes.structuredContent.gateway.mcpAvailable, false);
+  assert.match(unrelatedRes.structuredContent.gateway.mcpNote || '', /valid gemini-app2api pool quota/i);
 
-  // 4. OpenAI /v1 mode hides Gemini-only tools from tools/list and blocks direct calls without hitting the gateway
-  let listChanged = 0;
-  handlers.onToolsChanged(() => { listChanged += 1; });
-  assert.deepEqual(
-    handlers.getTools().map((tool) => tool.name),
-    ['ask_gemini', 'gemini_generate_image', 'gemini_account', 'gemini_account_ui_action'],
-  );
-  const bodiesBeforeNative = seenBodies.length;
+  // 3. Ungrounded search/youtube and missing music/video endpoints fail closed
   for (const [toolName, toolArgs] of [
     ['gemini_search', { query: 'test search' }],
     ['gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
     ['gemini_generate_music', { prompt: 'lofi beat' }],
     ['gemini_generate_video', { prompt: 'ocean waves' }],
-    ['gemini_quota', {}],
   ]) {
     const blocked = await handlers.callTool(toolName, toolArgs);
-    assert.equal(blocked.isError, true, `${toolName} must fail closed in OpenAI /v1 mode`);
+    assert.equal(blocked.isError, true, `${toolName} must fail closed when unsupported`);
     assert.match(blocked.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
   }
-  const openAiAcct = await handlers.callTool('gemini_account', { action: 'status' });
-  assert.equal(openAiAcct.isError, undefined, 'gemini_account must remain available in OpenAI /v1 mode');
-  assert.equal(openAiAcct.structuredContent.gateway.gatewayKind, GATEWAY_KIND_OPENAI);
-  assert.equal(seenBodies.length, bodiesBeforeNative, 'Must not waste upstream calls on Gemini-only tools in OpenAI /v1 mode');
-
-  // 4b. gemini_generate_image in OpenAI /v1 mode maps aspect_ratio -> standard OpenAI `size` and omits `aspect_ratio`
-  const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-openai-img-'));
-  t.after(() => fs.rmSync(imgDir, { recursive: true, force: true }));
-  const openAiImgOut = path.join(imgDir, 'openai.png');
-  const openAiImg = await handlers.callTool('gemini_generate_image', {
-    prompt: 'A minimalist icon',
-    aspect_ratio: '16:9',
-    output_path: openAiImgOut,
-  });
-  assert.equal(openAiImg.isError, undefined);
-  assert.equal(fs.existsSync(openAiImgOut), true);
-  assert.equal(seenBodies.at(-1).__endpoint, 'images');
-  assert.equal(seenBodies.at(-1).size, '1792x1024');
-  assert.equal(seenBodies.at(-1).aspect_ratio, undefined);
-
-  // 5. Switching back to explicit gemini-app2api emits tools/list_changed, restores all Gemini tools,
-  // and keeps gatewayKind='gemini-app2api' even if /mcp returns 404 (e.g. /v1-only reverse proxy)
-  const nativeProxySave = await handlers.callTool(
-    'gemini_account_ui_action',
-    {
-      action: 'save_gateway_config',
-      gateway_url: thirdPartyGw.url,
-      gateway_kind: GATEWAY_KIND_NATIVE,
-      test_connection: true,
-    },
-    { clientSupportsMcpApps: true },
-  );
-  assert.equal(listChanged, 1, 'Switching openai-compatible -> gemini-app2api must emit tools/list_changed');
-  assert.equal(handlers.getTools().some((tool) => tool.name === 'gemini_generate_video'), true);
-  assert.equal(handlers.getTools().some((tool) => tool.name === 'gemini_quota'), true);
-  assert.equal(nativeProxySave.structuredContent.gateway.gatewayKind, GATEWAY_KIND_NATIVE);
-  assert.match(nativeProxySave.structuredContent.gateway.mcpNote || '', /OpenAI \/v1/);
-  assert.equal(mcpCalls, 1);
 });
 
 test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key, trilingual formal zh-HK, and dirty-guard auto-refresh', async () => {
@@ -1010,11 +940,10 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
       defaultModel: 'auto',
       autoResolvedModel: savedGw ? 'gemini-neon' : null,
       connected: Boolean(savedGw),
-      gatewayKind: savedGw?.kind || 'gemini-app2api',
       models: savedGw ? ['gemini-neon', 'gemini-hydrogen', 'gpt-5'] : [],
-      mcpAvailable: Boolean(savedGw && (savedGw.kind || 'gemini-app2api') === 'gemini-app2api'),
+      mcpAvailable: Boolean(savedGw),
       mcpNote: null,
-      quotaParsed: savedGw && (savedGw.kind || 'gemini-app2api') === 'gemini-app2api'
+      quotaParsed: savedGw
         ? {
             ready: true,
             eligibleAccounts: 3,
@@ -1101,7 +1030,6 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
             currentMode = 'gateway';
             savedGw = {
               url: args.gateway_url,
-              kind: args.gateway_kind || savedGw?.kind || 'gemini-app2api',
               apiKey: args.gateway_api_key || savedGw?.apiKey || null,
             };
           } else if (args.action === 'clear_gateway_config') {
@@ -1191,9 +1119,9 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(saveCall.arguments.gateway_url, 'http://127.0.0.1:18989');
   assert.equal(saveCall.arguments.gateway_api_key, 'sk-demo-key-9999');
 
-  // 4. Pool card renders per-tier quota cards, endpoint badge, discovered models in Worker select, masked key, formal zh-HK
+  // 4. Pool card renders per-tier quota cards, discovered models in Worker select, masked key, formal zh-HK
   assert.match(root.textContent, /Gateway 已連線/);
-  assert.match(root.textContent, /gemini-app2api 多帳號池/);
+  assert.match(root.textContent, /gemini-app2api/);
   assert.match(root.textContent, /帳號池狀態與模型/);
   assert.match(root.textContent, /Google AI Pro/);
   assert.match(root.textContent, /Google AI Plus/);
@@ -1208,73 +1136,28 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   const keyInputAfter = root.querySelector('[data-role="gateway-apikey-input"]');
   assert.match(keyInputAfter.getAttribute('placeholder') || '', /••••9999/);
 
-  // 5. Typing a new API key hides clear-key checkbox, disables Test while dirty, and pauses focus auto-refresh
+  // 5. Typing a new API key hides clear-key checkbox, disables Test & Refresh while dirty, and pauses focus auto-refresh
   const clearRow = root.querySelector('[data-role="gateway-clear-key-row"]');
   const testBtn = root.querySelector('[data-role="gateway-test-btn"]');
+  const refreshBtn = root.querySelector('[data-role="gateway-refresh-btn"]');
   assert.ok(clearRow, 'Expected clear-key checkbox row when API key is saved');
   assert.equal(testBtn.disabled, false);
+  assert.equal(refreshBtn.disabled, false);
   keyInputAfter.value = 'sk-typing-new-key';
   keyInputAfter.fire('input');
   assert.equal(clearRow.style.display, 'none');
   assert.equal(testBtn.disabled, true);
+  assert.equal(refreshBtn.disabled, true);
   const callsBeforeFocus = toolCalls.length;
   winListeners.get('focus')?.();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(toolCalls.length, callsBeforeFocus, 'Auto-refresh must pause while Gateway inputs are dirty');
 
-  // 6. Switching explicit Gateway Type to OpenAI /v1 keeps Tool Routing bound to PERSISTED kind until Save,
-  // disables Refresh while dirty, and only updates Tool Routing + Endpoint card after Save
-  const openAiKindBtn = root.querySelector('[data-role="gateway-kind-btn"][data-kind="openai-compatible"]');
-  assert.ok(openAiKindBtn, 'Expected OpenAI /v1 Gateway Type button');
-  openAiKindBtn.click();
-  // Before Save: Tool Routing still reflects persisted gemini-app2api kind, and Refresh is disabled while dirty
-  assert.ok(root.querySelector('[data-feature="music"]'), 'Draft Gateway Type click must not alter Tool Routing before Save');
-  assert.ok(root.querySelector('[data-feature="video"]'), 'Draft Gateway Type click must not alter Tool Routing before Save');
-  const refreshBtnDirty = root.querySelector('[data-role="gateway-refresh-btn"]');
-  assert.ok(refreshBtnDirty && refreshBtnDirty.disabled, 'Pool Refresh button must be disabled while Gateway form is dirty');
+  // 6. Save clears dirty state; sanitized Direct projection (signedIn: false, directAccountPreserved: true)
+  // still displays preserved hint and keeps fresh Gateway timestamp intact on focus
   const saveBtn2 = root.querySelector('[data-role="gateway-save-btn"]');
   saveBtn2.click();
   await new Promise((r) => setTimeout(r, 20));
-  const openAiSaveCall = toolCalls.at(-1);
-  assert.equal(openAiSaveCall.arguments.action, 'save_gateway_config');
-  assert.equal(openAiSaveCall.arguments.gateway_kind, 'openai-compatible');
-  assert.match(root.textContent, /端點狀態與模型/);
-  assert.match(root.textContent, /OpenAI \/v1 相容端點/);
-  assert.ok(root.querySelector('[data-feature="image"]'), 'OpenAI /v1 mode should keep image toggle');
-  assert.equal(root.querySelector('[data-feature="music"]'), null, 'OpenAI /v1 mode must hide music toggle');
-  assert.equal(root.querySelector('[data-feature="video"]'), null, 'OpenAI /v1 mode must hide video toggle');
-  assert.equal(root.querySelector('[data-feature="search"]'), null, 'OpenAI /v1 mode must hide search toggle');
-  assert.equal(root.querySelector('[data-feature="youtube"]'), null, 'OpenAI /v1 mode must hide youtube toggle');
-
-  // 7. In Gateway mode with sanitized Direct projection (signedIn: false, directAccountPreserved: true),
-  // Direct preserved hint still shows and OpenAI /v1 mode never triggers background auto-refresh even with a stale timestamp
-  const staleOpenAiState = {
-    ...buildMockState(),
-    signedIn: false,
-    directAccountPreserved: true,
-    accountEmail: null,
-  };
-  staleOpenAiState.gateway = {
-    ...staleOpenAiState.gateway,
-    gatewayKind: 'openai-compatible',
-    quotaUpdatedAt: new Date(Date.now() - 600_000).toISOString(),
-  };
-  winListeners.get('message')({
-    source: mockWindow.parent,
-    origin: 'https://host.local',
-    data: {
-      jsonrpc: '2.0',
-      method: 'ui/notifications/tool-result',
-      params: { structuredContent: staleOpenAiState },
-    },
-  });
-  assert.match(root.textContent, /您的直連 OAuth 登入狀態仍會保留/);
-  const callsBeforeStaleOpenAiFocus = toolCalls.length;
-  winListeners.get('focus')?.();
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(toolCalls.length, callsBeforeStaleOpenAiFocus, 'OpenAI /v1 mode must never auto-refresh on focus even when timestamp is stale');
-
-  // 8. In native gemini-app2api mode, a fresh timestamp does NOT spuriously refresh on focus, while a stale timestamp DOES
   const freshNativeState = {
     ...buildMockState(),
     signedIn: false,
@@ -1283,7 +1166,6 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   };
   freshNativeState.gateway = {
     ...freshNativeState.gateway,
-    gatewayKind: 'gemini-app2api',
     quotaUpdatedAt: new Date().toISOString(),
   };
   winListeners.get('message')({
@@ -1295,12 +1177,13 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
       params: { structuredContent: freshNativeState },
     },
   });
+  assert.match(root.textContent, /您的直連 OAuth 登入狀態仍會保留/);
   const callsBeforeFreshFocus = toolCalls.length;
   winListeners.get('focus')?.();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(toolCalls.length, callsBeforeFreshFocus, 'Fresh native Gateway quota timestamp must not be reset by Direct signedIn=false');
+  assert.equal(toolCalls.length, callsBeforeFreshFocus, 'Fresh Gateway quota timestamp must not be reset by Direct signedIn=false');
 
-  // 9. Corrupt settings state hides Direct Sign-In button and shows Reset Settings recovery banner
+  // 7. Corrupt settings state hides Direct Sign-In button and shows Reset Settings recovery banner
   const corruptUiState = {
     ...buildMockState(),
     connectionMode: 'direct',
@@ -1454,7 +1337,7 @@ test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quot
 
   const settingsPath = path.join(tmpDir, 'settings.json');
   const featureSettings = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
-  featureSettings.setGatewayConfig({ url: gwA.url, apiKey: secretKey, kind: GATEWAY_KIND_NATIVE, mode: CONNECTION_MODE_GATEWAY });
+  featureSettings.setGatewayConfig({ url: gwA.url, apiKey: secretKey, mode: CONNECTION_MODE_GATEWAY });
 
   let directCalled = 0;
   let forceImageHeader = null;
@@ -1533,119 +1416,52 @@ test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quot
     images: [{ path: imgFile }],
   });
   // Mutate Gateway config immediately while async image read is in flight
-  featureSettings.setGatewayConfig({ url: gwB.url, kind: GATEWAY_KIND_NATIVE, mode: CONNECTION_MODE_GATEWAY });
+  featureSettings.setGatewayConfig({ url: gwB.url, mode: CONNECTION_MODE_GATEWAY });
   const raceRes = await racePromise;
   assert.equal(raceRes.isError, true);
   assert.match(raceRes.content[0].text, /GATEWAY_ROUTE_CHANGED/);
   assert.equal(gwBCalls.length, 0, 'Must NEVER send Gateway A request attachments to Gateway B');
 
-  // P2-3 + P2-5: OpenAI /v1 image schema restricts aspect_ratio, rejects unsupported ratio pre-gen,
-  // supports custom image model, and preserves raw third-party model IDs like models/demo
-  const seenOpenAiBodies = [];
-  const openAiServer = await startMockGateway((req, res, { jsonBody }) => {
-    seenOpenAiBodies.push({ url: req.url, body: jsonBody });
-    if (req.url === '/v1/models') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ data: [{ id: 'models/demo' }] }));
-      return;
-    }
-    if (req.url === '/v1/chat/completions') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        model: jsonBody.model,
-        choices: [{ message: { role: 'assistant', content: `model=${jsonBody.model}` }, finish_reason: 'stop' }],
-      }));
-      return;
-    }
-    if (req.url === '/v1/images/generations') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        model: jsonBody.model || 'openai-img',
-        data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }],
-      }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  t.after(() => openAiServer.close());
-
-  featureSettings.setGatewayConfig({ url: openAiServer.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
-  const openAiImgTool = handlers.getTools().find((tool) => tool.name === 'gemini_generate_image');
-  assert.deepEqual(openAiImgTool.inputSchema.properties.aspect_ratio.enum, ['1:1', '3:2', '2:3', '16:9', '9:16']);
-  assert.doesNotMatch(openAiImgTool.description, /Nano Banana/);
-
-  const badRatioRes = await handlers.callTool('gemini_generate_image', { prompt: 'wide', aspect_ratio: '21:9' });
-  assert.equal(badRatioRes.isError, true);
-  assert.match(badRatioRes.content[0].text, /INVALID_ASPECT_RATIO/);
-  assert.equal(seenOpenAiBodies.length, 0, 'Unsupported OpenAI aspect_ratio must fail pre-generation');
-
-  const customImgRes = await handlers.callTool('gemini_generate_image', {
-    prompt: 'sunset',
-    model: 'gpt-image-1',
-    aspect_ratio: '16:9',
-    output_path: path.join(tmpDir, 'openai-img.png'),
-  });
-  assert.equal(customImgRes.isError, undefined);
-  assert.equal(seenOpenAiBodies.at(-1).body.model, 'gpt-image-1');
-  assert.equal(seenOpenAiBodies.at(-1).body.size, '1792x1024');
-
-  // agy-carbon P1: OpenAI /v1 image editing with inline data:image URL normalizes cleanly (no TypeError)
-  // and rejects fake local image bytes before upstream call
-  const inlineImgRes = await handlers.callTool('gemini_generate_image', {
-    prompt: 'recolor inline',
-    images: [{ url: `data:image/png;base64,${TINY_PNG.toString('base64')}` }],
-    output_path: path.join(tmpDir, 'openai-inline-ref.png'),
-  });
-  assert.equal(inlineImgRes.isError, undefined);
-  assert.equal(Array.isArray(seenOpenAiBodies.at(-1).body.images), true);
-  assert.match(seenOpenAiBodies.at(-1).body.images[0], /^data:image\/png;base64,/);
-
-  const fakePngPath = path.join(tmpDir, 'not-a-real-image.png');
-  fs.writeFileSync(fakePngPath, Buffer.from('this is definitely not a png', 'utf8'));
-  const bodiesBeforeBadPng = seenOpenAiBodies.length;
-  const badLocalImgRes = await handlers.callTool('gemini_generate_image', {
-    prompt: 'edit bogus png',
-    images: [{ path: fakePngPath }],
-  });
-  assert.equal(badLocalImgRes.isError, true);
-  assert.equal(seenOpenAiBodies.length, bodiesBeforeBadPng, 'Bogus local PNG must be rejected before calling OpenAI endpoint');
-
-  const opaqueModelRes = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'models/demo' });
-  assert.equal(opaqueModelRes.isError, undefined);
-  assert.equal(opaqueModelRes.content[0].text, 'model=models/demo');
-  assert.equal(seenOpenAiBodies.at(-1).body.model, 'models/demo');
-
-  // P2-4: OpenAI /v1/models non-array envelope fails testConnection, and cold-start Auto fails explicitly (never sends gemini-neon)
-  let brokenOpenAiChatCalls = 0;
-  const brokenOpenAi = await startMockGateway((req, res) => {
+  // Invalid /v1/models non-array envelope fails testConnection cleanly
+  const brokenModelsGw = await startMockGateway((req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'models endpoint disabled' } }));
       return;
     }
-    if (req.url === '/v1/chat/completions') {
-      brokenOpenAiChatCalls += 1;
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'nope' } }] }));
-      return;
-    }
     res.writeHead(404);
     res.end();
   });
-  t.after(() => brokenOpenAi.close());
+  t.after(() => brokenModelsGw.close());
 
-  featureSettings.setGatewayConfig({ url: brokenOpenAi.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
+  featureSettings.setGatewayConfig({ url: brokenModelsGw.url, mode: CONNECTION_MODE_GATEWAY });
   const brokenTestRes = await handlers.callTool(
     'gemini_account_ui_action',
     { action: 'test_gateway_connection' },
     { clientSupportsMcpApps: true },
   );
   assert.equal(brokenTestRes.structuredContent.gateway.connected, false);
-  const autoFailRes = await handlers.callTool('ask_gemini', { prompt: 'hello' });
-  assert.equal(autoFailRes.isError, true);
-  assert.match(autoFailRes.content[0].text, /GATEWAY_MODEL_REQUIRED/);
-  assert.equal(brokenOpenAiChatCalls, 0, 'Must never fall back to sending gemini-neon to a third-party OpenAI gateway');
+
+  // Legacy settings.json containing gateway.kind is gracefully ignored on read (never corrupts settings)
+  const legacyKindPath = path.join(tmpDir, 'legacy-kind-settings.json');
+  fs.writeFileSync(
+    legacyKindPath,
+    JSON.stringify({
+      version: 1,
+      profiles: {
+        antigravity: {
+          features: {},
+          connectionMode: 'gateway',
+          gateway: { url: gwA.url, kind: 'openai-compatible' },
+        },
+      },
+    }),
+    'utf8',
+  );
+  const legacyStore = createMcpFeatureSettingsStore({ settingsPath: legacyKindPath, profile: 'antigravity' });
+  const legacyState = legacyStore.readState();
+  assert.equal(legacyState.corrupt, false);
+  assert.equal(legacyState.gateway.url, gwA.url);
 
   // P2-9 + agy-carbon P2: Corrupt settings.json fails closed for ask_gemini AND gemini_quota,
   // and gemini_account suppresses Direct OAuth identity while keeping UI Reset Settings recovery intact
@@ -1746,7 +1562,6 @@ test('Dual-review final hardening: OAuth action guard, quota mode-switch race, G
   featureSettings.setGatewayConfig({
     url: server.url,
     apiKey: mixedCaseSecret,
-    kind: GATEWAY_KIND_NATIVE,
     mode: CONNECTION_MODE_GATEWAY,
   });
 
@@ -1804,18 +1619,15 @@ test('Dual-review final hardening: OAuth action guard, quota mode-switch race, G
   assert.match(raceQuotaRes.content[0].text, /GATEWAY_ROUTE_CHANGED/);
   assert.equal(JSON.stringify(raceQuotaRes).includes('direct-protected@example.com'), false);
 
-  // 4. P2-1 + Nit-1: Switching Gateway Type openai-compatible -> gemini-app2api on the same origin resets defaultModel to auto
-  featureSettings.setGatewayConfig({ url: server.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
-  featureSettings.setGatewayDefaultModel('claude-sonnet-4');
-  assert.equal(featureSettings.readState().gateway.defaultModel, 'claude-sonnet-4');
-  const openAiAskDef = handlers.getTools().find((tool) => tool.name === 'ask_gemini');
-  assert.doesNotMatch(openAiAskDef.description, /gemini-neon|Gemini App/i);
-
-  featureSettings.setGatewayConfig({ url: server.url, kind: GATEWAY_KIND_NATIVE, mode: CONNECTION_MODE_GATEWAY });
+  // 4. Changing canonical Gateway base URL on same origin resets gateway.defaultModel to auto
+  featureSettings.setGatewayConfig({ url: `${server.url}/proxy-a`, mode: CONNECTION_MODE_GATEWAY });
+  featureSettings.setGatewayDefaultModel('gemini-hydrogen');
+  assert.equal(featureSettings.readState().gateway.defaultModel, 'gemini-hydrogen');
+  featureSettings.setGatewayConfig({ url: server.url, mode: CONNECTION_MODE_GATEWAY });
   assert.equal(featureSettings.readState().gateway.defaultModel, 'auto');
   const nativeChatRes = await handlers.callTool('ask_gemini', { prompt: 'hello native' });
   assert.equal(nativeChatRes.isError, undefined);
-  assert.equal(seenChatModels.at(-1), 'gemini-neon', 'Switching back to gemini-app2api must not send prior third-party defaultModel');
+  assert.equal(seenChatModels.at(-1), 'gemini-neon', 'Changing Gateway base URL must reset prior defaultModel to auto');
 
   // 5. P1-1: Corrupt settings also block Direct OAuth login/logout
   fs.writeFileSync(settingsPath, '{corrupt', 'utf8');

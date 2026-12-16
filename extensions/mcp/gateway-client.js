@@ -5,12 +5,9 @@
  */
 import { DEFAULT_MCP_PROTOCOL_VERSION, formatGatewayPoolQuotaText } from '../../src/gateway/mcp-core.mjs';
 import {
-  GATEWAY_KIND_NATIVE,
-  GATEWAY_KIND_OPENAI,
   SAFE_GATEWAY_MODEL_RE,
   canonicalizeGatewayBaseUrl,
   normalizeGatewayApiKey,
-  normalizeGatewayKind,
 } from './settings.js';
 
 const DEFAULT_META_TIMEOUT_MS = 10_000;
@@ -573,28 +570,27 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
         status: 502,
       });
     }
+    const parsed = parseGatewayPoolQuotaSummary(sanitizedText);
+    if (
+      parsed.version === null &&
+      parsed.ready === null &&
+      parsed.totalAccounts === null &&
+      parsed.snapshotNote === null
+    ) {
+      throw createGatewayError('Gateway /mcp did not return a valid gemini-app2api pool quota response.', {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+      });
+    }
     return {
       text: sanitizedText,
-      parsed: parseGatewayPoolQuotaSummary(sanitizedText),
+      parsed,
     };
   }
 
-  async function testConnection({ url, apiKey, kind = GATEWAY_KIND_NATIVE, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
-    const normalizedKind = normalizeGatewayKind(kind);
+  async function testConnection({ url, apiKey, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
     const canonicalUrl = canonicalizeGatewayBaseUrl(url);
     const models = await listModels({ url: canonicalUrl, apiKey, signal, timeoutMs });
-    if (normalizedKind === GATEWAY_KIND_OPENAI) {
-      return {
-        ok: true,
-        url: canonicalUrl,
-        gatewayKind: GATEWAY_KIND_OPENAI,
-        models,
-        mcpAvailable: false,
-        mcpNote: null,
-        quotaText: null,
-        quotaParsed: null,
-      };
-    }
     let quota = null;
     let mcpAvailable = false;
     let mcpNote = null;
@@ -606,13 +602,12 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       if (err?.code === 'GATEWAY_AUTH_FAILED') throw err;
       mcpAvailable = false;
       mcpNote = err?.code === 'GATEWAY_UNSUPPORTED_ENDPOINT'
-        ? 'Gateway /mcp pool quota endpoint was not found (HTTP 404/405). If this is a third-party OpenAI server, switch Gateway Type to OpenAI /v1.'
+        ? 'Gateway /mcp pool quota endpoint was not found (HTTP 404/405). Pool quota and native Gemini features require a gemini-app2api Gateway with /mcp enabled.'
         : (err?.message || 'Pool quota summary (/mcp) unavailable on this gateway.');
     }
     return {
       ok: true,
       url: canonicalUrl,
-      gatewayKind: GATEWAY_KIND_NATIVE,
       models,
       mcpAvailable,
       mcpNote,
@@ -669,7 +664,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     };
   }
 
-  async function runImageGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS, defaultModelLabel = 'nano-banana' } = {}) {
+  async function runImageGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS } = {}) {
     const { data } = await requestGatewayJson({
       url,
       apiKey,
@@ -700,7 +695,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       mimeType,
       width: Number.isFinite(first.width) ? first.width : null,
       height: Number.isFinite(first.height) ? first.height : null,
-      model: typeof data?.model === 'string' && data.model ? data.model : (body?.model || defaultModelLabel),
+      model: typeof data?.model === 'string' && data.model ? data.model : (body?.model || 'nano-banana'),
       attribution: sanitizeRemoteAttribution(data?.attribution),
     };
   }
