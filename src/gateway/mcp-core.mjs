@@ -205,7 +205,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
           quality: {
             type: 'string',
             enum: [...IMAGE_GEN_QUALITY_INPUTS],
-            description: 'Optional resolution tier preference: "auto" (default: prefers 2K Pro/Ultra accounts in gateway pools, falls back to 1K Plus/Free), "high"/"hd" (2K Pro/Ultra only, no silent 1K downgrade), or "standard" (prefers 1K Plus/Free to save Pro/Ultra quota).',
+            description: 'Optional resolution tier preference: "auto" (default: prefers 2K Pro/Ultra accounts in gateway pools, falls back to 1K Free/Plus), "high"/"hd" (2K Pro/Ultra only, no silent 1K downgrade), or "standard" (prefers Free -> Plus -> Unknown -> Pro/Ultra to conserve higher-tier quotas).',
           },
           images: {
             type: 'array',

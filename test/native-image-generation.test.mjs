@@ -1402,7 +1402,8 @@ test('Image quality routing: auto prefers Pro/Ultra (2K) with fallback, high/hd 
     lastAttemptAt: nowIso,
   });
   store.data.accounts.push(
-    { id: 'acc-free-1', label: 'Free 1', enabled: true, status: 'ready', refreshToken: 'r-free', createdAt: Date.now(), subscription: makeOfficialSub(1) },
+    { id: 'acc-free-1', label: 'Free 1', enabled: true, status: 'ready', refreshToken: 'r-free1', createdAt: Date.now(), subscription: makeOfficialSub(1) },
+    { id: 'acc-free-2', label: 'Free 2', enabled: true, status: 'ready', refreshToken: 'r-free2', createdAt: Date.now(), subscription: makeOfficialSub(1) },
     { id: 'acc-plus-1', label: 'Plus 1', enabled: true, status: 'ready', refreshToken: 'r-plus', createdAt: Date.now(), subscription: makeOfficialSub(4) },
     { id: 'acc-plus-err', label: 'Plus Err', enabled: true, status: 'ready', refreshToken: 'r-plus-err', createdAt: Date.now(), subscription: makeOfficialSub(4, 'error') },
     { id: 'acc-unk-1', label: 'Unknown 1', enabled: true, status: 'ready', refreshToken: 'r-unk', createdAt: Date.now() },
@@ -1463,7 +1464,7 @@ test('Image quality routing: auto prefers Pro/Ultra (2K) with fallback, high/hd 
   assert.equal(hitTokens.every((tok) => tok.startsWith('tok-acc-pro-')), true, `auto must prefer Pro/Ultra: ${hitTokens}`);
   assert.equal(new Set(hitTokens).size, 2, 'auto must round-robin across both Pro accounts');
 
-  // 2b. Alternating auto <-> standard round-robins fairly across BOTH Pro accounts AND BOTH Free/Plus accounts (P2-03).
+  // 2b. Alternating auto <-> standard round-robins fairly across BOTH Pro accounts AND BOTH Free accounts (preserving Plus for Veo), then spills to Plus when Free is unavailable.
   hitTokens.length = 0;
   const autoHits = [];
   const stdHits = [];
@@ -1479,8 +1480,19 @@ test('Image quality routing: auto prefers Pro/Ultra (2K) with fallback, high/hd 
   }
   assert.equal(autoHits.every((tok) => tok.startsWith('tok-acc-pro-')), true);
   assert.equal(new Set(autoHits).size, 2, `alternating auto must hit both Pro accounts: ${autoHits}`);
-  assert.equal(stdHits.every((tok) => tok === 'tok-acc-free-1' || tok === 'tok-acc-plus-1'), true);
-  assert.equal(new Set(stdHits).size, 2, `alternating standard must hit both Free and Plus: ${stdHits}`);
+  assert.equal(stdHits.every((tok) => tok === 'tok-acc-free-1' || tok === 'tok-acc-free-2'), true, `standard must consume Free before Plus: ${stdHits}`);
+  assert.equal(new Set(stdHits).size, 2, `alternating standard must round-robin across both Free accounts: ${stdHits}`);
+
+  // When all Free accounts are disabled, quality="standard" spills cleanly to Plus before Unknown/Pro.
+  for (const acc of store.data.accounts) {
+    if (acc.id.startsWith('acc-free-')) acc.enabled = false;
+  }
+  const stdPlusRes = await postImg({ prompt: 'std spillover to plus', quality: 'standard' });
+  assert.equal(stdPlusRes.status, 200);
+  assert.equal(hitTokens.at(-1), 'tok-acc-plus-1', 'standard must spill from Free to Plus before Unknown/Pro');
+  for (const acc of store.data.accounts) {
+    if (acc.id.startsWith('acc-free-')) acc.enabled = true;
+  }
 
   // 2c. quality="high" / "hd": when all Pro accounts hit 429, NEVER falls back to Free, Plus, Plus-error, or Unknown (P1-01)!
   failProQuota = true;

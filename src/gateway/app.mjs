@@ -1008,7 +1008,7 @@ export function createGateway({
       routingModel,
       excludeConfirmedFree = false,
       requireConfirmedHighResImageTier = false,
-      preferTierOrder = null,
+      preferTierOrder = undefined,
       imageCount = 0,
       runAccount,
     },
@@ -1067,7 +1067,7 @@ export function createGateway({
           deadlineAt,
           ...(excludeConfirmedFree ? { excludeConfirmedFree: true } : {}),
           ...(requireConfirmedHighResImageTier ? { requireConfirmedHighResImageTier: true } : {}),
-          ...(preferTierOrder ? { preferTierOrder } : {}),
+          ...(preferTierOrder !== undefined ? { preferTierOrder } : {}),
         },
         async (acc) => {
           accountId = acc;
@@ -1257,6 +1257,7 @@ export function createGateway({
       mediaLabel: "music",
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
+      preferTierOrder: "lowest_first",
       imageCount: 0,
       runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) =>
         runNativeMusicGeneration(accessToken, normalized, {
@@ -1299,6 +1300,7 @@ export function createGateway({
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
       excludeConfirmedFree: true,
+      preferTierOrder: "lowest_first",
       imageCount: normalized.images.length,
       runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) => {
         diagnostics?.setPhase?.("generating");

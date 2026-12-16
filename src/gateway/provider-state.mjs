@@ -14,50 +14,33 @@ export const hasNeonAttribution = (value) =>
   typeof value === "string" && /\bneon\b/i.test(value);
 export const hasCarbonAttribution = (value) =>
   typeof value === "string" && /\bcarbon\b/i.test(value);
-export function isConfirmedFreeSubscription(account) {
+export function confirmedSubscriptionTier(account) {
   const sub = safeSubscription(account?.subscription);
-  return (
+  if (
     sub.source === "official" &&
     sub.rpc === "GetUserStatus" &&
     sub.status === "ok" &&
-    sub.tier === "free"
-  );
+    typeof sub.tier === "string" &&
+    sub.tier !== "unknown"
+  ) {
+    return sub.tier;
+  }
+  return "unknown";
+}
+export function isConfirmedFreeSubscription(account) {
+  return confirmedSubscriptionTier(account) === "free";
 }
 export function isConfirmedNeonExcludedSubscription(account) {
-  const sub = safeSubscription(account?.subscription);
-  return (
-    sub.source === "official" &&
-    sub.rpc === "GetUserStatus" &&
-    sub.status === "ok" &&
-    isNeonExcludedTier(sub.tier)
-  );
+  return isNeonExcludedTier(confirmedSubscriptionTier(account));
 }
 export function isConfirmedCarbonExcludedSubscription(account) {
-  const sub = safeSubscription(account?.subscription);
-  return (
-    sub.source === "official" &&
-    sub.rpc === "GetUserStatus" &&
-    sub.status === "ok" &&
-    isCarbonExcludedTier(sub.tier)
-  );
+  return isCarbonExcludedTier(confirmedSubscriptionTier(account));
 }
 export function isConfirmedStandardImageSubscription(account) {
-  const sub = safeSubscription(account?.subscription);
-  return (
-    sub.source === "official" &&
-    sub.rpc === "GetUserStatus" &&
-    sub.status === "ok" &&
-    isStandardImageTier(sub.tier)
-  );
+  return isStandardImageTier(confirmedSubscriptionTier(account));
 }
 export function isConfirmedHighResImageSubscription(account) {
-  const sub = safeSubscription(account?.subscription);
-  return (
-    sub.source === "official" &&
-    sub.rpc === "GetUserStatus" &&
-    sub.status === "ok" &&
-    isHighResImageTier(sub.tier)
-  );
+  return isHighResImageTier(confirmedSubscriptionTier(account));
 }
 // Plan-gated models: routed only after a verified turn newer than the confirmed plan snapshot.
 const isPlanGatedModel = (account, model) =>
