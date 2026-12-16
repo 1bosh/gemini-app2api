@@ -1525,6 +1525,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (typeof document.hidden === 'boolean' && document.hidden) return false;
     if (state.connectionMode === 'gateway') {
       if (!state.gateway || !state.gateway.configured || !state.gateway.connected || state.gatewayDirty) return false;
+      if (state.gateway.gatewayKind === 'openai-compatible') return false;
       return true;
     }
     if (!state.signedIn) return false;
@@ -1562,7 +1563,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     clearAutoRefresh();
     if (disposed || !initialized || isPendingOAuthFlow()) return;
     if (state.connectionMode === 'gateway') {
-      if (!state.gateway || !state.gateway.configured || !state.gateway.connected) return;
+      if (!state.gateway || !state.gateway.configured || !state.gateway.connected || state.gateway.gatewayKind === 'openai-compatible') return;
     } else if (!state.signedIn) {
       return;
     }

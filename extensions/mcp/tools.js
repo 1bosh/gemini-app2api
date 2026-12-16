@@ -84,7 +84,7 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
 const OPENAI_COMPAT_UNSUPPORTED_TOOLS = Object.freeze(
-  new Set(['gemini_search', 'gemini_youtube', 'gemini_generate_music', 'gemini_generate_video']),
+  new Set(['gemini_search', 'gemini_youtube', 'gemini_generate_music', 'gemini_generate_video', 'gemini_quota']),
 );
 const ASPECT_RATIO_TO_OPENAI_SIZE = Object.freeze(
   Object.fromEntries(
@@ -2299,6 +2299,12 @@ export function createMcpToolHandlers({
   async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
     const route = resolveRequestRoute();
     if (route.mode === CONNECTION_MODE_GATEWAY) {
+      if (route.gateway.kind === GATEWAY_KIND_OPENAI) {
+        throw Object.assign(
+          new Error('Tool `gemini_quota` requires Direct OAuth or a gemini-app2api Gateway; it is unavailable in OpenAI /v1 endpoint mode.'),
+          { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
+        );
+      }
       const probe = await probeActiveGateway({ gw: route.gateway, signal, timeoutMs: reqTimeoutMs ?? 10_000 });
       const structuredContent = buildAccountStructuredState({
         gatewayProbe: probe,
@@ -2306,9 +2312,7 @@ export function createMcpToolHandlers({
       });
       const text = probe.quotaText
         ? `Gateway: ${probe.url}\n${probe.quotaText}`
-        : probe.gatewayKind === GATEWAY_KIND_OPENAI
-          ? `Gateway: ${probe.url} (OpenAI /v1)\nConnected (${probe.models.length} model(s) via /v1/models). Pool quota is only available on gemini-app2api Gateways.`
-          : `Gateway: ${probe.url}\nConnected (${probe.models.length} model(s) via /v1/models).\n${probe.mcpNote || 'Pool quota summary (/mcp) is unavailable on this gateway.'}`;
+        : `Gateway: ${probe.url}\nConnected (${probe.models.length} model(s) via /v1/models).\n${probe.mcpNote || 'Pool quota summary (/mcp) is unavailable on this gateway.'}`;
       return {
         content: [{ type: 'text', text }],
         structuredContent,

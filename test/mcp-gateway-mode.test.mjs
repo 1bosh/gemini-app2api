@@ -849,7 +849,7 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
   handlers.onToolsChanged(() => { listChanged += 1; });
   assert.deepEqual(
     handlers.getTools().map((tool) => tool.name),
-    ['ask_gemini', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
+    ['ask_gemini', 'gemini_generate_image', 'gemini_account', 'gemini_account_ui_action'],
   );
   const bodiesBeforeNative = seenBodies.length;
   for (const [toolName, toolArgs] of [
@@ -857,11 +857,15 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
     ['gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
     ['gemini_generate_music', { prompt: 'lofi beat' }],
     ['gemini_generate_video', { prompt: 'ocean waves' }],
+    ['gemini_quota', {}],
   ]) {
     const blocked = await handlers.callTool(toolName, toolArgs);
     assert.equal(blocked.isError, true, `${toolName} must fail closed in OpenAI /v1 mode`);
     assert.match(blocked.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
   }
+  const openAiAcct = await handlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(openAiAcct.isError, undefined, 'gemini_account must remain available in OpenAI /v1 mode');
+  assert.equal(openAiAcct.structuredContent.gateway.gatewayKind, GATEWAY_KIND_OPENAI);
   assert.equal(seenBodies.length, bodiesBeforeNative, 'Must not waste upstream calls on Gemini-only tools in OpenAI /v1 mode');
 
   // 4b. gemini_generate_image in OpenAI /v1 mode maps aspect_ratio -> standard OpenAI `size` and omits `aspect_ratio`
@@ -893,6 +897,7 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
   );
   assert.equal(listChanged, 1, 'Switching openai-compatible -> gemini-app2api must emit tools/list_changed');
   assert.equal(handlers.getTools().some((tool) => tool.name === 'gemini_generate_video'), true);
+  assert.equal(handlers.getTools().some((tool) => tool.name === 'gemini_quota'), true);
   assert.equal(nativeProxySave.structuredContent.gateway.gatewayKind, GATEWAY_KIND_NATIVE);
   assert.match(nativeProxySave.structuredContent.gateway.mcpNote || '', /OpenAI \/v1/);
   assert.equal(mcpCalls, 1);
