@@ -1118,10 +1118,17 @@ export function formatGatewayPoolQuotaText(summary) {
         });
         const tierCov = t.snapshotCount < t.accountCount ? `${t.snapshotCount}/${t.accountCount} acc` : `${t.snapshotCount} acc`;
         lines.push(`- Quota [${t.tier}] (${tierCov}): ${winParts.join(', ')}`);
-      } else if (t.remainingPercentCount > 0) {
+      } else if (
+        t.remainingPercentCount > 0 &&
+        typeof t.remainingPercentAvg === 'number' &&
+        Number.isFinite(t.remainingPercentAvg)
+      ) {
         const tierCov = t.remainingPercentCount < t.accountCount ? `${t.remainingPercentCount}/${t.accountCount} acc` : `${t.remainingPercentCount} acc`;
+        const remMin = typeof t.remainingPercentMin === 'number' && Number.isFinite(t.remainingPercentMin)
+          ? t.remainingPercentMin
+          : t.remainingPercentAvg;
         const remPart = t.remainingPercentCount > 1
-          ? `avg ${t.remainingPercentAvg}% (min ${t.remainingPercentMin}%)`
+          ? `avg ${t.remainingPercentAvg}% (min ${remMin}%)`
           : `${t.remainingPercentAvg}% left`;
         lines.push(`- Quota [${t.tier}] (${tierCov}): ${remPart}`);
       }

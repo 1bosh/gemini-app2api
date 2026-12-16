@@ -894,7 +894,12 @@ export function createMcpFeatureSettingsStore({
   }
 
   function setGatewayConfig({ url, apiKey, clearApiKey = false, kind, mode } = {}) {
-    const normalizedUrl = normalizeGatewayUrl(url);
+    // Validate syntax and cleartext rules upfront before acquiring locks.
+    const canonicalUrl = canonicalizeGatewayBaseUrl(url);
+    const strippedUrl = normalizeGatewayUrl(url);
+    const resolveTargetUrl = (prevGateway) => (
+      prevGateway?.url && canonicalUrl === prevGateway.url ? canonicalUrl : strippedUrl
+    );
     const explicitApiKey = clearApiKey
       ? null
       : apiKey !== undefined
@@ -904,6 +909,7 @@ export function createMcpFeatureSettingsStore({
     const normalizedMode = mode !== undefined ? normalizeConnectionMode(mode) : undefined;
     if (!persist) {
       const prev = readMemoryState();
+      const normalizedUrl = resolveTargetUrl(prev.gateway);
       memoryGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey, explicitKind });
       if (normalizedMode !== undefined) memoryConnectionMode = normalizedMode;
       const next = readMemoryState();
@@ -919,6 +925,7 @@ export function createMcpFeatureSettingsStore({
       const existingProfiles = currentFile.kind === 'ok' && isPlainObject(currentFile.data?.profiles)
         ? { ...currentFile.data.profiles }
         : {};
+      const normalizedUrl = resolveTargetUrl(prev.gateway);
       const nextGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey, explicitKind });
       const nextMode = normalizedMode !== undefined ? normalizedMode : prev.connectionMode;
       existingProfiles[normalizedProfile] = buildProfileRecord(prev.overrides, prev.defaultModel, nextMode, nextGateway);

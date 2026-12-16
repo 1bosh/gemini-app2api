@@ -8,6 +8,7 @@ import { runNativeToolTurn } from '../../src/gateway/native-search-diagnostic.mj
 import {
   runNativeImageGeneration,
   downloadGeneratedImage as defaultDownloadGeneratedImage,
+  normalizeReferenceImages,
   MAX_IMAGE_GEN_PROMPT_BYTES,
   MAX_IMAGE_GEN_REFERENCE_IMAGES,
   OPENAI_IMAGE_SIZE_TO_ASPECT,
@@ -1122,12 +1123,13 @@ export function createMcpToolHandlers({
       aspectRatio = args.aspect_ratio.trim();
       size = ASPECT_RATIO_TO_OPENAI_SIZE[aspectRatio];
     }
+    const images = normalizeReferenceImages(loadedImages, MAX_IMAGE_GEN_REFERENCE_IMAGES);
     return {
       prompt,
       model,
       aspectRatio,
       size,
-      images: Array.isArray(loadedImages) ? loadedImages : [],
+      images,
       outputPath,
     };
   }
@@ -1605,8 +1607,8 @@ export function createMcpToolHandlers({
       quotaUpdatedAt: matchedGatewayProbe?.ok ? (matchedGatewayProbe.checkedAt || null) : null,
       error: gatewayError || (matchedGatewayProbe && !matchedGatewayProbe.ok ? (matchedGatewayProbe.error || null) : null),
     };
-    const isGatewayProjection = connectionMode === CONNECTION_MODE_GATEWAY;
-    if (isGatewayProjection) {
+    const suppressDirectIdentity = connectionMode === CONNECTION_MODE_GATEWAY || settingsState.corrupt;
+    if (suppressDirectIdentity) {
       return {
         stateSeq: ++accountStateSeq,
         serverInstanceId,
@@ -1761,6 +1763,7 @@ export function createMcpToolHandlers({
       };
     }
     const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_IMAGE_GEN_REFERENCE_IMAGES);
+    if (args?.images !== undefined) assertRouteUnchanged(route);
     const cred = await authManager.getValidCredential({ signal });
     const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
     const defaultModel = confirmedTier === 'free' ? 'gemini-auto' : 'nano-banana';
@@ -2122,6 +2125,7 @@ export function createMcpToolHandlers({
       };
     }
     const loadedImages = await loadReferenceImagesAsync(args?.images, MAX_VIDEO_GEN_REFERENCE_IMAGES);
+    if (args?.images !== undefined) assertRouteUnchanged(route);
     const cred = await authManager.getValidCredential({ signal });
     const normalized = normalizeGeminiGenerateVideoArgs(
       { ...args, ...(loadedImages !== undefined ? { images: loadedImages } : {}) },
@@ -2293,8 +2297,9 @@ export function createMcpToolHandlers({
   }
 
   async function handleGeminiQuota(_args, { signal, timeoutMs: reqTimeoutMs } = {}) {
-    if (isGatewayModeActive()) {
-      const probe = await probeActiveGateway({ signal, timeoutMs: reqTimeoutMs ?? 10_000 });
+    const route = resolveRequestRoute();
+    if (route.mode === CONNECTION_MODE_GATEWAY) {
+      const probe = await probeActiveGateway({ gw: route.gateway, signal, timeoutMs: reqTimeoutMs ?? 10_000 });
       const structuredContent = buildAccountStructuredState({
         gatewayProbe: probe,
         includeLoginUrl: false,
@@ -2396,8 +2401,21 @@ export function createMcpToolHandlers({
       };
     }
 
-    if (isGatewayModeActive()) {
-      const settingsState = settingsStore.readState();
+    const settingsState = settingsStore.readState();
+    if (settingsState.corrupt) {
+      const code = settingsState.corruptKind === 'unsupported_version' ? 'SETTINGS_UNSUPPORTED_VERSION' : 'SETTINGS_CORRUPT';
+      const msg = settingsState.errorMessage || 'Settings file is unreadable or corrupt; open the Gemini App panel to reset settings.';
+      const structuredContent = buildAccountStructuredState({
+        errorMessage: msg,
+        includeLoginUrl: false,
+      });
+      return {
+        content: [{ type: 'text', text: `[${code}] ${msg}` }],
+        structuredContent,
+      };
+    }
+
+    if (settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
       const configured = Boolean(settingsState.gateway?.url);
       const wantProbe = configured && (action === 'refresh_quota' || args?.refresh_quota === true || Object.keys(args || {}).length === 0);
       let gatewayProbe;

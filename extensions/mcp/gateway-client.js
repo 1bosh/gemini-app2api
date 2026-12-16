@@ -368,7 +368,7 @@ function sanitizeStructuredPoolQuota(raw, apiKey = null) {
         windows,
         remainingPercentAvg: remAvg,
         remainingPercentMin: remAvg === null ? null : (rawRemMin === null ? remAvg : Math.min(remAvg, rawRemMin)),
-        remainingPercentCount: nonNegInt(item.remainingPercentCount),
+        remainingPercentCount: remAvg === null ? 0 : nonNegInt(item.remainingPercentCount),
       };
     });
   return {

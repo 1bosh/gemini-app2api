@@ -472,14 +472,6 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
       }));
       return;
     }
-    if (req.method === 'POST' && req.url === '/v1/images/generations') {
-      seenBodies.push({ __endpoint: 'images', ...jsonBody });
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        data: [{ b64_json: TINY_PNG.toString('base64') }],
-      }));
-      return;
-    }
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { code: 'ENDPOINT_NOT_FOUND', message: 'Not found' } }));
   });
@@ -771,15 +763,7 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
   const thirdPartyGw = await startMockGateway((req, res, { jsonBody }) => {
     if (req.url === '/mcp') {
       mcpCalls += 1;
-      if (req.method === 'POST' && req.url === '/v1/images/generations') {
-      seenBodies.push({ __endpoint: 'images', ...jsonBody });
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        data: [{ b64_json: TINY_PNG.toString('base64') }],
-      }));
-      return;
-    }
-    res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'Not found' } }));
       return;
     }
@@ -1297,6 +1281,9 @@ test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quot
   idempStore.setGatewayConfig({ url: 'https://proxy.example.com/mcp/v1', mode: CONNECTION_MODE_GATEWAY });
   const reloadedIdemp = createMcpFeatureSettingsStore({ settingsPath: idempPath, profile: 'antigravity' }).readState();
   assert.equal(reloadedIdemp.gateway.url, 'https://proxy.example.com/mcp');
+  // Re-saving unchanged /mcp base URL (e.g. when changing API key or kind in UI) stays idempotent
+  idempStore.setGatewayConfig({ url: 'https://proxy.example.com/mcp', apiKey: 'sk-re-save-1234', mode: CONNECTION_MODE_GATEWAY });
+  assert.equal(idempStore.readState().gateway.url, 'https://proxy.example.com/mcp');
 
   // 2. P1-4: buildGatewayPoolQuotaSummary never invents remaining % for percentMeaning='unspecified' rows
   const unspecSummary = buildGatewayPoolQuotaSummary({
@@ -1548,6 +1535,27 @@ test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quot
   assert.equal(seenOpenAiBodies.at(-1).body.model, 'gpt-image-1');
   assert.equal(seenOpenAiBodies.at(-1).body.size, '1792x1024');
 
+  // agy-carbon P1: OpenAI /v1 image editing with inline data:image URL normalizes cleanly (no TypeError)
+  // and rejects fake local image bytes before upstream call
+  const inlineImgRes = await handlers.callTool('gemini_generate_image', {
+    prompt: 'recolor inline',
+    images: [{ url: `data:image/png;base64,${TINY_PNG.toString('base64')}` }],
+    output_path: path.join(tmpDir, 'openai-inline-ref.png'),
+  });
+  assert.equal(inlineImgRes.isError, undefined);
+  assert.equal(Array.isArray(seenOpenAiBodies.at(-1).body.images), true);
+  assert.match(seenOpenAiBodies.at(-1).body.images[0], /^data:image\/png;base64,/);
+
+  const fakePngPath = path.join(tmpDir, 'not-a-real-image.png');
+  fs.writeFileSync(fakePngPath, Buffer.from('this is definitely not a png', 'utf8'));
+  const bodiesBeforeBadPng = seenOpenAiBodies.length;
+  const badLocalImgRes = await handlers.callTool('gemini_generate_image', {
+    prompt: 'edit bogus png',
+    images: [{ path: fakePngPath }],
+  });
+  assert.equal(badLocalImgRes.isError, true);
+  assert.equal(seenOpenAiBodies.length, bodiesBeforeBadPng, 'Bogus local PNG must be rejected before calling OpenAI endpoint');
+
   const opaqueModelRes = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'models/demo' });
   assert.equal(opaqueModelRes.isError, undefined);
   assert.equal(opaqueModelRes.content[0].text, 'model=models/demo');
@@ -1584,11 +1592,22 @@ test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quot
   assert.match(autoFailRes.content[0].text, /GATEWAY_MODEL_REQUIRED/);
   assert.equal(brokenOpenAiChatCalls, 0, 'Must never fall back to sending gemini-neon to a third-party OpenAI gateway');
 
-  // P2-9: Corrupt settings.json fails closed for ask_gemini (never silently falls back to Direct OAuth)
+  // P2-9 + agy-carbon P2: Corrupt settings.json fails closed for ask_gemini AND gemini_quota,
+  // and gemini_account suppresses Direct OAuth identity while keeping UI Reset Settings recovery intact
   fs.writeFileSync(settingsPath, '{not valid json', 'utf8');
   const corruptAsk = await handlers.callTool('ask_gemini', { prompt: 'should fail closed' });
   assert.equal(corruptAsk.isError, true);
   assert.match(corruptAsk.content[0].text, /SETTINGS_CORRUPT/);
+  const corruptQuota = await handlers.callTool('gemini_quota', {});
+  assert.equal(corruptQuota.isError, true);
+  assert.match(corruptQuota.content[0].text, /SETTINGS_CORRUPT/);
+  const corruptAccount = await handlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(corruptAccount.isError, undefined);
+  assert.match(corruptAccount.content[0].text, /SETTINGS_CORRUPT/);
+  assert.equal(corruptAccount.structuredContent.features.corrupt, true);
+  assert.equal(corruptAccount.structuredContent.accountEmail, null);
+  assert.equal(corruptAccount.structuredContent.signedIn, false);
+  assert.equal(JSON.stringify(corruptAccount).includes('secret-direct@example.com'), false);
   assert.equal(directCalled, 0, 'Corrupt settings must never silently route to Direct OAuth');
 
   // Recovery via reset_features still works
