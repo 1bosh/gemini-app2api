@@ -263,9 +263,16 @@ export async function startOpenCodeV2Bridge({
         req.on('close', onDisconnect);
       }
 
+      const forwardHeaders = { 'content-type': req.headers['content-type'] || 'application/json' };
+      const rawMagpieEffort = req.headers['x-magpie-effort'];
+      const magpieEffort = Array.isArray(rawMagpieEffort) ? rawMagpieEffort[0] : rawMagpieEffort;
+      if (typeof magpieEffort === 'string' && magpieEffort.trim()) {
+        forwardHeaders['x-magpie-effort'] = magpieEffort.trim();
+      }
+
       const fetchPromise = openCodeFetch(BRIDGE_CANONICAL_CHAT_URL, {
         method: 'POST',
-        headers: { 'content-type': req.headers['content-type'] || 'application/json' },
+        headers: forwardHeaders,
         body: bodyBuffer,
         signal: abortController.signal,
       });

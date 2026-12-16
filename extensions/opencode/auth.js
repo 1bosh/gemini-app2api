@@ -7,9 +7,33 @@ import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../..
 import { decodeSubscription as defaultDecodeSubscription } from '../../src/gateway/subscription.mjs';
 import { identifyGoogleAccount as defaultIdentifyGoogleAccount } from '../../src/gateway/oauth-identity.mjs';
 import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.mjs';
+import { fetchGoogleUsageInfo as defaultFetchGoogleQuota } from '../../src/gateway/quota-transport.mjs';
+import {
+  decodeUsageInfo as defaultDecodeQuotaUsage,
+  quotaFailureCode,
+  sortQuotaUsageRows,
+} from '../../src/gateway/quota.mjs';
 import { resolveOAuthConfig, computeExpiresAtMs } from '../pi/auth.js';
-import { PROVIDER_ID } from './models.js';
+import { PROVIDER_ID, VIRTUAL_BASE_URL } from './models.js';
 import { createOpenCodeFetch } from './fetch.js';
+import { PROVIDER_ICON } from './icon.js';
+
+const SUBSCRIPTION_PLAN_LABELS = Object.freeze({
+  free: 'Free',
+  plus: 'AI Plus',
+  pro: 'AI Pro',
+  ultra: 'AI Ultra',
+  ultra_neon: 'Ultra/Neon',
+});
+
+function isRetryableQuotaAuthError(error) {
+  if (error?.code !== 'QUOTA_AUTH_REJECTED') return false;
+  const ev = error?.quotaEvidence;
+  if (ev && (ev.httpStatus !== null || ev.grpcStatus !== null)) {
+    return ev.httpStatus === 401 || ev.grpcStatus === 16;
+  }
+  return error?.status === 401;
+}
 
 export function resolveOpenCodeAcceptTerms(env = process.env) {
   const raw = typeof env?.GEMINI_OPENCODE_ACCEPT_TERMS === 'string'
@@ -27,6 +51,8 @@ export function createOpenCodeAuthHook({
   acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
   fetchGoogleSubscription,
   fetchGoogleUsageInfo,
+  fetchGoogleQuota = defaultFetchGoogleQuota,
+  decodeQuotaUsage = defaultDecodeQuotaUsage,
   decodeSubscription = defaultDecodeSubscription,
   identifyGoogleAccount = defaultIdentifyGoogleAccount,
   defaultProfile = DEFAULT_OAUTH_PROFILE,
@@ -37,6 +63,77 @@ export function createOpenCodeAuthHook({
   const subscriptionFetch = fetchGoogleSubscription || fetchGoogleUsageInfo || defaultFetchGoogleSubscription;
   // Advisory display-only tier for provider.models(); each loader maintains its own isolated { identity, tier }.
   let displayTierState = { identity: null, tier: 'unknown' };
+  // Shared single-flight refresh registry keyed by refresh token identity so concurrent
+  // loader() and usage() refreshes never race on refresh token rotation or cross-account write-back.
+  const inflightRefreshes = new Map();
+
+  async function verifyOAuthIdentity(getAuth, expectedRefresh) {
+    const current = await getAuth();
+    if (!current || current.type !== 'oauth' || typeof current.refresh !== 'string' || !current.refresh) {
+      throw Object.assign(new Error('Google Gemini OAuth session is signed out. Run /connect to sign in again.'), {
+        code: 'OAUTH_LOGGED_OUT',
+        status: 401,
+      });
+    }
+    if (current.refresh !== expectedRefresh) {
+      throw Object.assign(new Error('Google Gemini OAuth account changed during token refresh; retry request.'), {
+        code: 'OAUTH_ACCOUNT_CHANGED',
+        status: 401,
+      });
+    }
+    return current;
+  }
+
+  async function refreshOAuthSession({ getAuth, expectedRefresh, signal } = {}) {
+    const existing = inflightRefreshes.get(expectedRefresh);
+    if (existing) {
+      return await existing;
+    }
+    const refreshPromise = (async () => {
+      const config = resolveOAuthConfig({ defaultProfile, env });
+      const refreshed = await refreshNativeCredential(config, expectedRefresh, signal ? { signal } : {});
+      if (!refreshed?.accessToken) {
+        throw Object.assign(new Error('OAuth refresh did not return an access token'), {
+          code: 'OAUTH_REFRESH_FAILED',
+          status: 401,
+        });
+      }
+      // Probe subscription tier BEFORE mutating shared state or writing back, then re-verify
+      // auth identity AFTER all network awaits so account switch / logout during tier detection
+      // can never overwrite the new account or return a stale token.
+      const tier = await detectSubscriptionTier(refreshed.accessToken, signal ? { signal } : {});
+      const current = await verifyOAuthIdentity(getAuth, expectedRefresh);
+      const nextCred = {
+        refresh: refreshed.refreshToken || expectedRefresh,
+        access: refreshed.accessToken,
+        expires: computeExpiresAtMs(refreshed.expiresInSeconds ?? current.expiresInSeconds),
+      };
+      displayTierState = { identity: nextCred.refresh, tier };
+      try {
+        await client?.auth?.set?.({
+          path: { id: PROVIDER_ID },
+          body: {
+            ...current,
+            type: 'oauth',
+            refresh: nextCred.refresh,
+            access: nextCred.access,
+            expires: nextCred.expires,
+          },
+        });
+      } catch {
+        // Non-fatal: keep refreshed access token in memory even if client persistence fails.
+      }
+      return { cred: nextCred, tier };
+    })();
+    inflightRefreshes.set(expectedRefresh, refreshPromise);
+    try {
+      return await refreshPromise;
+    } finally {
+      if (inflightRefreshes.get(expectedRefresh) === refreshPromise) {
+        inflightRefreshes.delete(expectedRefresh);
+      }
+    }
+  }
 
   async function detectSubscriptionTier(accessToken, { signal } = {}) {
     try {
@@ -156,29 +253,20 @@ export function createOpenCodeAuthHook({
     };
     let tierState = { identity: null, tier: 'unknown' };
     let accountEpoch = 0;
-    let inflightRefresh = null;
-    let inflightRefreshIdentity = null;
     let inflightTierProbe = null;
     let inflightTierProbeIdentity = null;
 
     const verifyIdentityMatches = async (expectedRefresh) => {
-      const current = await getAuth();
-      if (!current || current.type !== 'oauth' || typeof current.refresh !== 'string' || !current.refresh) {
-        liveCred = null;
-        tierState = { identity: null, tier: 'unknown' };
-        accountEpoch++;
-        throw Object.assign(new Error('Google Gemini OAuth session is signed out. Run /connect to sign in again.'), {
-          code: 'OAUTH_LOGGED_OUT',
-          status: 401,
-        });
+      try {
+        return await verifyOAuthIdentity(getAuth, expectedRefresh);
+      } catch (err) {
+        if (err?.code === 'OAUTH_LOGGED_OUT') {
+          liveCred = null;
+          tierState = { identity: null, tier: 'unknown' };
+          accountEpoch++;
+        }
+        throw err;
       }
-      if (current.refresh !== expectedRefresh) {
-        throw Object.assign(new Error('Google Gemini OAuth account changed during token refresh; retry request.'), {
-          code: 'OAUTH_ACCOUNT_CHANGED',
-          status: 401,
-        });
-      }
-      return current;
     };
 
     const resolveTierForIdentity = async (accessToken, identity, { signal } = {}) => {
@@ -243,61 +331,27 @@ export function createOpenCodeAuthHook({
       }
 
       const startRefreshIdentity = liveCred.refresh;
-      if (inflightRefresh && inflightRefreshIdentity === startRefreshIdentity) {
-        return inflightRefresh;
-      }
-
-      const refreshPromise = (async () => {
-        const config = resolveOAuthConfig({ defaultProfile, env });
-        const refreshed = await refreshNativeCredential(config, startRefreshIdentity, { signal });
-        if (!refreshed?.accessToken) {
-          throw Object.assign(new Error('OAuth refresh did not return an access token'), {
-            code: 'OAUTH_REFRESH_FAILED',
-            status: 401,
-          });
-        }
-        // Probe subscription tier BEFORE mutating live state or writing back, then re-verify
-        // auth identity AFTER all network awaits so account switch / logout during tier detection
-        // can never overwrite the new account or return a stale token.
-        const tier = await detectSubscriptionTier(refreshed.accessToken, { signal });
-        await verifyIdentityMatches(startRefreshIdentity);
-        const nextCred = {
-          refresh: refreshed.refreshToken || startRefreshIdentity,
-          access: refreshed.accessToken,
-          expires: computeExpiresAtMs(refreshed.expiresInSeconds),
-        };
+      try {
+        const { cred: nextCred, tier } = await refreshOAuthSession({
+          getAuth,
+          expectedRefresh: startRefreshIdentity,
+          signal,
+        });
         liveCred = nextCred;
         tierState = { identity: nextCred.refresh, tier };
-        displayTierState = { identity: nextCred.refresh, tier };
-        try {
-          await client?.auth?.set?.({
-            path: { id: PROVIDER_ID },
-            body: {
-              type: 'oauth',
-              refresh: nextCred.refresh,
-              access: nextCred.access,
-              expires: nextCred.expires,
-            },
-          });
-        } catch {
-          // Non-fatal: keep refreshed access token in memory even if client persistence fails.
-        }
         return { accessToken: nextCred.access, subscriptionTier: tier, accountEpoch: activeEpoch };
-      })();
-
-      inflightRefresh = refreshPromise;
-      inflightRefreshIdentity = startRefreshIdentity;
-      try {
-        return await refreshPromise;
-      } finally {
-        if (inflightRefresh === refreshPromise) {
-          inflightRefresh = null;
-          inflightRefreshIdentity = null;
+      } catch (err) {
+        if (err?.code === 'OAUTH_LOGGED_OUT') {
+          liveCred = null;
+          tierState = { identity: null, tier: 'unknown' };
+          accountEpoch++;
         }
+        throw err;
       }
     };
 
     return {
+      baseURL: VIRTUAL_BASE_URL,
       apiKey: 'gemini-app-oauth',
       fetch: createOpenCodeFetch({
         resolveAccessToken,
@@ -308,10 +362,160 @@ export function createOpenCodeAuthHook({
     };
   }
 
+  async function usage(getAuth, _provider, options = {}) {
+    let auth;
+    try {
+      auth = await getAuth();
+    } catch {
+      return { error: 'AUTH_STORE_UNAVAILABLE', signIn: 'kept' };
+    }
+    const initialAccess = typeof auth?.access === 'string' ? auth.access : '';
+    const initialRefresh = typeof auth?.refresh === 'string' && auth.refresh ? auth.refresh : null;
+    if (!auth || auth.type !== 'oauth' || (!initialAccess && !initialRefresh)) {
+      return { error: 'not signed in', signIn: 'kept' };
+    }
+
+    const signal = options?.signal;
+    let accessToken = initialAccess;
+    let identityRefresh = initialRefresh;
+    let didRenew = false;
+    let attemptedRenew = false;
+    let refreshedTier = null;
+    const expires = Number.isFinite(auth.expires) ? auth.expires : 0;
+    const needsRenew = Boolean(identityRefresh) && (!accessToken || (expires > 0 && expires <= now() + 60_000));
+
+    const tryRefresh = async () => {
+      attemptedRenew = true;
+      const { cred, tier } = await refreshOAuthSession({
+        getAuth,
+        expectedRefresh: identityRefresh,
+        signal,
+      });
+      accessToken = cred.access;
+      identityRefresh = cred.refresh;
+      refreshedTier = tier;
+      didRenew = true;
+    };
+
+    if (needsRenew) {
+      try {
+        await tryRefresh();
+      } catch (err) {
+        if (err?.code === 'OAUTH_LOGGED_OUT' || err?.code === 'OAUTH_ACCOUNT_CHANGED') {
+          return { error: err.code, signIn: 'kept' };
+        }
+        if (!accessToken) {
+          return { error: 'OAUTH_REFRESH_FAILED', signIn: 'kept' };
+        }
+        // Fall back to the stored access token if renewal fails transiently while an access token exists.
+      }
+    }
+
+    const readQuotaAndTier = async (token, existingTier) => {
+      const innerAbort = new AbortController();
+      const onOuterAbort = () => innerAbort.abort(signal?.reason || new Error('Aborted'));
+      if (signal) {
+        if (signal.aborted) innerAbort.abort(signal.reason);
+        else signal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+      try {
+        const tierPromise = existingTier !== null
+          ? Promise.resolve(existingTier)
+          : detectSubscriptionTier(token, { signal: innerAbort.signal });
+        const quotaPromise = fetchGoogleQuota(token, { signal: innerAbort.signal, timeoutMs: 10_000 }).catch((err) => {
+          innerAbort.abort(err);
+          throw err;
+        });
+        const [quotaRes, tier] = await Promise.all([quotaPromise, tierPromise]);
+        return { quotaRes, tier };
+      } finally {
+        if (signal) signal.removeEventListener('abort', onOuterAbort);
+      }
+    };
+
+    try {
+      let quotaResult;
+      try {
+        quotaResult = await readQuotaAndTier(accessToken, refreshedTier);
+      } catch (error) {
+        if (!attemptedRenew && identityRefresh && !signal?.aborted && isRetryableQuotaAuthError(error)) {
+          try {
+            await tryRefresh();
+          } catch (refreshErr) {
+            if (refreshErr?.code === 'OAUTH_LOGGED_OUT' || refreshErr?.code === 'OAUTH_ACCOUNT_CHANGED') {
+              return { error: refreshErr.code, signIn: 'kept' };
+            }
+            return { error: 'OAUTH_REFRESH_FAILED', signIn: 'kept' };
+          }
+          quotaResult = await readQuotaAndTier(accessToken, refreshedTier);
+        } else {
+          throw error;
+        }
+      }
+
+      // Re-verify account identity after network awaits so a mid-flight logout or account switch
+      // never returns Account A's quota or updates displayTierState under Account B.
+      let postAuth;
+      try {
+        postAuth = await getAuth();
+      } catch {
+        return { error: 'AUTH_STORE_UNAVAILABLE', signIn: didRenew ? 'renewed' : 'kept' };
+      }
+      if (!postAuth || postAuth.type !== 'oauth') {
+        return { error: 'OAUTH_LOGGED_OUT', signIn: didRenew ? 'renewed' : 'kept' };
+      }
+      if (identityRefresh) {
+        const postRefresh = typeof postAuth.refresh === 'string' && postAuth.refresh ? postAuth.refresh : null;
+        if (!postRefresh) {
+          return { error: 'OAUTH_LOGGED_OUT', signIn: didRenew ? 'renewed' : 'kept' };
+        }
+        if (postRefresh !== identityRefresh && postRefresh !== initialRefresh) {
+          return { error: 'OAUTH_ACCOUNT_CHANGED', signIn: didRenew ? 'renewed' : 'kept' };
+        }
+      } else if (postAuth.access !== initialAccess) {
+        return { error: 'OAUTH_ACCOUNT_CHANGED', signIn: 'kept' };
+      }
+
+      const { quotaRes, tier } = quotaResult;
+      if (identityRefresh && tier && tier !== 'unknown') {
+        displayTierState = { identity: identityRefresh, tier };
+      }
+      const decoded = decodeQuotaUsage(quotaRes?.payload);
+      const windows = sortQuotaUsageRows(decoded?.usageRows || []).map((row) => {
+        const name = typeof row?.label === 'string' && row.label.trim() ? row.label.trim() : 'Usage';
+        const window = { name };
+        if (Number.isFinite(row?.providerPercent)) {
+          window.used = Math.max(0, Math.min(100, Math.round(row.providerPercent * 100) / 100));
+        }
+        if (typeof row?.providerTimestamp === 'string' && row.providerTimestamp) {
+          window.resetsAt = row.providerTimestamp;
+        }
+        return window;
+      });
+      const accountId = typeof postAuth.accountId === 'string' && postAuth.accountId
+        ? postAuth.accountId
+        : (typeof postAuth.metadata?.email === 'string' && postAuth.metadata.email ? postAuth.metadata.email : undefined);
+      const plan = tier && tier !== 'unknown' ? SUBSCRIPTION_PLAN_LABELS[tier] || tier : undefined;
+      return {
+        ...(plan ? { plan } : {}),
+        ...(accountId ? { user: accountId } : {}),
+        windows,
+        signIn: didRenew ? 'renewed' : 'kept',
+      };
+    } catch (error) {
+      return {
+        error: quotaFailureCode(error),
+        signIn: didRenew ? 'renewed' : 'kept',
+      };
+    }
+  }
+
   return {
     auth: {
       provider: PROVIDER_ID,
+      icon: PROVIDER_ICON,
       loader,
+      usage,
       methods: [
         {
           type: 'oauth',

@@ -17,14 +17,14 @@ import { MODEL_SPECS } from '../src/openai-contract.mjs';
 // Plus accounts keep hydrogen, flash-lite, and auto (Neon and Carbon are excluded on Free and Plus).
 const MODEL_IDS_FOR_PLUS = Object.keys(MODEL_SPECS).filter((id) => id !== 'gemini-neon' && id !== 'gemini-carbon');
 
-function makeFrame(text, { mode = 3, thinking = 2, attribution = 'Used 4 Neon High model' } = {}) {
+function makeFrame(text, { mode = 3, thinking = 2, attribution = 'Used 4 Neon High model', complete = true } = {}) {
   return m(
     1003,
     m(
       1,
       Buffer.concat([
         m(1, Buffer.concat([m(1, Buffer.from('resp-1')), m(2, m(1, Buffer.from(text)))])),
-        v(9, 1),
+        v(9, Number(complete)),
         m(30, Buffer.from(attribution)),
         v(41, mode),
         v(42, thinking),
@@ -32,6 +32,18 @@ function makeFrame(text, { mode = 3, thinking = 2, attribution = 'Used 4 Neon Hi
     ),
   );
 }
+
+const floatField = (number, value) => {
+  const bytes = Buffer.alloc(4);
+  bytes.writeFloatLE(value);
+  return Buffer.concat([Buffer.from([number * 8 + 5]), bytes]);
+};
+
+const usagePayload = (rows) => m(3, Buffer.concat(rows.map(({ label, percent, resetsAtSeconds }) => m(2, Buffer.concat([
+  ...(resetsAtSeconds ? [m(1, v(1, resetsAtSeconds))] : []),
+  ...(typeof percent === 'number' ? [floatField(2, percent)] : []),
+  m(3, Buffer.from(label)),
+])))));
 
 test('OpenCode config hook registers gemini-app provider from MODEL_SPECS and preserves user overrides', async () => {
   assert.deepEqual(Object.keys(OPENCODE_MODELS), Object.keys(MODEL_SPECS));
@@ -73,7 +85,7 @@ test('OpenCode registers gemini-carbon with Neon-equivalent metadata and lists i
   assert.equal(carbon.attachment, true);
   assert.equal(carbon.limit.context, 512000);
   assert.equal(carbon.limit.output, 16384);
-  assert.deepEqual(carbon.modalities.input, ['text', 'image']);
+  assert.deepEqual(carbon.modalities.input, ['text', 'image', 'audio', 'video', 'pdf']);
 
   const v2Carbon = buildOpenCodeV2Models().find((m) => m.id === 'gemini-carbon');
   assert.equal(v2Carbon.modelID, 'gemini-carbon');
@@ -81,6 +93,7 @@ test('OpenCode registers gemini-carbon with Neon-equivalent metadata and lists i
   assert.equal(v2Carbon.limit.context, 512000);
   assert.equal(v2Carbon.limit.output, 16384);
   assert.equal(v2Carbon.enabled, true);
+  assert.deepEqual(v2Carbon.capabilities.input, carbon.modalities.input);
 
   const cfg = {};
   mergeOpenCodeConfig(cfg);
@@ -1696,4 +1709,486 @@ test('OpenCode V2: cancelling login during scoped token exchange aborts before s
   } finally {
     await cleanup();
   }
+});
+
+test('Magpie host metadata: config exposes api/baseURL, reasoning variants, 5 modalities, usage hook, and compact PNG icon', async () => {
+  const plugin = createGeminiAppOpenCodePlugin({});
+  const hooks = await plugin({});
+  const cfg = { provider: {} };
+  await hooks.config(cfg);
+  const provider = cfg.provider[PROVIDER_ID];
+  assert.equal(provider.api, VIRTUAL_BASE_URL);
+  assert.equal(provider.options.baseURL, VIRTUAL_BASE_URL);
+  const expectedVariants = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+  const expectedInputs = ['text', 'image', 'audio', 'video', 'pdf'];
+  for (const [id, spec] of Object.entries(MODEL_SPECS)) {
+    const model = provider.models[id];
+    const modelUrl = model.provider?.api ?? provider.api ?? '';
+    assert.equal(modelUrl, VIRTUAL_BASE_URL);
+    assert.deepEqual(model.modalities.input, expectedInputs);
+    if (spec.reasoning) {
+      assert.deepEqual(Object.keys(model.variants), expectedVariants);
+      for (const effort of expectedVariants) {
+        assert.deepEqual(model.variants[effort], { reasoningEffort: effort });
+      }
+    } else {
+      assert.equal(model.variants, undefined);
+    }
+  }
+
+  for (const model of buildOpenCodeV2Models()) {
+    assert.deepEqual(model.capabilities.input, expectedInputs);
+    if (MODEL_SPECS[model.id].reasoning) {
+      assert.deepEqual(model.variants.map((item) => item.id), expectedVariants);
+    } else {
+      assert.deepEqual(model.variants, []);
+    }
+  }
+
+  assert.equal(typeof hooks.auth.usage, 'function');
+  assert.match(hooks.auth.icon, /^data:image\/png;base64,/);
+  const iconBytes = Buffer.from(hooks.auth.icon.slice('data:image/png;base64,'.length), 'base64');
+  assert.equal(iconBytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(iconBytes.readUInt32BE(16), 48);
+  assert.equal(iconBytes.readUInt32BE(20), 48);
+  assert.ok(iconBytes.length < 8192, `icon PNG should stay compact (<8KB), got ${iconBytes.length} bytes`);
+
+  const loaded = await hooks.auth.loader(async () => ({
+    type: 'oauth',
+    refresh: 'r-meta',
+    access: 'a-meta',
+    expires: Date.now() + 600_000,
+  }));
+  assert.equal(loaded.baseURL, VIRTUAL_BASE_URL);
+});
+
+test('OpenCode reasoning effort: maps x-magpie-effort (V1 & V2), normalizes reasoningEffort, and preserves invalid thinking_level rejection', async () => {
+  const seenThinking = [];
+  const customFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-effort', subscriptionTier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      seenThinking.push(opts.thinkingLevel);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('ok', { mode: 3, thinking: opts.thinkingLevel }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+
+  // 1. x-magpie-effort header overrides valid thinking_level (0, 1, 2)
+  const r1 = await customFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-effort': 'low' },
+    body: JSON.stringify({ model: 'gemini-neon', thinking_level: 2, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(r1.status, 200);
+
+  // 2. camelCase reasoningEffort is trimmed/lowercased
+  const r2 = await customFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', reasoningEffort: ' Minimal ', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(r2.status, 200);
+  assert.deepEqual(seenThinking, [1, 0]);
+
+  // 3. Invalid x-magpie-effort returns 400 INVALID_REASONING_EFFORT
+  const rBadHeader = await customFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-effort': 'turbo' },
+    body: JSON.stringify({ model: 'gemini-neon', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(rBadHeader.status, 400);
+  assert.equal((await rBadHeader.json()).error.code, 'INVALID_REASONING_EFFORT');
+
+  // 4. Conflicting reasoning_effort and reasoningEffort returns 400 CONFLICTING_THINKING_SETTINGS
+  const rConflict = await customFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      reasoning_effort: 'high',
+      reasoningEffort: 'low',
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  assert.equal(rConflict.status, 400);
+  assert.equal((await rConflict.json()).error.code, 'CONFLICTING_THINKING_SETTINGS');
+
+  // 5. Invalid/Deep-Think thinking_level: 3 must NOT be silently stripped by x-magpie-effort
+  const rDeepThink = await customFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-effort': 'low' },
+    body: JSON.stringify({ model: 'gemini-neon', thinking_level: 3, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(rDeepThink.status, 400);
+  assert.equal((await rDeepThink.json()).error.code, 'CONFLICTING_THINKING_SETTINGS');
+
+  // 6. V2 loopback bridge forwards x-magpie-effort header
+  const v2Thinking = [];
+  const v2Plugin = createGeminiAppOpenCodeV2Plugin({
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      v2Thinking.push(opts.thinkingLevel);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('v2 effort ok', { mode: 3, thinking: opts.thinkingLevel }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const mock = createMockOpenCodeV2Context();
+  mock.setActiveCred({
+    type: 'oauth',
+    refresh: 'r-v2-effort',
+    access: 'a-v2-effort',
+    expires: Date.now() + 600_000,
+  });
+  const cleanup = await v2Plugin.setup(mock.ctx);
+  try {
+    const provider = mock.providers.get(PROVIDER_ID);
+    const res = await fetch(`${provider.info.settings.baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [BRIDGE_TOKEN_HEADER]: provider.info.headers[BRIDGE_TOKEN_HEADER],
+        'x-magpie-effort': 'low',
+      },
+      body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'hi v2' }] }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(v2Thinking, [1]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('OpenCode auth.usage(): returns sorted windows, shares single-flight refresh with loader, prevents cross-account writeback, and retries only 401/gRPC-16', async () => {
+  // 1. Happy path: deterministic sort (Current usage before Weekly limit), plan label, user email, displayTierState sync
+  const quotaBytes = usagePayload([
+    { label: 'Weekly limit', percent: 0.42, resetsAtSeconds: 1_800_000_000 },
+    { label: 'Current usage', percent: 0.125, resetsAtSeconds: 1_799_000_000 },
+  ]);
+  const basicPlugin = createGeminiAppOpenCodePlugin({
+    fetchGoogleQuota: async () => ({ payload: quotaBytes }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'ultra' }),
+  });
+  const basicHooks = await basicPlugin({});
+  const usageOk = await basicHooks.auth.usage(async () => ({
+    type: 'oauth',
+    refresh: 'r-ok',
+    access: 'a-ok',
+    expires: Date.now() + 600_000,
+    accountId: 'user@example.com',
+  }));
+  assert.equal(usageOk.plan, 'AI Ultra');
+  assert.equal(usageOk.user, 'user@example.com');
+  assert.equal(usageOk.signIn, 'kept');
+  assert.deepEqual(usageOk.windows, [
+    { name: 'Current usage', used: 12.5, resetsAt: new Date(1_799_000_000 * 1000).toISOString() },
+    { name: 'Weekly limit', used: 42, resetsAt: new Date(1_800_000_000 * 1000).toISOString() },
+  ]);
+  const visibleModels = await basicHooks.provider.models({ models: OPENCODE_MODELS });
+  assert.ok(visibleModels['gemini-neon'], 'confirmed ultra tier should keep Neon visible');
+
+  // 2. Concurrent loader() + usage() share a single refreshNativeCredential call
+  let sfRefreshCalls = 0;
+  let releaseSfRefresh;
+  let sfAuth = { type: 'oauth', refresh: 'r-sf-1', access: 'expired', expires: 1, accountId: 'sf@example.com' };
+  const sfPersisted = [];
+  const sfPlugin = createGeminiAppOpenCodePlugin({
+    refreshNativeCredential: async () => {
+      sfRefreshCalls++;
+      return await new Promise((resolve) => {
+        releaseSfRefresh = () => resolve({ accessToken: 'a-sf-fresh', refreshToken: 'r-sf-2', expiresInSeconds: 3600 });
+      });
+    },
+    fetchGoogleQuota: async (tok) => {
+      assert.equal(tok, 'a-sf-fresh');
+      return { payload: quotaBytes };
+    },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: (tok) => {
+      assert.equal(tok, 'a-sf-fresh');
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('sf ok') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const sfHooks = await sfPlugin({
+    client: { auth: { set: async (p) => { sfPersisted.push(p); sfAuth = { ...p.body }; } } },
+  });
+  const sfLoaded = await sfHooks.auth.loader(async () => sfAuth);
+  const pChat = sfLoaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  const pUsage = sfHooks.auth.usage(async () => sfAuth);
+  while (!releaseSfRefresh) await new Promise((r) => setImmediate(r));
+  releaseSfRefresh();
+  const [chatRes, sfUsageRes] = await Promise.all([pChat, pUsage]);
+  assert.equal(chatRes.status, 200);
+  assert.equal(sfUsageRes.signIn, 'renewed');
+  assert.equal(sfUsageRes.plan, 'AI Pro');
+  assert.equal(sfRefreshCalls, 1, 'concurrent loader() and usage() must share one OAuth refresh');
+  assert.equal(sfPersisted.length, 1);
+
+  // 3. Account switch during usage() refresh rejects without writing back stale account
+  let switchedAuth = { type: 'oauth', refresh: 'r-acct-A', access: 'stale-A', expires: 1 };
+  const switchPersisted = [];
+  const switchPlugin = createGeminiAppOpenCodePlugin({
+    refreshNativeCredential: async () => {
+      switchedAuth = { type: 'oauth', refresh: 'r-acct-B', access: 'fresh-B', expires: Date.now() + 600_000 };
+      return { accessToken: 'fresh-A', refreshToken: 'r-acct-A2', expiresInSeconds: 3600 };
+    },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  const switchHooks = await switchPlugin({
+    client: { auth: { set: async (p) => switchPersisted.push(p) } },
+  });
+  const switchedRes = await switchHooks.auth.usage(async () => switchedAuth);
+  assert.equal(switchedRes.error, 'OAUTH_ACCOUNT_CHANGED');
+  assert.equal(switchPersisted.length, 0);
+
+  // 4. Account switch during fetchGoogleQuota prevents returning Account A's quota under Account B
+  let midQuotaAuth = { type: 'oauth', refresh: 'r-mid-A', access: 'tok-mid-A', expires: Date.now() + 600_000 };
+  const midQuotaPlugin = createGeminiAppOpenCodePlugin({
+    fetchGoogleQuota: async () => {
+      midQuotaAuth = { type: 'oauth', refresh: 'r-mid-B', access: 'tok-mid-B', expires: Date.now() + 600_000 };
+      return { payload: quotaBytes };
+    },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+  });
+  const midQuotaHooks = await midQuotaPlugin({});
+  const midQuotaRes = await midQuotaHooks.auth.usage(async () => midQuotaAuth);
+  assert.equal(midQuotaRes.error, 'OAUTH_ACCOUNT_CHANGED');
+
+  // 5. QUOTA_AUTH_REJECTED: retries ONCE on HTTP 401 and gRPC 16, NEVER retries on HTTP 403 or gRPC 7
+  for (const [label, quotaEvidence, status, shouldRetry] of [
+    ['HTTP 401', { httpStatus: 401, grpcStatus: null }, 401, true],
+    ['gRPC 16', { httpStatus: 200, grpcStatus: 16 }, 403, true],
+    ['HTTP 403', { httpStatus: 403, grpcStatus: null }, 403, false],
+    ['gRPC 7', { httpStatus: 200, grpcStatus: 7 }, 403, false],
+  ]) {
+    let refreshes = 0;
+    let quotaCalls = 0;
+    let tierAborted = false;
+    const retryPlugin = createGeminiAppOpenCodePlugin({
+      refreshNativeCredential: async () => {
+        refreshes++;
+        return { accessToken: 'a-retried', expiresInSeconds: 3600 };
+      },
+      fetchGoogleQuota: async (tok) => {
+        quotaCalls++;
+        if (tok === 'a-stale') {
+          throw Object.assign(new Error('QUOTA_AUTH_REJECTED'), {
+            code: 'QUOTA_AUTH_REJECTED',
+            status,
+            quotaEvidence,
+          });
+        }
+        return { payload: quotaBytes };
+      },
+      fetchGoogleSubscription: async (_tok, opts) => {
+        if (!shouldRetry) {
+          return await new Promise((resolve) => {
+            opts?.signal?.addEventListener('abort', () => {
+              tierAborted = true;
+              resolve({ payload: Buffer.alloc(0) });
+            }, { once: true });
+          });
+        }
+        return { payload: Buffer.alloc(0) };
+      },
+      decodeSubscription: () => ({ tier: 'pro' }),
+    });
+    const retryHooks = await retryPlugin({});
+    const out = await retryHooks.auth.usage(async () => ({
+      type: 'oauth',
+      refresh: 'r-retry',
+      access: 'a-stale',
+      expires: Date.now() + 600_000,
+    }));
+    if (shouldRetry) {
+      assert.equal(refreshes, 1, `${label} should refresh once`);
+      assert.equal(quotaCalls, 2, `${label} should retry quota once`);
+      assert.equal(out.signIn, 'renewed');
+      assert.equal(out.windows.length, 2);
+    } else {
+      assert.equal(refreshes, 0, `${label} must not refresh`);
+      assert.equal(quotaCalls, 1, `${label} must not retry quota`);
+      assert.equal(tierAborted, true, `${label} should abort parallel subscription fetch on fast quota failure`);
+      assert.equal(out.error, 'QUOTA_AUTH_REJECTED');
+    }
+  }
+
+  // 6. Distinct error codes: getAuth failure vs refresh failure vs signed out
+  const errPlugin = createGeminiAppOpenCodePlugin({
+    refreshNativeCredential: async () => { throw new Error('network down'); },
+  });
+  const errHooks = await errPlugin({});
+  assert.deepEqual(await errHooks.auth.usage(async () => { throw new Error('store read failed'); }), {
+    error: 'AUTH_STORE_UNAVAILABLE',
+    signIn: 'kept',
+  });
+  assert.deepEqual(await errHooks.auth.usage(async () => ({ type: 'oauth', refresh: 'r-no-access' })), {
+    error: 'OAUTH_REFRESH_FAILED',
+    signIn: 'kept',
+  });
+  assert.deepEqual(await errHooks.auth.usage(async () => null), {
+    error: 'not signed in',
+    signIn: 'kept',
+  });
+});
+
+test('OpenCode media normalization: uploads 5-modality mixed attachments in order, reuses blob cache, and preserves strict validation', async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+  const wav = 'UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAAAAAAA';
+  const mp4 = 'AAAAFGZ0eXBpc29tAAAAAAAAAAA=';
+  const pdf = Buffer.from('%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF\n').toString('base64');
+  const audio = `data:audio/wav;base64,${wav}`;
+  const video = `data:video/mp4;base64,${mp4}`;
+  const image = (url) => ({ type: 'image_url', image_url: { url } });
+  const file = (file_data, filename = 'sample') => ({ type: 'file', file: { file_data, filename } });
+  const uploads = [];
+  const turns = [];
+  const customFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-media', subscriptionTier: 'pro' }),
+    uploadImages: async (_token, items) => {
+      uploads.push(items.map((i) => i.data.toString('base64')));
+      return items.map(({ mimeType }, i) => ({ mimeType, blobId: `blob-${i}` }));
+    },
+    openTurn: (_tok, options) => {
+      turns.push(options);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('OK') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const send = (content) => customFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', messages: [{ role: 'user', content }], stream: false }),
+  });
+
+  for (const [a, vPart] of [
+    [{ type: 'input_audio', input_audio: { data: wav, format: 'wav' } }, { type: 'video_url', video_url: { url: video } }],
+    [{ type: 'audio_url', audio_url: { url: audio } }, image(video)],
+    [file(audio), file(video)],
+    [image(audio), { type: 'video_url', video_url: video }],
+  ]) {
+    const res = await send([
+      { type: 'text', text: 'hi' },
+      image(`data:image/png;base64,${png}`),
+      a,
+      vPart,
+      file(`data:application/pdf;base64,${pdf}`, 'report.pdf'),
+    ]);
+    const json = await res.json();
+    assert.equal(res.status, 200, `${a.type}/${vPart.type}: ${json.error?.code}`);
+    assert.equal(json.usage.prompt_tokens, 259, 'estimated image tokens should count images only');
+    assert.deepEqual(uploads, [[png, wav, mp4, pdf]]);
+    assert.deepEqual(
+      turns.at(-1).images,
+      ['image/png', 'audio/wav', 'video/mp4', 'application/pdf'].map((mimeType, i) => ({ mimeType, blobId: `blob-${i}` })),
+    );
+    assert.match(turns.at(-1).messages[0].content, /audio-2\.wav[\s\S]*video-3\.mp4/);
+  }
+
+  for (const bad of [
+    { type: 'audio_url', audio_url: { url: 'https://example.invalid/audio.wav' } },
+    file(`data:audio/wav;base64,${mp4}`),
+    image(`data:video/mp4;base64,${wav}`),
+    { type: 'file', file: { file_data: audio, file_id: 'unexpected' } },
+    { type: 'file', file: { file_data: audio, filename: 'bad\u0000name.wav' } },
+    { type: 'file', file: { file_data: audio, filename: '   ' } },
+    { type: 'input_audio', input_audio: { data: audio } },
+    { type: 'input_audio', input_audio: { data: audio, format: 'toString' } },
+  ]) {
+    const res = await send([bad]);
+    assert.equal(res.status, 400, `expected 400 for invalid media part: ${JSON.stringify(bad)}`);
+  }
+  assert.equal(turns.length, 4);
+  assert.equal(uploads.length, 1);
+});
+
+test('OpenCode REQUEST_DEADLINE: reports 504 phase diagnostic before output and cleanly completes salvaged deferred tool calls', async () => {
+  // 1. Pre-output timeout reports HTTP 504 with safe phase diagnostic
+  const preTimeoutFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-timeout', subscriptionTier: 'pro' }),
+    timeoutMs: 40,
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        await new Promise(() => {});
+      })(),
+    }),
+  });
+  const preRes = await preTimeoutFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+  });
+  assert.equal(preRes.status, 504);
+  const { error } = await preRes.json();
+  assert.equal(error.code, 'NATIVE_TURN_TIMEOUT');
+  assert.match(error.message, /during read\./);
+
+  // 2. Post-deferred-tool-call REQUEST_DEADLINE releases valid tool_calls and finishes cleanly (no trailing error event)
+  const toolJson = '```tool_call\n{"name":"read_file","arguments":{"path":"README.md"}}\n```\n';
+  const salvageFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-salvage', subscriptionTier: 'pro' }),
+    timeoutMs: 80,
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield { type: 'frame', bytes: makeFrame(toolJson, { complete: false }) };
+        await new Promise(() => {});
+      })(),
+    }),
+  });
+  const salvageRes = await salvageFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      stream: true,
+      tools: [{
+        type: 'function',
+        function: {
+          name: 'read_file',
+          description: 'Read a file',
+          parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
+        },
+      }],
+      messages: [{ role: 'user', content: 'Use read_file on README.md' }],
+    }),
+  });
+  assert.equal(salvageRes.status, 200);
+  const sseText = await salvageRes.text();
+  assert.match(sseText, /"tool_calls":\[/);
+  assert.match(sseText, /"name":"read_file"/);
+  assert.match(sseText, /"finish_reason":"tool_calls"/);
+  assert.match(sseText, /"incomplete":true/);
+  assert.doesNotMatch(sseText, /"error":\{/, 'salvaged tool_calls on REQUEST_DEADLINE must not emit a trailing error event');
+  assert.match(sseText, /data: \[DONE\]/);
 });

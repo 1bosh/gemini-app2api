@@ -5,9 +5,10 @@ import { createImageBlobCache } from '../../src/gateway/image-upload.mjs';
 import { TOOL_ERRORS, automaticRecoveryKind as defaultAutomaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
 import { canCompleteInterruptedOutput } from '../../src/gateway/output-recovery.mjs';
 import { measurePromptImagePayload, estimateUsage } from '../../src/openai-usage.mjs';
-import { toChatAnnotations } from '../../src/openai-contract.mjs';
+import { REASONING_EFFORT_LEVELS, toChatAnnotations } from '../../src/openai-contract.mjs';
 import { extractSafeUpstreamMessage } from '../../src/gateway/native-evidence.mjs';
 import { normalizeOpenCodeModelId } from './models.js';
+import { normalizeMediaParts } from './media.js';
 
 const KEEPALIVE_INTERVAL_MS = 15_000;
 const DEFAULT_TIMEOUT_MS = 300_000;
@@ -113,6 +114,66 @@ function getRequestSignal(input, init) {
   return init?.signal ?? (input instanceof Request ? input.signal : undefined);
 }
 
+function getRequestHeader(input, init, name) {
+  const headers = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+  if (!headers) return '';
+  try {
+    return String(new Headers(headers).get(name) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+// Map Magpie's selected variant effort (x-magpie-effort) and OpenCode's variant
+// option casing into the canonical reasoning_effort field this plugin accepts.
+function applyReasoningEffortInput(rawBody, magpieEffort) {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return rawBody;
+
+  if (Object.hasOwn(rawBody, 'reasoningEffort')) {
+    const rawCamel = rawBody.reasoningEffort;
+    delete rawBody.reasoningEffort;
+    if (rawCamel !== undefined) {
+      const camelEffort = typeof rawCamel === 'string' ? rawCamel.trim().toLowerCase() : rawCamel;
+      if (rawBody.reasoning_effort === undefined) {
+        rawBody.reasoning_effort = camelEffort;
+      } else {
+        const existing = typeof rawBody.reasoning_effort === 'string'
+          ? rawBody.reasoning_effort.trim().toLowerCase()
+          : rawBody.reasoning_effort;
+        if (existing !== camelEffort) {
+          throw Object.assign(new Error('Conflicting reasoning_effort and reasoningEffort values'), {
+            code: 'CONFLICTING_THINKING_SETTINGS',
+            status: 400,
+            param: 'reasoning_effort',
+          });
+        }
+      }
+    }
+  }
+
+  const effort = typeof magpieEffort === 'string' ? magpieEffort.trim().toLowerCase() : '';
+  if (effort) {
+    if (!Object.hasOwn(REASONING_EFFORT_LEVELS, effort)) {
+      throw Object.assign(new Error('Invalid reasoning effort'), {
+        code: 'INVALID_REASONING_EFFORT',
+        status: 400,
+        param: 'reasoning_effort',
+      });
+    }
+    rawBody.reasoning_effort = effort;
+    if (rawBody.reasoning && typeof rawBody.reasoning === 'object' && !Array.isArray(rawBody.reasoning)) {
+      rawBody.reasoning = { ...rawBody.reasoning, effort };
+    }
+    // Only clear valid normal-turn thinking_level values (0, 1, 2); leave invalid values
+    // (including 3 / Deep Think) intact so core thinkingSettings() rejects them.
+    if (rawBody.thinking_level === 0 || rawBody.thinking_level === 1 || rawBody.thinking_level === 2) {
+      delete rawBody.thinking_level;
+    }
+  }
+
+  return rawBody;
+}
+
 export function createOpenCodeFetch({
   resolveAccessToken,
   getSubscriptionTier = () => 'unknown',
@@ -208,6 +269,9 @@ export function createOpenCodeFetch({
           timeoutMs,
         });
       } catch (err) {
+        if (err?.code === 'NATIVE_TURN_TIMEOUT' && err.nativeEvidence?.phase) {
+          err.message = `Gemini turn timed out during ${err.nativeEvidence.phase}.`;
+        }
         const commitState = getOutputCommitState();
         const committed = commitState.publishedBytes > 0 || commitState.toolCallCount > 0;
         if (!committed && !signal?.aborted) {
@@ -246,8 +310,13 @@ export function createOpenCodeFetch({
     let rawBody;
     try {
       rawBody = await readRequestJson(input, init);
+      applyReasoningEffortInput(rawBody, getRequestHeader(input, init, 'x-magpie-effort'));
+      normalizeMediaParts(rawBody);
     } catch (err) {
-      return jsonErrorResponse(Object.assign(err, { code: 'INVALID_JSON', status: 400 }));
+      return jsonErrorResponse(Object.assign(err, {
+        code: err?.code || 'INVALID_JSON',
+        status: err?.status || 400,
+      }));
     }
 
     const requestedModel = normalizeOpenCodeModelId(rawBody?.model);
@@ -381,7 +450,7 @@ export function createOpenCodeFetch({
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
       deadlineTimer = setTimeout(() => {
         streamAbort.abort(
-          Object.assign(new Error('OpenCode stream timeout'), { code: 'NATIVE_TURN_TIMEOUT', status: 504 }),
+          Object.assign(new Error('OpenCode stream timeout'), { code: 'REQUEST_DEADLINE', status: 504 }),
         );
       }, timeoutMs);
       deadlineTimer.unref?.();
@@ -584,13 +653,16 @@ export function createOpenCodeFetch({
           return;
         }
         try {
+          const isClientAborted =
+            Boolean(callerSignal?.aborted) ||
+            (streamAbort.signal.aborted === true && streamAbort.signal.reason?.code !== 'REQUEST_DEADLINE');
           if (
             canCompleteInterruptedOutput({
               error: err,
               publishedBytes,
               callCount: toolCallCount,
               hasVisibleText: publishedBytes > 0,
-              aborted: streamAbort.signal.aborted === true,
+              aborted: isClientAborted,
               allowPrefixPartialOnTransport: false,
               salvageToolErrors: true,
               toolErrors: TOOL_ERRORS,
