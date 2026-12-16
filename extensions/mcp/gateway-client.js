@@ -4,7 +4,13 @@
  * gemini-app2api POST /mcp (gemini_quota) for multi-account pool status.
  */
 import { DEFAULT_MCP_PROTOCOL_VERSION } from '../../src/gateway/mcp-core.mjs';
-import { normalizeGatewayUrl, normalizeGatewayApiKey } from './settings.js';
+import {
+  GATEWAY_KIND_NATIVE,
+  GATEWAY_KIND_OPENAI,
+  normalizeGatewayApiKey,
+  normalizeGatewayKind,
+  normalizeGatewayUrl,
+} from './settings.js';
 
 const DEFAULT_META_TIMEOUT_MS = 10_000;
 const DEFAULT_CHAT_TIMEOUT_MS = 180_000;
@@ -520,12 +526,24 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     };
   }
 
-  async function testConnection({ url, apiKey, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
+  async function testConnection({ url, apiKey, kind = GATEWAY_KIND_NATIVE, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
+    const normalizedKind = normalizeGatewayKind(kind);
     const models = await listModels({ url, apiKey, signal, timeoutMs });
+    if (normalizedKind === GATEWAY_KIND_OPENAI) {
+      return {
+        ok: true,
+        url: normalizeGatewayUrl(url),
+        gatewayKind: GATEWAY_KIND_OPENAI,
+        models,
+        mcpAvailable: false,
+        mcpNote: null,
+        quotaText: null,
+        quotaParsed: null,
+      };
+    }
     let quota = null;
     let mcpAvailable = false;
     let mcpNote = null;
-    let mcpErrorCode = null;
     try {
       quota = await fetchPoolQuota({ url, apiKey, signal, timeoutMs });
       mcpAvailable = true;
@@ -533,14 +551,14 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       if (signal?.aborted) throw err;
       if (err?.code === 'GATEWAY_AUTH_FAILED') throw err;
       mcpAvailable = false;
-      mcpErrorCode = err?.code || null;
-      mcpNote = err?.message || 'Pool quota summary (/mcp) unavailable on this gateway.';
+      mcpNote = err?.code === 'GATEWAY_UNSUPPORTED_ENDPOINT'
+        ? 'Gateway /mcp pool quota endpoint was not found (HTTP 404/405). If this is a third-party OpenAI server, switch Gateway Type to OpenAI /v1.'
+        : (err?.message || 'Pool quota summary (/mcp) unavailable on this gateway.');
     }
-    const isGeminiApp2Api = mcpAvailable || mcpErrorCode === 'GATEWAY_MCP_DISABLED';
     return {
       ok: true,
       url: normalizeGatewayUrl(url),
-      gatewayKind: isGeminiApp2Api ? 'gemini-app2api' : 'openai-compatible',
+      gatewayKind: GATEWAY_KIND_NATIVE,
       models,
       mcpAvailable,
       mcpNote,

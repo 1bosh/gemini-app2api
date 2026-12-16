@@ -63,12 +63,15 @@ import {
 } from './account-app.js';
 import {
   ALLOWED_CONNECTION_MODES,
+  ALLOWED_GATEWAY_KINDS,
   ALLOWED_WORKER_DEFAULT_MODELS,
   CONNECTION_MODE_DIRECT,
   CONNECTION_MODE_GATEWAY,
   DEFAULT_WORKER_MODEL_AUTO,
   FEATURE_BY_TOOL,
   FEATURE_DEFINITIONS,
+  GATEWAY_KIND_NATIVE,
+  GATEWAY_KIND_OPENAI,
   SAFE_GATEWAY_MODEL_RE,
   createMcpFeatureSettingsStore,
 } from './settings.js';
@@ -191,6 +194,10 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
             enum: ALLOWED_CONNECTION_MODES,
           },
           gateway_url: { type: 'string' },
+          gateway_kind: {
+            type: 'string',
+            enum: ALLOWED_GATEWAY_KINDS,
+          },
           gateway_api_key: { type: 'string' },
           clear_api_key: { type: 'boolean' },
           test_connection: { type: 'boolean' },
@@ -822,9 +829,10 @@ export function createMcpToolHandlers({
 
   function gatewayConfigFingerprint(gw) {
     if (!gw?.url) return null;
+    const kind = gw.kind || GATEWAY_KIND_NATIVE;
     return crypto
       .createHash('sha256')
-      .update(`${gw.url}\0${gw.apiKey || ''}`)
+      .update(`${gw.url}\0${kind}\0${gw.apiKey || ''}`)
       .digest('hex');
   }
 
@@ -844,6 +852,7 @@ export function createMcpToolHandlers({
     }
     return {
       url: state.gateway.url,
+      kind: state.gateway.kind || GATEWAY_KIND_NATIVE,
       apiKey: state.gateway.apiKey || null,
       defaultModel: state.gateway.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
       fingerprint: gatewayConfigFingerprint(state.gateway),
@@ -856,6 +865,7 @@ export function createMcpToolHandlers({
       const res = await gatewayClient.testConnection({
         url: gw.url,
         apiKey: gw.apiKey,
+        kind: gw.kind,
         signal,
         timeoutMs: reqTimeoutMs,
       });
@@ -912,25 +922,25 @@ export function createMcpToolHandlers({
 
   async function executeGatewayChat(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, modelExplicit = true, thinkingExplicit = false } = {}) {
     const gw = getActiveGatewayConfig();
+    const isOpenAiOnlyGateway = gw.kind === GATEWAY_KIND_OPENAI;
+    const isNativeTool = Boolean(payload?.native_search || payload?.native_youtube);
+    if (isNativeTool && isOpenAiOnlyGateway) {
+      const featureName = payload?.native_youtube ? 'YouTube Summary' : 'Google Search';
+      throw Object.assign(
+        new Error(`${featureName} requires a gemini-app2api Gateway; the selected OpenAI /v1 endpoint mode does not support native Gemini tools.`),
+        { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
+      );
+    }
     let matchedProbe = lastGatewayProbe && lastGatewayProbe.fingerprint === gw.fingerprint && lastGatewayProbe.ok
       ? lastGatewayProbe
       : null;
-    const isNativeTool = Boolean(payload?.native_search || payload?.native_youtube);
-    // Lazily probe once on cold start so strict third-party OpenAI /v1 endpoints
-    // still omit thinking_level and auto-resolve their first model without requiring a prior UI click.
-    if (!matchedProbe && !isNativeTool && (!thinkingExplicit || (!modelExplicit && gw.defaultModel === DEFAULT_WORKER_MODEL_AUTO))) {
+    // For OpenAI /v1 endpoints with Auto model on cold start, lazily fetch /v1/models once
+    // so Auto picks a valid model advertised by that endpoint instead of sending 'gemini-neon'.
+    if (isOpenAiOnlyGateway && !matchedProbe && !modelExplicit && !isNativeTool && gw.defaultModel === DEFAULT_WORKER_MODEL_AUTO) {
       const probed = await ensureGatewayProbeForChat(gw, { signal });
       if (probed && probed.fingerprint === gw.fingerprint && probed.ok) {
         matchedProbe = probed;
       }
-    }
-    const isOpenAiOnlyGateway = Boolean(matchedProbe && matchedProbe.gatewayKind === 'openai-compatible');
-    if (isNativeTool && isOpenAiOnlyGateway) {
-      const featureName = payload?.native_youtube ? 'YouTube Summary' : 'Google Search';
-      throw Object.assign(
-        new Error(`${featureName} requires a gemini-app2api Gateway; the configured OpenAI-compatible /v1 endpoint does not support native Gemini tools.`),
-        { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
-      );
     }
     const effectiveModel =
       !modelExplicit && !isNativeTool
@@ -940,8 +950,8 @@ export function createMcpToolHandlers({
         : payload.model;
     const gwPayload = { ...payload, model: effectiveModel };
     if (effectiveModel === 'gemini-auto') delete gwPayload.thinking_level;
-    // Strict third-party OpenAI /v1 endpoints may reject non-standard `thinking_level`;
-    // omit it on OpenAI-only gateways unless the caller passed thinking_level explicitly.
+    // Strict OpenAI /v1 endpoints may reject non-standard `thinking_level`;
+    // omit it in openai-compatible mode unless the caller passed thinking_level explicitly.
     if (isOpenAiOnlyGateway && !thinkingExplicit && !isNativeTool) {
       delete gwPayload.thinking_level;
     }
@@ -1398,14 +1408,12 @@ export function createMcpToolHandlers({
     const gatewayStatus = {
       configured: Boolean(settingsState.gateway?.url),
       url: settingsState.gateway?.url || null,
+      gatewayKind: settingsState.gateway?.kind || GATEWAY_KIND_NATIVE,
       hasApiKey: Boolean(settingsState.gateway?.apiKey),
       apiKeyMask: featuresSnap.gateway?.apiKeyMask || null,
       defaultModel: settingsState.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO,
       autoResolvedModel: matchedGatewayProbe?.ok ? resolveGatewayAutoModel(matchedGatewayProbe, 'gemini-neon') : null,
       connected: Boolean(matchedGatewayProbe?.ok),
-      gatewayKind: matchedGatewayProbe?.ok
-        ? (matchedGatewayProbe.gatewayKind || (matchedGatewayProbe.mcpAvailable ? 'gemini-app2api' : 'openai-compatible'))
-        : null,
       models: matchedGatewayProbe?.ok && Array.isArray(matchedGatewayProbe.models) ? matchedGatewayProbe.models : [],
       mcpAvailable: matchedGatewayProbe?.ok ? Boolean(matchedGatewayProbe.mcpAvailable) : null,
       mcpNote: matchedGatewayProbe?.ok ? (matchedGatewayProbe.mcpNote || null) : null,
@@ -2032,7 +2040,9 @@ export function createMcpToolHandlers({
       });
       const text = probe.quotaText
         ? `Gateway: ${probe.url}\n${probe.quotaText}`
-        : `Gateway: ${probe.url}\nConnected (${probe.models.length} model(s) via /v1/models).\n${probe.mcpNote || 'Pool quota summary (/mcp) is unavailable on this gateway.'}`;
+        : probe.gatewayKind === GATEWAY_KIND_OPENAI
+          ? `Gateway: ${probe.url} (OpenAI /v1)\nConnected (${probe.models.length} model(s) via /v1/models). Pool quota is only available on gemini-app2api Gateways.`
+          : `Gateway: ${probe.url}\nConnected (${probe.models.length} model(s) via /v1/models).\n${probe.mcpNote || 'Pool quota summary (/mcp) is unavailable on this gateway.'}`;
       return {
         content: [{ type: 'text', text }],
         structuredContent,
@@ -2260,10 +2270,12 @@ export function createMcpToolHandlers({
     if (action === 'save_gateway_config') {
       const beforeSig = enabledToolsSignature();
       const rawUrl = typeof args?.gateway_url === 'string' ? args.gateway_url : '';
+      const rawKind = typeof args?.gateway_kind === 'string' && args.gateway_kind.trim() ? args.gateway_kind.trim() : undefined;
       const rawKey = typeof args?.gateway_api_key === 'string' ? args.gateway_api_key : '';
       const clearKey = args?.clear_api_key === true;
       const saved = settingsStore.setGatewayConfig({
         url: rawUrl,
+        ...(rawKind !== undefined ? { kind: rawKind } : {}),
         apiKey: rawKey.trim() ? rawKey : undefined,
         clearApiKey: clearKey,
         mode: CONNECTION_MODE_GATEWAY,
