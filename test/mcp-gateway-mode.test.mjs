@@ -1247,12 +1247,17 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(root.querySelector('[data-feature="youtube"]'), null, 'OpenAI /v1 mode must hide youtube toggle');
 
   // 7. In Gateway mode with sanitized Direct projection (signedIn: false, directAccountPreserved: true),
-  // Direct preserved hint still shows and focus resume does NOT spuriously auto-refresh a fresh Gateway timestamp
-  const freshGwState = {
+  // Direct preserved hint still shows and OpenAI /v1 mode never triggers background auto-refresh even with a stale timestamp
+  const staleOpenAiState = {
     ...buildMockState(),
     signedIn: false,
     directAccountPreserved: true,
     accountEmail: null,
+  };
+  staleOpenAiState.gateway = {
+    ...staleOpenAiState.gateway,
+    gatewayKind: 'openai-compatible',
+    quotaUpdatedAt: new Date(Date.now() - 600_000).toISOString(),
   };
   winListeners.get('message')({
     source: mockWindow.parent,
@@ -1260,14 +1265,59 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
     data: {
       jsonrpc: '2.0',
       method: 'ui/notifications/tool-result',
-      params: { structuredContent: freshGwState },
+      params: { structuredContent: staleOpenAiState },
     },
   });
   assert.match(root.textContent, /您的直連 OAuth 登入狀態仍會保留/);
+  const callsBeforeStaleOpenAiFocus = toolCalls.length;
+  winListeners.get('focus')?.();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(toolCalls.length, callsBeforeStaleOpenAiFocus, 'OpenAI /v1 mode must never auto-refresh on focus even when timestamp is stale');
+
+  // 8. In native gemini-app2api mode, a fresh timestamp does NOT spuriously refresh on focus, while a stale timestamp DOES
+  const freshNativeState = {
+    ...buildMockState(),
+    signedIn: false,
+    directAccountPreserved: true,
+    accountEmail: null,
+  };
+  freshNativeState.gateway = {
+    ...freshNativeState.gateway,
+    gatewayKind: 'gemini-app2api',
+    quotaUpdatedAt: new Date().toISOString(),
+  };
+  winListeners.get('message')({
+    source: mockWindow.parent,
+    origin: 'https://host.local',
+    data: {
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: freshNativeState },
+    },
+  });
   const callsBeforeFreshFocus = toolCalls.length;
   winListeners.get('focus')?.();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(toolCalls.length, callsBeforeFreshFocus, 'Fresh Gateway quota timestamp must not be reset by Direct signedIn=false');
+  assert.equal(toolCalls.length, callsBeforeFreshFocus, 'Fresh native Gateway quota timestamp must not be reset by Direct signedIn=false');
+
+  // 9. Corrupt settings state hides Direct Sign-In button and shows Reset Settings recovery banner
+  const corruptUiState = {
+    ...buildMockState(),
+    connectionMode: 'direct',
+    signedIn: false,
+    features: { ...buildMockState().features, corrupt: true, errorMessage: 'Settings file is corrupt.' },
+  };
+  winListeners.get('message')({
+    source: mockWindow.parent,
+    origin: 'https://host.local',
+    data: {
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: corruptUiState },
+    },
+  });
+  assert.match(root.textContent, /重設設定/);
+  assert.doesNotMatch(root.textContent, /使用 Google 登入/);
 
   // Clean up timers via teardown
   winListeners.get('pagehide')?.();
@@ -1623,4 +1673,154 @@ test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quot
   );
   assert.equal(resetRes.isError, undefined);
   assert.equal(resetRes.structuredContent.features.corrupt, false);
+});
+
+test('Dual-review final hardening: OAuth action guard, quota mode-switch race, Gateway Type model reset, mixed-case key redaction, and OpenAI description', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-gw-final-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const mixedCaseSecret = 'Sk-MixedCase-Secret-7788';
+  let releaseQuotaProbe = null;
+  const seenChatModels = [];
+  const server = await startMockGateway(async (req, res, { jsonBody }) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [
+          { id: 'gemini-neon' },
+          { id: mixedCaseSecret },
+          { id: `prefix-${mixedCaseSecret.toLowerCase()}` },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/mcp') {
+      if (releaseQuotaProbe) {
+        await releaseQuotaProbe();
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-quota-1',
+        result: {
+          content: [{ type: 'text', text: 'raw' }],
+          structuredContent: {
+            version: '1.16.4',
+            ready: true,
+            eligibleAccounts: 1,
+            totalAccounts: 1,
+            verifiedAccounts: 1,
+            snapshotCount: 1,
+            tiers: [
+              {
+                tier: `tier-${mixedCaseSecret}`,
+                accountCount: 1,
+                snapshotCount: 1,
+                windows: [],
+                remainingPercentAvg: 80,
+                remainingPercentMin: 80,
+                remainingPercentCount: 1,
+              },
+            ],
+          },
+        },
+      }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      seenChatModels.push(jsonBody.model);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: jsonBody.model,
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => server.close());
+
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  const featureSettings = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  featureSettings.setGatewayConfig({
+    url: server.url,
+    apiKey: mixedCaseSecret,
+    kind: GATEWAY_KIND_NATIVE,
+    mode: CONNECTION_MODE_GATEWAY,
+  });
+
+  let oauthMutations = 0;
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      status: () => ({
+        signedIn: true,
+        accountEpoch: 3,
+        accountEmail: 'direct-protected@example.com',
+        subscriptionTier: 'pro',
+        subscriptionRpc: 'GetUserStatus',
+      }),
+      beginLogin: async () => { oauthMutations += 1; return { flowId: 'f1', authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth' }; },
+      cancelLogin: () => { oauthMutations += 1; },
+      completeLoginCallback: async () => { oauthMutations += 1; return { state: 'completed' }; },
+      logout: () => { oauthMutations += 1; },
+      acceptTermsNow: async () => { oauthMutations += 1; return { version: 1 }; },
+    },
+    featureSettings,
+    defaultOutputDir: tmpDir,
+  });
+
+  // 1. P1-1: Direct OAuth account actions are blocked in Gateway mode (0 mutations to preserved Direct account)
+  for (const [toolName, toolArgs, opts] of [
+    ['gemini_account', { action: 'login' }, {}],
+    ['gemini_account', { action: 'cancel_login' }, {}],
+    ['gemini_account_ui_action', { action: 'login' }, { clientSupportsMcpApps: true }],
+    ['gemini_account_ui_action', { action: 'logout', expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
+    ['gemini_account_ui_action', { action: 'accept_terms', confirmed: true, expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
+    ['gemini_account_ui_action', { action: 'complete_callback', callback_url: 'http://127.0.0.1/cb' }, { clientSupportsMcpApps: true }],
+  ]) {
+    const res = await handlers.callTool(toolName, toolArgs, opts);
+    assert.equal(res.isError, true, `${toolName}(${toolArgs.action}) must be rejected in Gateway mode`);
+    assert.match(res.content[0].text, /GATEWAY_MODE_ACTIVE/);
+  }
+  assert.equal(oauthMutations, 0);
+
+  // 2. P2-2: Mixed-case API key is redacted in tier BEFORE lowercasing, and dropped from /v1/models discovery
+  const qRes = await handlers.callTool('gemini_quota', {});
+  assert.equal(qRes.isError, undefined);
+  assert.equal(JSON.stringify(qRes).toLowerCase().includes(mixedCaseSecret.toLowerCase()), false);
+  assert.deepEqual(qRes.structuredContent.gateway.models, ['gemini-neon']);
+
+  // 3. P1-2: Switching Gateway -> Direct mid-flight during gemini_quota aborts cleanly (never mixes Direct identity)
+  let unblock;
+  releaseQuotaProbe = () => new Promise((resolve) => { unblock = resolve; });
+  const inFlightQuota = handlers.callTool('gemini_quota', {});
+  while (!unblock) await new Promise((r) => setTimeout(r, 5));
+  featureSettings.setConnectionMode(CONNECTION_MODE_DIRECT);
+  unblock();
+  releaseQuotaProbe = null;
+  const raceQuotaRes = await inFlightQuota;
+  assert.equal(raceQuotaRes.isError, true);
+  assert.match(raceQuotaRes.content[0].text, /GATEWAY_ROUTE_CHANGED/);
+  assert.equal(JSON.stringify(raceQuotaRes).includes('direct-protected@example.com'), false);
+
+  // 4. P2-1 + Nit-1: Switching Gateway Type openai-compatible -> gemini-app2api on the same origin resets defaultModel to auto
+  featureSettings.setGatewayConfig({ url: server.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
+  featureSettings.setGatewayDefaultModel('claude-sonnet-4');
+  assert.equal(featureSettings.readState().gateway.defaultModel, 'claude-sonnet-4');
+  const openAiAskDef = handlers.getTools().find((tool) => tool.name === 'ask_gemini');
+  assert.doesNotMatch(openAiAskDef.description, /gemini-neon|Gemini App/i);
+
+  featureSettings.setGatewayConfig({ url: server.url, kind: GATEWAY_KIND_NATIVE, mode: CONNECTION_MODE_GATEWAY });
+  assert.equal(featureSettings.readState().gateway.defaultModel, 'auto');
+  const nativeChatRes = await handlers.callTool('ask_gemini', { prompt: 'hello native' });
+  assert.equal(nativeChatRes.isError, undefined);
+  assert.equal(seenChatModels.at(-1), 'gemini-neon', 'Switching back to gemini-app2api must not send prior third-party defaultModel');
+
+  // 5. P1-1: Corrupt settings also block Direct OAuth login/logout
+  fs.writeFileSync(settingsPath, '{corrupt', 'utf8');
+  const corruptLogin = await handlers.callTool('gemini_account', { action: 'login' });
+  assert.equal(corruptLogin.isError, true);
+  assert.match(corruptLogin.content[0].text, /SETTINGS_CORRUPT/);
+  assert.equal(oauthMutations, 0);
 });

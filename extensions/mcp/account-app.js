@@ -2527,7 +2527,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       ? (typeof gw.defaultModel === 'string' && gw.defaultModel ? gw.defaultModel : 'auto')
       : (typeof features.defaultModel === 'string' && features.defaultModel ? features.defaultModel : 'auto');
     const eligible = isGateway
-      ? (Array.isArray(gw.models) && gw.models.length > 0 ? gw.models : state.availableModels)
+      ? (Array.isArray(gw.models) && gw.models.length > 0
+          ? gw.models
+          : (gw.gatewayKind === 'openai-compatible' ? [] : state.availableModels))
       : (state.signedIn && state.tierConfirmed && state.eligibleModels.length
           ? state.eligibleModels
           : state.availableModels);
@@ -2845,6 +2847,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
             : null,
         ),
       );
+    } else if (Boolean(state.features && state.features.corrupt)) {
+      const featuresCard = renderFeaturesCard();
+      if (featuresCard) root.appendChild(featuresCard);
     } else if (!state.signedIn) {
       root.appendChild(
         el('div', { class: 'card' },

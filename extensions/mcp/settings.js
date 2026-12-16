@@ -707,12 +707,16 @@ function buildProfileRecord(overrides, defaultModel, connectionMode = CONNECTION
 }
 
 function deriveNextGatewayConfig(prevGateway, { normalizedUrl, explicitApiKey, explicitKind }) {
-  // Only carry forward an existing API key, kind, and gateway defaultModel when staying on the exact same origin
+  // Only carry forward an existing API key and kind when staying on the exact same origin
   // (scheme + hostname + port) so switching local ports or downgrading https->http never leaks credentials.
+  // Reset gateway defaultModel whenever the canonical base URL or Gateway Type changes so third-party
+  // model IDs never bleed into a gemini-app2api Gateway (or vice versa).
   const keepPrevOrigin = sameGatewayOrigin(prevGateway?.url, normalizedUrl);
+  const prevKind = prevGateway?.kind || GATEWAY_KIND_NATIVE;
   const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevOrigin ? (prevGateway?.apiKey || null) : null);
-  const nextKind = explicitKind !== undefined ? explicitKind : (keepPrevOrigin ? (prevGateway?.kind || GATEWAY_KIND_NATIVE) : GATEWAY_KIND_NATIVE);
-  const nextGwModel = keepPrevOrigin ? (prevGateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) : DEFAULT_WORKER_MODEL_AUTO;
+  const nextKind = explicitKind !== undefined ? explicitKind : (keepPrevOrigin ? prevKind : GATEWAY_KIND_NATIVE);
+  const keepPrevModel = keepPrevOrigin && prevGateway?.url === normalizedUrl && nextKind === prevKind;
+  const nextGwModel = keepPrevModel ? (prevGateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) : DEFAULT_WORKER_MODEL_AUTO;
   return { url: normalizedUrl, kind: nextKind, apiKey: nextApiKey, defaultModel: nextGwModel };
 }
 

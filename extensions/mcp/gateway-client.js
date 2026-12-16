@@ -358,9 +358,9 @@ function sanitizeStructuredPoolQuota(raw, apiKey = null) {
       const remAvg = clampPct(item.remainingPercentAvg);
       const rawRemMin = clampPct(item.remainingPercentMin);
       const cleanTier = redactGatewayCredentials(
-        item.tier.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase(),
+        item.tier.replace(/[\u0000-\u001f\u007f]+/g, '').trim(),
         apiKey,
-      ).slice(0, 32) || 'unknown';
+      ).toLowerCase().slice(0, 32) || 'unknown';
       return {
         tier: cleanTier,
         accountCount: nonNegInt(item.accountCount),
@@ -505,11 +505,14 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
         status: 502,
       });
     }
+    const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+    const lowerKey = trimmedKey.length >= 8 ? trimmedKey.toLowerCase() : '';
     const seen = new Set();
     const models = [];
     for (const item of data.data) {
       const id = typeof item?.id === 'string' ? item.id.trim() : '';
       if (!id || !SAFE_GATEWAY_MODEL_RE.test(id) || seen.has(id)) continue;
+      if (trimmedKey && (id.includes(trimmedKey) || (lowerKey && id.toLowerCase().includes(lowerKey)))) continue;
       seen.add(id);
       models.push(id);
       if (models.length >= MAX_DISCOVERED_MODELS) break;
@@ -648,6 +651,10 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       onTextDelta(content);
       streamed = true;
     }
+    const rawIncompleteReason = data?.error?.code || data?.incomplete_details?.reason || (choice?.finish_reason === 'length' ? 'length' : null);
+    const incompleteReason = typeof rawIncompleteReason === 'string' && rawIncompleteReason.trim()
+      ? sanitizeGatewayErrorMessage(rawIncompleteReason, apiKey).slice(0, 128) || null
+      : null;
     return {
       content,
       toolCalls,
@@ -657,7 +664,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       ...(data?.native_youtube ? { nativeYoutube: data.native_youtube } : {}),
       usage: data?.usage ?? null,
       incomplete,
-      incompleteReason: data?.error?.code || data?.incomplete_details?.reason || (choice?.finish_reason === 'length' ? 'length' : null),
+      incompleteReason,
       streamed,
     };
   }

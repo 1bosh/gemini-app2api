@@ -128,6 +128,9 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
       };
       return Object.freeze({
         ...tool,
+        ...(openAiCompat
+          ? { description: 'Send a prompt (with optional image/PDF attachments) to the configured OpenAI-compatible /v1 endpoint.' }
+          : {}),
         inputSchema: { ...tool.inputSchema, properties: nextProps },
       });
     }
@@ -943,6 +946,24 @@ export function createMcpToolHandlers({
     }
   }
 
+  function assertDirectAccountActionAllowed(actionName) {
+    const state = settingsStore.readState();
+    if (state.corrupt) {
+      const code = state.corruptKind === 'unsupported_version' ? 'SETTINGS_UNSUPPORTED_VERSION' : 'SETTINGS_CORRUPT';
+      throw Object.assign(
+        new Error(state.errorMessage || 'Settings file is unreadable or corrupt; reset settings before managing Google OAuth sign-in.'),
+        { code },
+      );
+    }
+    if (state.connectionMode === CONNECTION_MODE_GATEWAY) {
+      throw Object.assign(
+        new Error(`Direct Google OAuth action "${actionName}" is disabled while Gateway connection mode is active. Switch back to Direct OAuth mode first.`),
+        { code: 'GATEWAY_MODE_ACTIVE', fromGateway: true },
+      );
+    }
+    return state;
+  }
+
   function getActiveGatewayConfig() {
     const route = resolveRequestRoute();
     return route.mode === CONNECTION_MODE_GATEWAY ? route.gateway : null;
@@ -1574,9 +1595,10 @@ export function createMcpToolHandlers({
     noticeKind = 'info',
     errorMessage = null,
     includeLoginUrl = false,
+    settingsState: explicitSettingsState = null,
   } = {}) {
     const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl }) : { signedIn: false };
-    const settingsState = settingsStore.readState();
+    const settingsState = explicitSettingsState || settingsStore.readState();
     const featuresSnap = settingsStore.snapshotForUi();
     const connectionMode = settingsState.corrupt ? CONNECTION_MODE_DIRECT : settingsState.connectionMode;
     const activeGwFingerprint = gatewayConfigFingerprint(settingsState.gateway);
@@ -2306,6 +2328,7 @@ export function createMcpToolHandlers({
         );
       }
       const probe = await probeActiveGateway({ gw: route.gateway, signal, timeoutMs: reqTimeoutMs ?? 10_000 });
+      assertRouteUnchanged(route);
       const structuredContent = buildAccountStructuredState({
         gatewayProbe: probe,
         includeLoginUrl: false,
@@ -2358,16 +2381,23 @@ export function createMcpToolHandlers({
   }
 
   async function runAccountLogin({ acceptTerms = false } = {}) {
+    assertDirectAccountActionAllowed('login');
     if (typeof authManager.beginLogin !== 'function') {
       throw Object.assign(new Error(`Interactive OAuth login is unavailable. Run \`${loginCommand}\` in your terminal.`), {
         code: 'OAUTH_LOGIN_FAILED',
       });
     }
     const flow = await authManager.beginLogin({ acceptTerms: acceptTerms === true });
+    const afterState = settingsStore.readState();
+    if (afterState.corrupt || afterState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      authManager.cancelLogin?.(flow?.flowId);
+      assertDirectAccountActionAllowed('login');
+    }
     const structuredContent = buildAccountStructuredState({
       notice: 'Google OAuth sign-in ready. Click "Open Google Sign-In" or "Copy Link" to continue in your browser.',
       noticeKind: 'info',
       includeLoginUrl: true,
+      settingsState: afterState,
     });
     structuredContent.pendingLogin = flow;
     return {
@@ -2393,11 +2423,13 @@ export function createMcpToolHandlers({
     }
 
     if (action === 'cancel_login') {
+      const directState = assertDirectAccountActionAllowed('cancel_login');
       const flowId = typeof args?.flow_id === 'string' && args.flow_id.trim() ? args.flow_id.trim() : undefined;
       authManager.cancelLogin?.(flowId);
       const structuredContent = buildAccountStructuredState({
         notice: 'Pending Google sign-in cancelled.',
         noticeKind: 'info',
+        settingsState: directState,
       });
       return {
         content: [{ type: 'text', text: 'Pending Google Gemini sign-in cancelled.' }],
@@ -2412,6 +2444,7 @@ export function createMcpToolHandlers({
       const structuredContent = buildAccountStructuredState({
         errorMessage: msg,
         includeLoginUrl: false,
+        settingsState,
       });
       return {
         content: [{ type: 'text', text: `[${code}] ${msg}` }],
@@ -2421,22 +2454,26 @@ export function createMcpToolHandlers({
 
     if (settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
       const configured = Boolean(settingsState.gateway?.url);
-      const wantProbe = configured && (action === 'refresh_quota' || args?.refresh_quota === true || Object.keys(args || {}).length === 0);
+      const route = configured ? resolveRequestRoute(settingsState) : null;
+      const wantProbe = Boolean(route) && (action === 'refresh_quota' || args?.refresh_quota === true || Object.keys(args || {}).length === 0);
       let gatewayProbe;
       let gatewayError = null;
       if (wantProbe) {
         try {
-          gatewayProbe = await probeActiveGateway({ signal, timeoutMs: 10_000 });
+          gatewayProbe = await probeActiveGateway({ gw: route.gateway, signal, timeoutMs: 10_000 });
         } catch (err) {
           if (signal?.aborted) throw err;
           gatewayProbe = undefined;
           gatewayError = formatFriendlyMcpError(err, loginCommand);
         }
+        assertRouteUnchanged(route);
       }
+      const afterGwState = settingsStore.readState();
       const structuredContent = buildAccountStructuredState({
         ...(gatewayProbe !== undefined ? { gatewayProbe } : {}),
         gatewayError,
         includeLoginUrl: false,
+        settingsState: afterGwState,
       });
       const gw = structuredContent.gateway;
       const summaryText = !gw.configured
@@ -2682,6 +2719,7 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'accept_terms') {
+      assertDirectAccountActionAllowed('accept_terms');
       if (args?.confirmed !== true) {
         throw Object.assign(new Error('Explicit user confirmation (`confirmed: true`) is required to accept Gemini Terms of Service.'), {
           code: 'INVALID_TOS_CONSENT',
@@ -2770,15 +2808,18 @@ export function createMcpToolHandlers({
       return await runAccountLogin({ acceptTerms: args?.accept_terms === true });
     }
     if (action === 'cancel_login') {
+      const directState = assertDirectAccountActionAllowed('cancel_login');
       const flowId = typeof args?.flow_id === 'string' && args.flow_id.trim() ? args.flow_id.trim() : undefined;
       authManager.cancelLogin?.(flowId);
       const structuredContent = buildAccountStructuredState({
         notice: 'Pending Google sign-in cancelled.',
         noticeKind: 'info',
+        settingsState: directState,
       });
       return { content: [{ type: 'text', text: 'Pending Google Gemini sign-in cancelled.' }], structuredContent };
     }
     if (action === 'complete_callback') {
+      assertDirectAccountActionAllowed('complete_callback');
       if (typeof authManager.completeLoginCallback !== 'function') {
         throw Object.assign(new Error('Interactive OAuth callback completion is unavailable.'), {
           code: 'OAUTH_LOGIN_FAILED',
@@ -2807,6 +2848,18 @@ export function createMcpToolHandlers({
       } catch (err) {
         if (!signal?.aborted) quotaError = formatFriendlyMcpError(err, loginCommand);
       }
+      const afterState = settingsStore.readState();
+      if (afterState.corrupt || afterState.connectionMode === CONNECTION_MODE_GATEWAY) {
+        const structuredContent = buildAccountStructuredState({
+          notice: 'Google OAuth sign-in completed in the background.',
+          noticeKind: 'ok',
+          settingsState: afterState,
+        });
+        return {
+          content: [{ type: 'text', text: 'Google OAuth sign-in completed.' }],
+          structuredContent,
+        };
+      }
       const stAfterLogin = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : {};
       const signedInNotice = stAfterLogin.accountEmail
         ? `Signed in to Google Gemini as ${stAfterLogin.accountEmail}.`
@@ -2817,6 +2870,7 @@ export function createMcpToolHandlers({
         quotaErrorEpoch: stAfterLogin.accountEpoch,
         notice: signedInNotice,
         noticeKind: 'ok',
+        settingsState: afterState,
       });
       return {
         content: [{ type: 'text', text: `${signedInNotice} (${structuredContent.tierLabel}).` }],
@@ -2824,6 +2878,7 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'logout') {
+      assertDirectAccountActionAllowed('logout');
       if (
         args?.expected_server_instance_id !== undefined &&
         args.expected_server_instance_id !== serverInstanceId
