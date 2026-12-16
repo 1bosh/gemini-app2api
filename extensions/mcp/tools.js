@@ -80,6 +80,16 @@ import { createGatewayClient } from './gateway-client.js';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
+const OPENAI_COMPAT_UNSUPPORTED_TOOLS = Object.freeze(
+  new Set(['gemini_search', 'gemini_youtube', 'gemini_generate_music', 'gemini_generate_video']),
+);
+const ASPECT_RATIO_TO_OPENAI_SIZE = Object.freeze({
+  '1:1': '1024x1024',
+  '3:2': '1536x1024',
+  '2:3': '1024x1536',
+  '16:9': '1792x1024',
+  '9:16': '1024x1792',
+});
 
 const ACCOUNT_UI_META = Object.freeze({
   ui: { resourceUri: ACCOUNT_APP_URI },
@@ -794,15 +804,28 @@ export function createMcpToolHandlers({
     includeYoutube: true,
     gatewayMode: true,
   });
+  function isOpenAiCompatGatewayActive(state = settingsStore.readState()) {
+    return Boolean(
+      !state.corrupt &&
+      state.connectionMode === CONNECTION_MODE_GATEWAY &&
+      state.gateway?.kind === GATEWAY_KIND_OPENAI,
+    );
+  }
   function getTools() {
     const state = settingsStore.readState();
-    const list = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY ? gatewayTools : directTools;
-    return list.filter((tool) => settingsStore.isToolEnabled(tool.name, state));
+    const isGw = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY;
+    const isOpenAiOnly = isOpenAiCompatGatewayActive(state);
+    const list = isGw ? gatewayTools : directTools;
+    return list.filter((tool) => {
+      if (isOpenAiOnly && OPENAI_COMPAT_UNSUPPORTED_TOOLS.has(tool.name)) return false;
+      return settingsStore.isToolEnabled(tool.name, state);
+    });
   }
   function enabledToolsSignature() {
     const state = settingsStore.readState();
     const mode = !state.corrupt && state.connectionMode === CONNECTION_MODE_GATEWAY ? CONNECTION_MODE_GATEWAY : CONNECTION_MODE_DIRECT;
-    return `${mode}:${getTools().map((tool) => tool.name).join(',')}`;
+    const kind = mode === CONNECTION_MODE_GATEWAY ? (state.gateway?.kind || GATEWAY_KIND_NATIVE) : 'direct';
+    return `${mode}:${kind}:${getTools().map((tool) => tool.name).join(',')}`;
   }
   function onToolsChanged(listener) {
     if (typeof listener !== 'function') return () => {};
@@ -1496,13 +1519,19 @@ export function createMcpToolHandlers({
         },
       );
       const refDataUrls = toDataUrlList(normalized.images);
+      const isOpenAiOnly = gw.kind === GATEWAY_KIND_OPENAI;
+      const mappedSize = isOpenAiOnly && normalized.aspectRatio && Object.hasOwn(ASPECT_RATIO_TO_OPENAI_SIZE, normalized.aspectRatio)
+        ? ASPECT_RATIO_TO_OPENAI_SIZE[normalized.aspectRatio]
+        : null;
       const generated = await gatewayClient.runImageGeneration({
         url: gw.url,
         apiKey: gw.apiKey,
         body: {
           prompt: normalized.prompt,
           ...(explicitModel ? { model: normalized.model } : {}),
-          ...(normalized.aspectRatio ? { aspect_ratio: normalized.aspectRatio } : {}),
+          ...(isOpenAiOnly
+            ? (mappedSize ? { size: mappedSize } : {})
+            : (normalized.aspectRatio ? { aspect_ratio: normalized.aspectRatio } : {})),
           response_format: 'b64_json',
           ...(refDataUrls.length ? { images: refDataUrls } : {}),
         },
@@ -2349,8 +2378,10 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'clear_gateway_config') {
+      const beforeSig = enabledToolsSignature();
       lastGatewayProbe = null;
       settingsStore.clearGatewayConfig({ resetModeToDirect: false });
+      if (enabledToolsSignature() !== beforeSig) emitToolsChanged();
       const structuredContent = buildAccountStructuredState({
         gatewayProbe: null,
         notice: 'Gateway configuration cleared.',
@@ -2636,6 +2667,17 @@ export function createMcpToolHandlers({
     try {
       const disabled = featureDisabledResult(name);
       if (disabled) return disabled;
+      if (isOpenAiCompatGatewayActive() && OPENAI_COMPAT_UNSUPPORTED_TOOLS.has(name)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `[GATEWAY_UNSUPPORTED_ENDPOINT] Tool \`${name}\` requires Direct OAuth or a gemini-app2api Gateway; it is unavailable in OpenAI /v1 endpoint mode.`,
+            },
+          ],
+        };
+      }
       if (name === 'ask_gemini') return await handleAskGemini(args, { signal });
       if (name === 'gemini_search') return await handleGeminiSearch(args, { signal });
       if (name === 'gemini_youtube') return await handleGeminiYoutube(args, { signal });

@@ -471,6 +471,14 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
       }));
       return;
     }
+    if (req.method === 'POST' && req.url === '/v1/images/generations') {
+      seenBodies.push({ __endpoint: 'images', ...jsonBody });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [{ b64_json: TINY_PNG.toString('base64') }],
+      }));
+      return;
+    }
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { code: 'ENDPOINT_NOT_FOUND', message: 'Not found' } }));
   });
@@ -762,7 +770,15 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
   const thirdPartyGw = await startMockGateway((req, res, { jsonBody }) => {
     if (req.url === '/mcp') {
       mcpCalls += 1;
-      res.writeHead(404, { 'Content-Type': 'application/json' });
+      if (req.method === 'POST' && req.url === '/v1/images/generations') {
+      seenBodies.push({ __endpoint: 'images', ...jsonBody });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [{ b64_json: TINY_PNG.toString('base64') }],
+      }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'Not found' } }));
       return;
     }
@@ -783,6 +799,14 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
       res.end(JSON.stringify({
         model: jsonBody.model,
         choices: [{ message: { content: `Third-party reply from ${jsonBody.model}` } }],
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/images/generations') {
+      seenBodies.push({ __endpoint: 'images', ...jsonBody });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [{ b64_json: TINY_PNG.toString('base64') }],
       }));
       return;
     }
@@ -835,18 +859,43 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
   assert.equal(workerAsk.isError, undefined);
   assert.equal(workerAsk.content[0].text, 'Third-party reply from claude-sonnet-4');
 
-  // 4. gemini_search and gemini_youtube fail fast without burning a paid completion in OpenAI /v1 mode
+  // 4. OpenAI /v1 mode hides Gemini-only tools from tools/list and blocks direct calls without hitting the gateway
+  let listChanged = 0;
+  handlers.onToolsChanged(() => { listChanged += 1; });
+  assert.deepEqual(
+    handlers.getTools().map((tool) => tool.name),
+    ['ask_gemini', 'gemini_generate_image', 'gemini_quota', 'gemini_account', 'gemini_account_ui_action'],
+  );
   const bodiesBeforeNative = seenBodies.length;
-  const searchFailRes = await handlers.callTool('gemini_search', { query: 'test search' });
-  assert.equal(searchFailRes.isError, true);
-  assert.match(searchFailRes.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
-  const ytFailRes = await handlers.callTool('gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
-  assert.equal(ytFailRes.isError, true);
-  assert.match(ytFailRes.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
-  assert.equal(seenBodies.length, bodiesBeforeNative, 'Must not waste an upstream completion in OpenAI /v1 mode');
+  for (const [toolName, toolArgs] of [
+    ['gemini_search', { query: 'test search' }],
+    ['gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
+    ['gemini_generate_music', { prompt: 'lofi beat' }],
+    ['gemini_generate_video', { prompt: 'ocean waves' }],
+  ]) {
+    const blocked = await handlers.callTool(toolName, toolArgs);
+    assert.equal(blocked.isError, true, `${toolName} must fail closed in OpenAI /v1 mode`);
+    assert.match(blocked.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
+  }
+  assert.equal(seenBodies.length, bodiesBeforeNative, 'Must not waste upstream calls on Gemini-only tools in OpenAI /v1 mode');
 
-  // 5. Conversely, explicit gemini-app2api kind keeps gatewayKind='gemini-app2api' even if /mcp returns 404 (e.g. /v1-only reverse proxy)
-  // and surfaces a helpful hint without overriding the user's explicit choice
+  // 4b. gemini_generate_image in OpenAI /v1 mode maps aspect_ratio -> standard OpenAI `size` and omits `aspect_ratio`
+  const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-openai-img-'));
+  t.after(() => fs.rmSync(imgDir, { recursive: true, force: true }));
+  const openAiImgOut = path.join(imgDir, 'openai.png');
+  const openAiImg = await handlers.callTool('gemini_generate_image', {
+    prompt: 'A minimalist icon',
+    aspect_ratio: '16:9',
+    output_path: openAiImgOut,
+  });
+  assert.equal(openAiImg.isError, undefined);
+  assert.equal(fs.existsSync(openAiImgOut), true);
+  assert.equal(seenBodies.at(-1).__endpoint, 'images');
+  assert.equal(seenBodies.at(-1).size, '1792x1024');
+  assert.equal(seenBodies.at(-1).aspect_ratio, undefined);
+
+  // 5. Switching back to explicit gemini-app2api emits tools/list_changed, restores all Gemini tools,
+  // and keeps gatewayKind='gemini-app2api' even if /mcp returns 404 (e.g. /v1-only reverse proxy)
   const nativeProxySave = await handlers.callTool(
     'gemini_account_ui_action',
     {
@@ -857,6 +906,8 @@ test('Explicit OpenAI /v1 Gateway kind skips /mcp completely, omits thinking_lev
     },
     { clientSupportsMcpApps: true },
   );
+  assert.equal(listChanged, 1, 'Switching openai-compatible -> gemini-app2api must emit tools/list_changed');
+  assert.equal(handlers.getTools().some((tool) => tool.name === 'gemini_generate_video'), true);
   assert.equal(nativeProxySave.structuredContent.gateway.gatewayKind, GATEWAY_KIND_NATIVE);
   assert.match(nativeProxySave.structuredContent.gateway.mcpNote || '', /OpenAI \/v1/);
   assert.equal(mcpCalls, 1);
@@ -1028,7 +1079,13 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
       profile: 'antigravity',
       corrupt: false,
       defaultModel: 'auto',
-      items: [],
+      items: [
+        { id: 'image', toolName: 'gemini_generate_image', label: 'Image', description: '', enabled: true },
+        { id: 'music', toolName: 'gemini_generate_music', label: 'Music', description: '', enabled: true },
+        { id: 'video', toolName: 'gemini_generate_video', label: 'Video', description: '', enabled: true },
+        { id: 'search', toolName: 'gemini_search', label: 'Search', description: '', enabled: true },
+        { id: 'youtube', toolName: 'gemini_youtube', label: 'YouTube', description: '', enabled: false },
+      ],
     },
     ...(notice ? { notice, noticeKind: 'ok' } : {}),
   });
@@ -1175,7 +1232,8 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(toolCalls.length, callsBeforeFocus, 'Auto-refresh must pause while Gateway inputs are dirty');
 
-  // 6. Switching explicit Gateway Type to OpenAI /v1 and saving sends gateway_kind='openai-compatible' and renders Endpoint card
+  // 6. Switching explicit Gateway Type to OpenAI /v1 and saving sends gateway_kind='openai-compatible',
+  // renders Endpoint card, and restricts Tool Routing to ONLY image generation
   const openAiKindBtn = root.querySelector('[data-role="gateway-kind-btn"][data-kind="openai-compatible"]');
   assert.ok(openAiKindBtn, 'Expected OpenAI /v1 Gateway Type button');
   openAiKindBtn.click();
@@ -1187,6 +1245,11 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(openAiSaveCall.arguments.gateway_kind, 'openai-compatible');
   assert.match(root.textContent, /端點狀態與模型/);
   assert.match(root.textContent, /OpenAI \/v1 相容端點/);
+  assert.ok(root.querySelector('[data-feature="image"]'), 'OpenAI /v1 mode should keep image toggle');
+  assert.equal(root.querySelector('[data-feature="music"]'), null, 'OpenAI /v1 mode must hide music toggle');
+  assert.equal(root.querySelector('[data-feature="video"]'), null, 'OpenAI /v1 mode must hide video toggle');
+  assert.equal(root.querySelector('[data-feature="search"]'), null, 'OpenAI /v1 mode must hide search toggle');
+  assert.equal(root.querySelector('[data-feature="youtube"]'), null, 'OpenAI /v1 mode must hide youtube toggle');
 
   // Clean up timers via teardown
   winListeners.get('pagehide')?.();

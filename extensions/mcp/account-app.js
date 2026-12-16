@@ -538,6 +538,21 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '端點狀態與模型',
     'zh-CN': '端点状态与模型',
   }),
+  featureImageLabelOpenAi: Object.freeze({
+    en: 'Image Generation (/v1/images/generations)',
+    'zh-HK': '圖片生成（/v1/images/generations）',
+    'zh-CN': '图片生成（/v1/images/generations）',
+  }),
+  featureImageDescOpenAi: Object.freeze({
+    en: 'Route image generation to this OpenAI /v1 endpoint; turn off if your gateway is text-only to use the built-in image generator.',
+    'zh-HK': '將圖片生成轉發至此 OpenAI /v1 端點；若此端點僅支援純文字對話，關閉後將自動改回內建生圖工具。',
+    'zh-CN': '将生图请求转发至此 OpenAI /v1 端点；若该端点仅支持纯文本对话，关闭后将自动改回内置生图工具。',
+  }),
+  toolRoutingFootOpenAi: Object.freeze({
+    en: 'OpenAI /v1 mode exposes only Worker subagent chat and optional image generation. Switch to gemini-app2api or Direct OAuth for Search, YouTube, Music, and Video.',
+    'zh-HK': 'OpenAI /v1 模式僅提供 Worker 子代理對話與選用圖片生成；搜尋、YouTube、音樂與影片功能請切換至 gemini-app2api 或直連 OAuth。',
+    'zh-CN': 'OpenAI /v1 模式仅提供 Worker 子代理对话与可选图片生成；搜索、YouTube、音乐与视频功能请切换至 gemini-app2api 或直连 OAuth。',
+  }),
   gatewayOpenAiCompatNote: Object.freeze({
     en: 'Connected as an OpenAI-compatible /v1 endpoint (supports ask & Worker subagent, plus compatible /v1/images/generations). Pool quota, Search, YouTube, Music, and Video require a gemini-app2api Gateway.',
     'zh-HK': '目前已連線為 OpenAI /v1 相容端點（支援對話、Worker 子代理及相容之圖片生成）。帳號池額度、搜尋、YouTube、音樂與影片功能須連線至 gemini-app2api Gateway。',
@@ -2546,13 +2561,22 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function renderFeaturesCard() {
     const features = state.features;
     if (!features || !Array.isArray(features.items)) return null;
-    const toggleItems = features.items.filter((item) => item && item.id !== 'worker');
+    const isOpenAiOnly = state.connectionMode === 'gateway' && state.gatewayKindInput === 'openai-compatible';
+    const toggleItems = features.items.filter((item) => {
+      if (!item || item.id === 'worker') return false;
+      if (isOpenAiOnly) return item.id === 'image';
+      return true;
+    });
     if (!toggleItems.length) return null;
     const rows = toggleItems.map((item) => {
       const checked = Boolean(item.enabled);
       const keys = FEATURE_I18N_KEYS[item.id];
-      const featureLabel = keys ? t(keys[0]) : String(item.label || item.id);
-      const featureDesc = keys ? t(keys[1]) : String(item.description || '');
+      const featureLabel = isOpenAiOnly && item.id === 'image'
+        ? t('featureImageLabelOpenAi')
+        : (keys ? t(keys[0]) : String(item.label || item.id));
+      const featureDesc = isOpenAiOnly && item.id === 'image'
+        ? t('featureImageDescOpenAi')
+        : (keys ? t(keys[1]) : String(item.description || ''));
       const toggle = el('button', {
         type: 'button',
         class: 'switch',
@@ -2586,7 +2610,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           )
         : null,
       el('div', { class: 'feature-list' }, ...rows),
-      el('div', { class: 'subtitle' }, t('toolRoutingFoot')),
+      el('div', { class: 'subtitle' }, isOpenAiOnly ? t('toolRoutingFootOpenAi') : t('toolRoutingFoot')),
     );
   }
 
