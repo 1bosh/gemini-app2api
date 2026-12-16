@@ -178,6 +178,13 @@ function parseIPv6Words(bareHost) {
   ];
   return groups.length === 8 ? groups.map((g) => parseInt(g, 16)) : null;
 }
+/** Parse optional GATEWAY_CHAT_STREAM_THOUGHTS ('0' or '1'; default false). */
+export function parseChatStreamThoughtsEnv(value) {
+  if (value === undefined || value === null || value === "") return false;
+  if (value === "0") return false;
+  if (value === "1") return true;
+  throw fault("INVALID_CHAT_STREAM_THOUGHTS", 400);
+}
 /** Parse optional GATEWAY_ALLOWED_PROBE_HOSTS (comma-separated string or array of host[:port]). */
 export function parseProbeHosts(value) {
   if (value === undefined || value === null || value === "")
@@ -399,8 +406,12 @@ export function createGateway({
   downgradeBackoffScheduleMs = DEFAULT_DOWNGRADE_BACKOFF_SCHEDULE_MS,
   downgradeBackoffJitter = 0.15,
   nativeSearchMaxPromptBytes = undefined,
+  chatStreamThoughts = false,
 } = {}) {
   if (!store) throw new TypeError("store required");
+  if (typeof chatStreamThoughts !== "boolean") {
+    throw fault("INVALID_CHAT_STREAM_THOUGHTS", 400);
+  }
   const effectiveNativeSearchMaxPromptBytes = resolveNativeSearchMaxPromptBytes(
     nativeSearchMaxPromptBytes ?? process.env.GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES,
   );
@@ -783,12 +794,22 @@ export function createGateway({
         }
         let attemptTiming = null;
         try { attemptTiming = requestTimings.startAttempt(); } catch {}
+        const includeThoughts = Boolean(
+          chatStreamThoughts &&
+          route === "chat" &&
+          !playground &&
+          !mcp &&
+          !accountTestId &&
+          !canonical.native_search &&
+          !canonical.native_youtube,
+        );
         const baseTurnOptions = {
           ...context,
           timeoutMs: settings.timeoutMs,
           preNormalized: true,
           nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
           incrementalOutput: true,
+          includeThoughts,
           deferToolCalls: true,
           outputMode: outputStreaming ? 'stream' : 'buffered',
           getOutputCommitState: delivery.outputCommitState,

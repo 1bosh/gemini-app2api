@@ -203,6 +203,7 @@ export function createOpenCodeFetch({
   keepaliveMs = KEEPALIVE_INTERVAL_MS,
   sseHighWaterBytes = DEFAULT_SSE_HIGH_WATER_BYTES,
   sseMaxBufferedBytes = DEFAULT_SSE_MAX_BUFFERED_BYTES,
+  streamThoughts = false,
 } = {}) {
   if (typeof resolveAccessToken !== 'function') {
     throw new TypeError('resolveAccessToken is required');
@@ -292,6 +293,7 @@ export function createOpenCodeFetch({
       try {
         return await provider.runTurn('opencode-session', payload, onDelta, {
           incrementalOutput: Boolean(payload.stream),
+          includeThoughts: Boolean(streamThoughts),
           deferToolCalls: true,
           signal,
           recoveryCode,
@@ -304,7 +306,10 @@ export function createOpenCodeFetch({
           err.message = `Gemini turn timed out during ${err.nativeEvidence.phase}.`;
         }
         const commitState = getOutputCommitState();
-        const committed = commitState.publishedBytes > 0 || commitState.toolCallCount > 0;
+        const committed =
+          commitState.publishedBytes > 0 ||
+          commitState.toolCallCount > 0 ||
+          commitState.streamCommitted === true;
         if (!committed && !signal?.aborted) {
           if ((err?.code === 'NATIVE_PERMISSION_OR_AUTH' || err?.code === 'NATIVE_AUTH_REJECTED') && !authRefreshed) {
             authRefreshed = true;
@@ -367,11 +372,13 @@ export function createOpenCodeFetch({
           requestedModel,
           signal: callerSignal,
           onDelta: () => {},
-          getOutputCommitState: () => ({ publishedBytes: 0, toolCallCount: 0 }),
+          getOutputCommitState: () => ({ publishedBytes: 0, toolCallCount: 0, streamCommitted: false }),
           onModelResolved: (m) => { effectiveModel = m; },
         });
         const outputBytes = Buffer.byteLength(
-          (result.content || '') + (result.calls?.length ? JSON.stringify(result.calls) : ''),
+          (result.reasoning_content || '') +
+            (result.content || '') +
+            (result.calls?.length ? JSON.stringify(result.calls) : ''),
           'utf8',
         );
         const usage = estimateUsage({ promptChars, imageCount, outputBytes });
@@ -379,6 +386,9 @@ export function createOpenCodeFetch({
         const message = {
           role: 'assistant',
           content: result.calls?.length && !result.content ? null : (result.content || ''),
+          ...(typeof result.reasoning_content === 'string' && result.reasoning_content.length > 0
+            ? { reasoning_content: result.reasoning_content }
+            : {}),
           ...(result.calls?.length ? { tool_calls: result.calls } : {}),
           ...(result.annotations?.length ? { annotations: toChatAnnotations(result.annotations) } : {}),
         };
@@ -445,6 +455,7 @@ export function createOpenCodeFetch({
     let streamError = null;
     let drainWaiters = [];
     let publishedBytes = 0;
+    let publishedThoughtBytes = 0;
     let toolCallCount = 0;
     let sentRole = false;
     let emittedAny = false;
@@ -641,11 +652,23 @@ export function createOpenCodeFetch({
           rawBody,
           requestedModel,
           signal: streamAbort.signal,
-          getOutputCommitState: () => ({ publishedBytes, toolCallCount }),
+          getOutputCommitState: () => ({ publishedBytes, toolCallCount, streamCommitted: sentRole }),
           onModelResolved: (m) => { effectiveModel = m; },
           onDelta: async (ev) => {
             if (!ev || typeof ev !== 'object') return;
-            if (ev.reset && !emittedAny) return;
+            if (ev.reset) {
+              if (!emittedAny && !sentRole) return;
+              throw Object.assign(
+                new Error('Upstream stream reset after output already started'),
+                { code: 'NON_MONOTONIC_NATIVE_RESPONSE' },
+              );
+            }
+            if (streamThoughts && typeof ev.reasoning_content === 'string' && ev.reasoning_content.length > 0) {
+              ensureRoleSent();
+              emittedAny = true;
+              publishedThoughtBytes += Buffer.byteLength(ev.reasoning_content, 'utf8');
+              await sendDeltaChunk({ reasoning_content: ev.reasoning_content }, null);
+            }
             if (typeof ev.content === 'string' && ev.content.length > 0) {
               ensureRoleSent();
               emittedAny = true;
@@ -667,7 +690,7 @@ export function createOpenCodeFetch({
         const annotations = result.annotations?.length ? toChatAnnotations(result.annotations) : null;
         await sendDeltaChunk(annotations ? { annotations } : {}, finishReason);
         if (includeUsage) {
-          const usage = estimateUsage({ promptChars, imageCount, outputBytes: publishedBytes });
+          const usage = estimateUsage({ promptChars, imageCount, outputBytes: publishedBytes + publishedThoughtBytes });
           await sendUsageChunk(usage);
         }
         await pushSse('data: [DONE]\n\n');
@@ -701,7 +724,7 @@ export function createOpenCodeFetch({
           ) {
             await sendDeltaChunk({}, toolCallCount > 0 ? 'tool_calls' : 'stop', { incomplete: true });
             if (includeUsage) {
-              const usage = estimateUsage({ promptChars, imageCount, outputBytes: publishedBytes });
+              const usage = estimateUsage({ promptChars, imageCount, outputBytes: publishedBytes + publishedThoughtBytes });
               await sendUsageChunk(usage);
             }
             await pushSse('data: [DONE]\n\n');

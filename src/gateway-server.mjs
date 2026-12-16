@@ -11,7 +11,7 @@ import {
   parseDowngradeBackoffRetriesEnv,
   fault,
 } from "./gateway/state.mjs";
-import { createGateway, parseProbeHosts } from "./gateway/app.mjs";
+import { createGateway, parseProbeHosts, parseChatStreamThoughtsEnv } from "./gateway/app.mjs";
 import { resolveNativeSearchMaxPromptBytes } from "./openai-contract.mjs";
 import { loadLocalEnvironment } from "./gateway/environment.mjs";
 import { parseRoutingAccountIds } from './gateway/routing-policy.mjs';
@@ -120,6 +120,7 @@ try {
   if (emptyFailover !== undefined && !["0", "1"].includes(emptyFailover)) throw fault("INVALID_EMPTY_RESPONSE_FAILOVER");
   const automaticRecovery = process.env.GATEWAY_AUTOMATIC_RECOVERY;
   if (automaticRecovery !== undefined && !['0', '1'].includes(automaticRecovery)) throw fault('INVALID_AUTOMATIC_RECOVERY');
+  const chatStreamThoughts = parseChatStreamThoughtsEnv(process.env.GATEWAY_CHAT_STREAM_THOUGHTS);
   store.ensureInitialized();
   app = createGateway({
     store,
@@ -134,6 +135,7 @@ try {
     callbackPort,
     callbackHost,
     nativeSearchMaxPromptBytes,
+    chatStreamThoughts,
   });
   const origin = await app.listen(settings);
   let stopping = false;

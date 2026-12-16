@@ -13,7 +13,7 @@ import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.m
 import { resolveOAuthConfig } from '../pi/auth.js';
 import { PROVIDER_ID, PROVIDER_NAME, buildOpenCodeV2Models, isModelExcludedForTier } from './models.js';
 import { createOpenCodeFetch } from './fetch.js';
-import { resolveOpenCodeAcceptTerms } from './auth.js';
+import { resolveOpenCodeAcceptTerms, resolveOpenCodeStreamThoughts } from './auth.js';
 
 export const OPENCODE_V2_PLUGIN_ID = 'opencode-gemini-app';
 export const OPENCODE_V2_OAUTH_METHOD_ID = 'google-gemini-oauth';
@@ -419,6 +419,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
   const {
     env = process.env,
     acceptTerms = resolveOpenCodeAcceptTerms(env),
+    streamThoughts = resolveOpenCodeStreamThoughts(env),
     startLoopbackLogin = defaultStartLoopbackLogin,
     refreshNativeCredential = defaultRefreshNativeCredential,
     acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
@@ -805,6 +806,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
         getSubscriptionTier: () => activeTier,
         ...(openTurn ? { openTurn } : {}),
         ...(uploadImages ? { uploadImages } : {}),
+        streamThoughts: Boolean(streamThoughts),
         timeoutMs,
       });
 

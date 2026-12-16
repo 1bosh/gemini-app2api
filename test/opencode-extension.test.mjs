@@ -2397,3 +2397,195 @@ test('OpenCode review regressions: decoupled shared refresh cancellation, post-p
   assert.equal(level4Res.status, 200);
   assert.deepEqual(seenLevels, [1, 1]);
 });
+
+test('OpenCode V1 & V2 opt-in thought streaming: default OFF preserves retry; provider.options.streamThoughts and GEMINI_OPENCODE_STREAM_THOUGHTS emit reasoning_content', async () => {
+  const makeThoughtFrame = ({ thought = null, text = null, complete = false, mode = 3, thinking = 2 } = {}) =>
+    m(
+      1003,
+      m(
+        1,
+        Buffer.concat([
+          m(
+            1,
+            Buffer.concat([
+              m(1, Buffer.from('resp-oc-think')),
+              ...(text !== null ? [m(2, m(1, Buffer.from(text)))] : []),
+              ...(thought !== null ? [m(12, m(1, Buffer.from(thought)))] : []),
+            ]),
+          ),
+          v(9, Number(complete)),
+          m(30, Buffer.from('Used 4 Neon High model')),
+          v(41, mode),
+          v(42, thinking),
+        ]),
+      ),
+    );
+
+  // 1. Default OFF: omits reasoning_content and preserves thoughts_only retry.
+  let offAttempts = 0;
+  const offFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-oc-off', subscriptionTier: 'pro' }),
+    openTurn: () => {
+      offAttempts++;
+      const a = offAttempts;
+      return {
+        cancel() {},
+        events: (async function* () {
+          if (a === 1) {
+            yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'Only thoughts', complete: true }) };
+            yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+            return;
+          }
+          yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'Hidden thought', text: 'Recovered OC', complete: true }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const offRes = await offFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(offRes.status, 200);
+  const offWire = await offRes.text();
+  assert.equal(offAttempts, 2);
+  assert.equal(offWire.includes('reasoning_content'), false);
+  assert.equal(offWire.includes('Recovered OC'), true);
+
+  // 2. V1 plugin loader honors provider.options.streamThoughts (both true and false override over env).
+  const v1PluginFactory = createGeminiAppOpenCodePlugin({
+    env: { GEMINI_OPENCODE_STREAM_THOUGHTS: '1' },
+    fetchGoogleSubscription: async () => ({ payload: v(21, 3) }),
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'OC step 1.', complete: false }) };
+        yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'OC step 1. Step 2.', text: 'OC answer.', complete: true }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  const v1Plugin = await v1PluginFactory({});
+  const getAuth = async () => ({ type: 'oauth', refresh: 'r-oc-think', access: 'a-oc-think', expires: Date.now() + 600_000 });
+
+  // Enabled via env
+  const loadedOn = await v1Plugin.auth.loader(getAuth, { options: {} });
+  const sseRes = await loadedOn.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      stream: true,
+      stream_options: { include_usage: true },
+      messages: [{ role: 'user', content: 'think' }],
+    }),
+  });
+  assert.equal(sseRes.status, 200);
+  const sseChunks = (await sseRes.text())
+    .split('\n')
+    .filter((l) => l.startsWith('data: {'))
+    .map((l) => JSON.parse(l.slice(6)));
+  assert.deepEqual(
+    sseChunks.map((c) => c.choices?.[0]?.delta?.reasoning_content).filter(Boolean),
+    ['OC step 1.', ' Step 2.'],
+  );
+  assert.deepEqual(
+    sseChunks.map((c) => c.choices?.[0]?.delta?.content).filter(Boolean),
+    ['OC answer.'],
+  );
+  const usageChunk = sseChunks.find((c) => c.usage && c.choices.length === 0);
+  assert.ok(usageChunk.usage.completion_tokens >= 7, 'OpenCode SSE usage must include thought bytes');
+
+  // Non-streaming JSON also includes message.reasoning_content
+  const jsonRes = await loadedOn.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
+  });
+  assert.equal(jsonRes.status, 200);
+  const jsonBody = await jsonRes.json();
+  assert.equal(jsonBody.choices[0].message.reasoning_content, 'OC step 1. Step 2.');
+  assert.equal(jsonBody.choices[0].message.content, 'OC answer.');
+
+  // Explicit provider.options.streamThoughts: false overrides env var!
+  const loadedExplicitOff = await v1Plugin.auth.loader(getAuth, { options: { streamThoughts: false } });
+  const explicitOffRes = await loadedExplicitOff.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
+  });
+  assert.equal(explicitOffRes.status, 200);
+  const explicitOffBody = await explicitOffRes.json();
+  assert.equal(Object.hasOwn(explicitOffBody.choices[0].message, 'reasoning_content'), false);
+
+  // 3. Post-thought drop in OpenCode SSE must NOT retry and must NOT emit finish_reason: 'stop'.
+  let dropAttempts = 0;
+  const dropFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-oc-drop', subscriptionTier: 'pro' }),
+    streamThoughts: true,
+    openTurn: () => {
+      dropAttempts++;
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'Thought before drop', complete: false }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const dropRes = await dropFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: true, messages: [{ role: 'user', content: 'drop' }] }),
+  });
+  assert.equal(dropRes.status, 200);
+  const dropWire = await dropRes.text();
+  assert.equal(dropAttempts, 1);
+  assert.equal(dropWire.includes('"finish_reason":"stop"'), false);
+  assert.equal(dropWire.includes('"incomplete":true'), true);
+  assert.equal(dropWire.includes('INCOMPLETE_NATIVE_RESPONSE'), true);
+
+  // 4. OpenCode V2 honors GEMINI_OPENCODE_STREAM_THOUGHTS=1 through the loopback bridge.
+  const v2Plugin = createGeminiAppOpenCodeV2Plugin({
+    env: { GEMINI_OPENCODE_STREAM_THOUGHTS: '1' },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'V2 thought', text: 'V2 answer', complete: true }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  const mockV2 = createMockOpenCodeV2Context({
+    initialCred: {
+      type: 'oauth',
+      methodID: OPENCODE_V2_OAUTH_METHOD_ID,
+      refresh: 'r-v2-think',
+      access: 'a-v2-think',
+      expires: Date.now() + 600_000,
+      metadata: { tier: 'pro', tierRpc: 'GetUserStatus' },
+    },
+  });
+  const cleanupV2 = await v2Plugin.setup(mockV2.ctx);
+  try {
+    const providerEntry = mockV2.providers.get(PROVIDER_ID);
+    const v2Res = await fetch(`${providerEntry.info.settings.baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [BRIDGE_TOKEN_HEADER]: providerEntry.info.headers[BRIDGE_TOKEN_HEADER],
+      },
+      body: JSON.stringify({ model: 'gemini-neon', stream: true, messages: [{ role: 'user', content: 'v2' }] }),
+    });
+    assert.equal(v2Res.status, 200);
+    const v2Wire = await v2Res.text();
+    assert.equal(v2Wire.includes('"reasoning_content":"V2 thought"'), true);
+    assert.equal(v2Wire.includes('"content":"V2 answer"'), true);
+  } finally {
+    await cleanupV2();
+  }
+});

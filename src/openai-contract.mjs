@@ -181,9 +181,17 @@ function keys(value, allowed, prefix = '') {
 function requestBudget(root, { maxImages = MAX_IMAGES } = {}) {
   const imageLimit = resolveMaxImages(maxImages);
   let nodes = 0, bytes = 0, imageBytes = 0, strippedReasoningBytes = 0, imageCount = 0;
-  // Only declared user-image URL slots and stripped reasoning ciphertext get separate budgets.
+  // Only declared user-image URL slots and stripped reasoning fields get separate budgets.
   const imageSlots = new WeakMap();
   const strippedSlots = new WeakMap();
+  const markStripped = (obj, key) => {
+    let keys = strippedSlots.get(obj);
+    if (!keys) {
+      keys = new Set();
+      strippedSlots.set(obj, keys);
+    }
+    keys.add(key);
+  };
   const mark = (part, responses = false) => {
     if (!plainObject(part)) return;
     if ((responses && part.type === 'input_image') || (!responses && part.type === 'image_url')) {
@@ -206,10 +214,14 @@ function requestBudget(root, { maxImages = MAX_IMAGES } = {}) {
   };
   for (const message of Array.isArray(root.messages) ? root.messages.slice(0, MAX_MESSAGES) : []) {
     if (message?.role === 'user' && Array.isArray(message.content) && message.content.length <= 1024) for (const part of message.content) mark(part);
-    if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length <= 32) {
-      for (const call of message.tool_calls) {
-        if (plainObject(call) && plainObject(call.extra_content) && plainObject(call.extra_content.google)) {
-          strippedSlots.set(call.extra_content.google, 'thought_signature');
+    if (plainObject(message) && message.role === 'assistant') {
+      markStripped(message, 'reasoning_content');
+      markStripped(message, 'reasoning');
+      if (Array.isArray(message.tool_calls) && message.tool_calls.length <= 32) {
+        for (const call of message.tool_calls) {
+          if (plainObject(call) && plainObject(call.extra_content) && plainObject(call.extra_content.google)) {
+            markStripped(call.extra_content.google, 'thought_signature');
+          }
         }
       }
     }
@@ -218,7 +230,7 @@ function requestBudget(root, { maxImages = MAX_IMAGES } = {}) {
     if (item?.type === 'input_image' || item?.type === 'input_file') mark(item, true);
     if (item?.role === 'user' && Array.isArray(item.content) && item.content.length <= 1024) for (const part of item.content) mark(part, true);
     if ((item?.type === 'function_call_output' || item?.type === 'custom_tool_call_output') && Array.isArray(item.output) && item.output.length <= 1024) for (const part of item.output) mark(part, true);
-    if (plainObject(item) && item.type === 'reasoning') strippedSlots.set(item, 'encrypted_content');
+    if (plainObject(item) && item.type === 'reasoning') markStripped(item, 'encrypted_content');
   }
   const ancestors = new Set();
   const visit = (value, depth, slot = null) => {
@@ -250,7 +262,7 @@ function requestBudget(root, { maxImages = MAX_IMAGES } = {}) {
         for (const [key, child] of entries) {
           bytes += Buffer.byteLength(key);
           const attachmentSlot = imageSlots.get(value);
-          const childSlot = attachmentSlot?.key === key ? attachmentSlot.kind : strippedSlots.get(value) === key ? 'stripped' : null;
+          const childSlot = attachmentSlot?.key === key ? attachmentSlot.kind : strippedSlots.get(value)?.has(key) ? 'stripped' : null;
           visit(child, depth + 1, childSlot);
         }
       }
@@ -902,6 +914,7 @@ export function writeChatResponse(res, result, { stream = false, includeUsage = 
   const chatAnnotations = !result.incomplete && Array.isArray(result.annotations) && result.annotations.length ? toChatAnnotations(result.annotations) : null;
   if (!stream) {
     const message = { role: 'assistant', content: result.calls.length && !result.content.length ? null : result.content };
+    if (typeof result.reasoning_content === 'string' && result.reasoning_content.length) message.reasoning_content = result.reasoning_content;
     if (result.calls.length) message.tool_calls = result.calls;
     if (chatAnnotations) message.annotations = chatAnnotations;
     res.writeHead(200, jsonHeaders(result));
@@ -911,6 +924,7 @@ export function writeChatResponse(res, result, { stream = false, includeUsage = 
   res.writeHead(200, { ...streamHeaders, ...thinkingHeaders(result) });
   const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({ ...base, ...(finish_reason && result.nativeSearch ? {native_search: result.nativeSearch} : {}), ...(finish_reason && result.nativeYoutube ? {native_youtube: result.nativeYoutube} : {}), choices: [{ index: 0, delta, finish_reason }], ...(includeUsage ? { usage: null } : {}) }) + '\n\n');
   send({ role: 'assistant' });
+  if (typeof result.reasoning_content === 'string' && result.reasoning_content.length) send({ reasoning_content: result.reasoning_content });
   if (result.content) send({ content: result.content });
   result.calls.forEach((call, index) => send({ tool_calls: [{ index, ...call }] }));
   if (result.incomplete) { res.end('data: ' + JSON.stringify({ error: result.outputError, incomplete: true }) + '\n\n'); return; }

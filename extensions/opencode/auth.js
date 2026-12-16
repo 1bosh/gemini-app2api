@@ -84,10 +84,18 @@ export function resolveOpenCodeAcceptTerms(env = process.env) {
   return raw !== '0' && raw !== 'false';
 }
 
+export function resolveOpenCodeStreamThoughts(env = process.env) {
+  const raw = typeof env?.GEMINI_OPENCODE_STREAM_THOUGHTS === 'string'
+    ? env.GEMINI_OPENCODE_STREAM_THOUGHTS.trim().toLowerCase()
+    : '';
+  return raw === '1' || raw === 'true';
+}
+
 export function createOpenCodeAuthHook({
   client,
   env = process.env,
   acceptTerms = resolveOpenCodeAcceptTerms(env),
+  streamThoughts = resolveOpenCodeStreamThoughts(env),
   startLoopbackLogin = defaultStartLoopbackLogin,
   refreshNativeCredential = defaultRefreshNativeCredential,
   acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
@@ -302,11 +310,15 @@ export function createOpenCodeAuthHook({
     };
   }
 
-  async function loader(getAuth) {
+  async function loader(getAuth, provider) {
     const initial = await getAuth();
     if (!initial || initial.type !== 'oauth' || !initial.refresh) {
       return {};
     }
+    const effectiveStreamThoughts =
+      typeof provider?.options?.streamThoughts === 'boolean'
+        ? provider.options.streamThoughts
+        : Boolean(streamThoughts);
 
     // Track in-memory credential, tier, and accountEpoch strictly per-loader so concurrent loaders
     // or account switches/logouts never cross-contaminate tiers, reuse stale tokens, or write back old accounts.
@@ -433,6 +445,7 @@ export function createOpenCodeAuthHook({
         getSubscriptionTier: () => tierState.tier,
         ...(openTurn ? { openTurn } : {}),
         ...(uploadImages ? { uploadImages } : {}),
+        streamThoughts: effectiveStreamThoughts,
       }),
     };
   }
