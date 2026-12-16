@@ -1,6 +1,12 @@
 import { MODEL_MODES, NATIVE_MODELS } from "../openai-contract.mjs";
 import { safeAccountError } from "./native-evidence.mjs";
-import { safeSubscription, isNeonExcludedTier, isCarbonExcludedTier } from "./subscription.mjs";
+import {
+  safeSubscription,
+  isNeonExcludedTier,
+  isCarbonExcludedTier,
+  isStandardImageTier,
+  isHighResImageTier,
+} from "./subscription.mjs";
 export { NATIVE_MODELS as ACCOUNT_MODELS };
 export const hasHydrogenAttribution = (value) =>
   typeof value === "string" && /\bhydrogen\b/i.test(value);
@@ -33,6 +39,24 @@ export function isConfirmedCarbonExcludedSubscription(account) {
     sub.rpc === "GetUserStatus" &&
     sub.status === "ok" &&
     isCarbonExcludedTier(sub.tier)
+  );
+}
+export function isConfirmedStandardImageSubscription(account) {
+  const sub = safeSubscription(account?.subscription);
+  return (
+    sub.source === "official" &&
+    sub.rpc === "GetUserStatus" &&
+    sub.status === "ok" &&
+    isStandardImageTier(sub.tier)
+  );
+}
+export function isConfirmedHighResImageSubscription(account) {
+  const sub = safeSubscription(account?.subscription);
+  return (
+    sub.source === "official" &&
+    sub.rpc === "GetUserStatus" &&
+    sub.status === "ok" &&
+    isHighResImageTier(sub.tier)
   );
 }
 // Plan-gated models: routed only after a verified turn newer than the confirmed plan snapshot.

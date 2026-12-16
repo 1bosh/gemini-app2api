@@ -41,6 +41,8 @@ import {
   decodeSubscription as defaultDecodeSubscription,
   isNeonExcludedTier,
   isModelExcludedForTier,
+  isStandardImageTier,
+  isHighResImageTier,
 } from '../../src/gateway/subscription.mjs';
 import { extractSafeUpstreamMessage } from '../../src/gateway/native-evidence.mjs';
 import {
@@ -1575,6 +1577,7 @@ export function createMcpToolHandlers({
           prompt: normalized.prompt,
           ...(explicitModel ? { model: normalized.model } : {}),
           ...(normalized.aspectRatio ? { aspect_ratio: normalized.aspectRatio } : {}),
+          ...(args?.quality !== undefined ? { quality: normalized.quality } : {}),
           response_format: 'b64_json',
           ...(refDataUrls.length ? { images: refDataUrls } : {}),
         },
@@ -1601,37 +1604,58 @@ export function createMcpToolHandlers({
         loadReferenceImages: (items) => items,
       },
     );
+    const assertDirectImageQualityEligible = (quality, credential) => {
+      if (quality !== 'high') return;
+      const tier = credential?.subscriptionRpc === 'GetUserStatus' ? credential.subscriptionTier : 'unknown';
+      if (isHighResImageTier(tier)) return;
+      if (isStandardImageTier(tier)) {
+        throw Object.assign(
+          new Error(
+            `Image quality "high" (2K) requires a confirmed Google AI Pro or Ultra account; current account is confirmed "${tier}" (1K max). Use quality="standard" or "auto" instead.`,
+          ),
+          { code: 'IMAGE_QUALITY_REQUIRES_PRO', status: 403 },
+        );
+      }
+      throw Object.assign(
+        new Error(
+          'Image quality "high" (2K) requires a confirmed Google AI Pro or Ultra subscription; current account tier is unconfirmed. Refresh sign-in or use quality="auto".',
+        ),
+        { code: 'IMAGE_QUALITY_TIER_UNCONFIRMED', status: 403 },
+      );
+    };
 
-    const refreshSameAccount = async () => {
-      const refreshed = await authManager.getValidCredential({
+    const refreshSameAccountCred = async () =>
+      await authManager.getValidCredential({
         signal,
         forceRefresh: true,
         expectedAccountEpoch: cred.accountEpoch,
       });
-      return refreshed.access;
-    };
 
-    const runOnce = (accessToken, allowDownloadRefresh) =>
-      runNativeImageGeneration(accessToken, normalized, {
+    const refreshDownloadAccessToken = async () => (await refreshSameAccountCred()).access;
+
+    const runOnce = (credential, allowDownloadRefresh) => {
+      assertDirectImageQualityEligible(normalized.quality, credential);
+      return runNativeImageGeneration(credential.access, normalized, {
         signal,
         deadlineAt,
         timeoutMs: Math.max(1, deadlineAt - Date.now()),
-        accountId: cred.accountKey || 'mcp',
+        accountId: credential.accountKey || 'mcp',
         blobCache: imageBlobCache,
-        ...(allowDownloadRefresh ? { refreshAccessToken: refreshSameAccount } : {}),
+        ...(allowDownloadRefresh ? { refreshAccessToken: refreshDownloadAccessToken } : {}),
         ...(uploadImages ? { uploadImages } : {}),
         openTurn,
         downloadImage: downloadGeneratedImage,
       });
+    };
 
     let result;
     try {
-      result = await runOnce(cred.access, true);
+      result = await runOnce(cred, true);
     } catch (err) {
       // Only retry full generation on pre-generation auth failures; never replay a committed generation.
       if (!err?.generationCommitted && err?.code === 'NATIVE_PERMISSION_OR_AUTH' && !signal?.aborted && Date.now() < deadlineAt) {
-        const freshAccess = await refreshSameAccount();
-        result = await runOnce(freshAccess, false);
+        const refreshedCred = await refreshSameAccountCred();
+        result = await runOnce(refreshedCred, false);
       } else {
         throw err;
       }

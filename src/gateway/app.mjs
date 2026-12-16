@@ -50,6 +50,7 @@ import {
 } from './mcp-core.mjs';
 import {
   normalizeImageGenerationRequest,
+  resolveImageQualityRouting,
   runNativeImageGeneration,
   downloadGeneratedImage as defaultDownloadGeneratedImage,
   MAX_IMAGE_GEN_PROMPT_BYTES,
@@ -1120,6 +1121,8 @@ export function createGateway({
       model,
       routingModel,
       excludeConfirmedFree = false,
+      requireConfirmedHighResImageTier = false,
+      preferTierOrder = null,
       imageCount = 0,
       runAccount,
     },
@@ -1177,6 +1180,8 @@ export function createGateway({
           model: routingModel,
           deadlineAt,
           ...(excludeConfirmedFree ? { excludeConfirmedFree: true } : {}),
+          ...(requireConfirmedHighResImageTier ? { requireConfirmedHighResImageTier: true } : {}),
+          ...(preferTierOrder ? { preferTierOrder } : {}),
         },
         async (acc) => {
           accountId = acc;
@@ -1316,6 +1321,7 @@ export function createGateway({
       maxPromptBytes,
       maxReferenceImages: effectiveImageGenMaxRefs(settings),
     });
+    const qualityRouting = resolveImageQualityRouting(normalized.quality);
     return await executeCommittedNativeMedia(req, res, {
       owner,
       mcp,
@@ -1324,6 +1330,8 @@ export function createGateway({
       mediaLabel: "image",
       model: normalized.model,
       routingModel: normalized.modelSpec.routingModel,
+      requireConfirmedHighResImageTier: qualityRouting.requireConfirmedHighResImageTier,
+      preferTierOrder: qualityRouting.preferTierOrder,
       imageCount: normalized.images.length,
       runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) =>
         runNativeImageGeneration(accessToken, normalized, {
@@ -2009,17 +2017,26 @@ export function createGateway({
             maxReferenceImages: effectiveImageGenMaxRefs(settings),
           });
           const result = await executeImageGeneration(req, res, body, { owner, normalized });
-          return json(res, {
-            created: result.created,
-            data: result.images.map((img) => ({
-              b64_json: img.data.toString("base64"),
-              mime_type: img.mimeType,
-              width: img.width,
-              height: img.height,
-            })),
-            model: result.model,
-            ...(result.attribution ? { attribution: result.attribution } : {}),
-          });
+          const qualityRouting = resolveImageQualityRouting(normalized.quality);
+          return json(
+            res,
+            {
+              created: result.created,
+              data: result.images.map((img) => ({
+                b64_json: img.data.toString("base64"),
+                mime_type: img.mimeType,
+                width: img.width,
+                height: img.height,
+              })),
+              model: result.model,
+              ...(result.attribution ? { attribution: result.attribution } : {}),
+            },
+            200,
+            {
+              "X-Gemini-Image-Quality": normalized.quality,
+              "X-Gemini-Image-Quality-Routing": qualityRouting.routingLabel,
+            },
+          );
         }
         if (req.method === "POST" && p === "/v1/music/generations") {
           const settings = store.settings();
@@ -2316,6 +2333,7 @@ export function createGateway({
                   content,
                   _meta: {
                     model: result.model,
+                    quality: normalized.quality,
                     mimeType: first.mimeType,
                     width: first.width,
                     height: first.height,

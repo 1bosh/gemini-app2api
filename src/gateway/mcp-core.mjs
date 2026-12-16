@@ -4,6 +4,7 @@ import { decodeDocumentDataUrl, decodeImageDataUrl } from '../image-input.mjs';
 import { sortQuotaUsageRows } from './quota.mjs';
 import {
   IMAGE_GEN_ASPECT_RATIOS,
+  IMAGE_GEN_QUALITY_INPUTS,
   MAX_IMAGE_GEN_REFERENCE_IMAGES,
   normalizeImageGenerationRequest,
 } from './native-image-generation.mjs';
@@ -200,6 +201,11 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             type: 'string',
             enum: [...IMAGE_GEN_ASPECT_RATIOS],
             description: 'Optional aspect ratio (e.g. "1:1", "16:9", "9:16").',
+          },
+          quality: {
+            type: 'string',
+            enum: [...IMAGE_GEN_QUALITY_INPUTS],
+            description: 'Optional resolution tier preference: "auto" (default: prefers 2K Pro/Ultra accounts in gateway pools, falls back to 1K Plus/Free), "high"/"hd" (2K Pro/Ultra only, no silent 1K downgrade), or "standard" (prefers 1K Plus/Free to save Pro/Ultra quota).',
           },
           images: {
             type: 'array',
@@ -533,12 +539,14 @@ export function normalizeGeminiGenerateImageArgs(
       prompt: args.prompt,
       model: defaultModel,
       ...(args.aspect_ratio !== undefined ? { aspect_ratio: args.aspect_ratio } : {}),
+      ...(args.quality !== undefined ? { quality: args.quality } : {}),
       ...(rawImages !== undefined ? { images: rawImages } : {}),
     },
     {
       maxReferenceImages: effectiveMaxRefs,
       defaultModel,
       allowAutoModel,
+      allowNullQuality: false,
       ...(maxPromptBytes !== undefined ? { maxPromptBytes } : {}),
     },
   );
