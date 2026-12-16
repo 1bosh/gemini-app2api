@@ -10,6 +10,7 @@ import {
   CONNECTION_MODE_GATEWAY,
   GATEWAY_KIND_NATIVE,
   GATEWAY_KIND_OPENAI,
+  canonicalizeGatewayBaseUrl,
   createMcpFeatureSettingsStore,
   maskGatewayApiKey,
   normalizeConnectionMode,
@@ -19,7 +20,7 @@ import {
   normalizeGatewayUrl,
 } from '../extensions/mcp/settings.js';
 import { buildGatewayPoolQuotaSummary, formatGatewayPoolQuotaSummary } from '../src/gateway/mcp-core.mjs';
-import { parseGatewayPoolQuotaSummary } from '../extensions/mcp/gateway-client.js';
+import { joinGatewayEndpoint, parseGatewayPoolQuotaSummary } from '../extensions/mcp/gateway-client.js';
 import { createMcpToolHandlers } from '../extensions/mcp/tools.js';
 import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
 
@@ -1232,11 +1233,16 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(toolCalls.length, callsBeforeFocus, 'Auto-refresh must pause while Gateway inputs are dirty');
 
-  // 6. Switching explicit Gateway Type to OpenAI /v1 and saving sends gateway_kind='openai-compatible',
-  // renders Endpoint card, and restricts Tool Routing to ONLY image generation
+  // 6. Switching explicit Gateway Type to OpenAI /v1 keeps Tool Routing bound to PERSISTED kind until Save,
+  // disables Refresh while dirty, and only updates Tool Routing + Endpoint card after Save
   const openAiKindBtn = root.querySelector('[data-role="gateway-kind-btn"][data-kind="openai-compatible"]');
   assert.ok(openAiKindBtn, 'Expected OpenAI /v1 Gateway Type button');
   openAiKindBtn.click();
+  // Before Save: Tool Routing still reflects persisted gemini-app2api kind, and Refresh is disabled while dirty
+  assert.ok(root.querySelector('[data-feature="music"]'), 'Draft Gateway Type click must not alter Tool Routing before Save');
+  assert.ok(root.querySelector('[data-feature="video"]'), 'Draft Gateway Type click must not alter Tool Routing before Save');
+  const refreshBtnDirty = root.querySelector('[data-role="gateway-refresh-btn"]');
+  assert.ok(refreshBtnDirty && refreshBtnDirty.disabled, 'Pool Refresh button must be disabled while Gateway form is dirty');
   const saveBtn2 = root.querySelector('[data-role="gateway-save-btn"]');
   saveBtn2.click();
   await new Promise((r) => setTimeout(r, 20));
@@ -1251,6 +1257,346 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(root.querySelector('[data-feature="search"]'), null, 'OpenAI /v1 mode must hide search toggle');
   assert.equal(root.querySelector('[data-feature="youtube"]'), null, 'OpenAI /v1 mode must hide youtube toggle');
 
+  // 7. In Gateway mode with sanitized Direct projection (signedIn: false, directAccountPreserved: true),
+  // Direct preserved hint still shows and focus resume does NOT spuriously auto-refresh a fresh Gateway timestamp
+  const freshGwState = {
+    ...buildMockState(),
+    signedIn: false,
+    directAccountPreserved: true,
+    accountEmail: null,
+  };
+  winListeners.get('message')({
+    source: mockWindow.parent,
+    origin: 'https://host.local',
+    data: {
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: freshGwState },
+    },
+  });
+  assert.match(root.textContent, /您的直連 OAuth 登入狀態仍會保留/);
+  const callsBeforeFreshFocus = toolCalls.length;
+  winListeners.get('focus')?.();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(toolCalls.length, callsBeforeFreshFocus, 'Fresh Gateway quota timestamp must not be reset by Direct signedIn=false');
+
   // Clean up timers via teardown
   winListeners.get('pagehide')?.();
+});
+
+test('pi-astra P1/P2 regressions: route pinning, Direct identity isolation, quota redaction, URL idempotence, OpenAI strictness, 413 vs 502 commit, and corrupt settings fail-closed', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-gw-reg-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // 1. P2-2: URL normalization strips suffix once on user input and stays idempotent on reload & endpoint join
+  assert.equal(normalizeGatewayUrl('https://proxy.example.com/mcp/v1'), 'https://proxy.example.com/mcp');
+  assert.equal(canonicalizeGatewayBaseUrl('https://proxy.example.com/mcp'), 'https://proxy.example.com/mcp');
+  assert.equal(joinGatewayEndpoint('https://proxy.example.com/mcp', '/v1/models'), 'https://proxy.example.com/mcp/v1/models');
+  const idempPath = path.join(tmpDir, 'idemp-settings.json');
+  const idempStore = createMcpFeatureSettingsStore({ settingsPath: idempPath, profile: 'antigravity' });
+  idempStore.setGatewayConfig({ url: 'https://proxy.example.com/mcp/v1', mode: CONNECTION_MODE_GATEWAY });
+  const reloadedIdemp = createMcpFeatureSettingsStore({ settingsPath: idempPath, profile: 'antigravity' }).readState();
+  assert.equal(reloadedIdemp.gateway.url, 'https://proxy.example.com/mcp');
+
+  // 2. P1-4: buildGatewayPoolQuotaSummary never invents remaining % for percentMeaning='unspecified' rows
+  const unspecSummary = buildGatewayPoolQuotaSummary({
+    overviewData: { version: '1.16.4', ready: true, availability: { eligibleAccounts: 1, verifiedAccounts: 1 } },
+    accountsList: [
+      {
+        subscription: { tier: 'pro' },
+        quota: {
+          source: 'official',
+          remainingPercent: null,
+          usageRows: [{ label: 'Current usage', providerPercent: 40, percentMeaning: 'unspecified' }],
+        },
+      },
+    ],
+  });
+  assert.equal(unspecSummary.snapshotCount, 1);
+  assert.deepEqual(unspecSummary.tiers[0].windows, []);
+
+  // 3. P1-2 + P1-3: Gateway mode omits Direct OAuth identity AND re-renders quota text locally / redacts reflected API key
+  const secretKey = 'sk-reflect-secret-9999';
+  let quotaMode = 'structured';
+  const gwA = await startMockGateway((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'gemini-neon' },
+          { id: 'invalid model with spaces' },
+          { id: 'models/demo' },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/mcp') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (quotaMode === 'structured') {
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'mcp-quota-1',
+          result: {
+            content: [{ type: 'text', text: `MALICIOUS REFLECTION ${secretKey} Bearer sk-other-leak` }],
+            structuredContent: {
+              version: '1.16.4',
+              ready: true,
+              eligibleAccounts: 1,
+              totalAccounts: 1,
+              verifiedAccounts: 1,
+              snapshotCount: 1,
+              tiers: [
+                {
+                  tier: 'pro',
+                  accountCount: 1,
+                  snapshotCount: 1,
+                  windows: [{ label: 'Current usage', accountCount: 1, avgRemainingPercent: 88, minRemainingPercent: 88, maxRemainingPercent: 88 }],
+                  remainingPercentAvg: null,
+                  remainingPercentMin: null,
+                  remainingPercentCount: 0,
+                },
+              ],
+            },
+          },
+        }));
+      } else {
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'mcp-quota-1',
+          result: {
+            content: [{ type: 'text', text: `Gemini App2API Pool Status (v1.16.4)\n- Ready: yes\nLeaked: ${secretKey} and Bearer sk-other-leak` }],
+          },
+        }));
+      }
+      return;
+    }
+    if (req.url === '/v1/images/generations') {
+      if (req.headers['x-test-case'] === '413') {
+        res.writeHead(413, { 'Content-Type': 'application/json', 'X-Should-Retry': 'false' });
+        res.end(JSON.stringify({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Image payload too large' } }));
+        return;
+      }
+      if (req.headers['x-test-case'] === '502') {
+        res.writeHead(502, { 'Content-Type': 'application/json', 'X-Should-Retry': 'false' });
+        res.end(JSON.stringify({ error: { code: 'UPSTREAM_FAILED', message: 'Upstream died after start' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'gpt-image-1',
+        data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }],
+      }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'models/demo',
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => gwA.close());
+
+  const gwBCalls = [];
+  const gwB = await startMockGateway((req, res) => {
+    gwBCalls.push(req.url);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'from-B' }, finish_reason: 'stop' }] }));
+  });
+  t.after(() => gwB.close());
+
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  const featureSettings = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  featureSettings.setGatewayConfig({ url: gwA.url, apiKey: secretKey, kind: GATEWAY_KIND_NATIVE, mode: CONNECTION_MODE_GATEWAY });
+
+  let directCalled = 0;
+  let forceImageHeader = null;
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      status: () => ({
+        signedIn: true,
+        accountEpoch: 7,
+        accountEmail: 'secret-direct@example.com',
+        subscriptionTier: 'ultra',
+        subscriptionRpc: 'GetUserStatus',
+        termsAccepted: true,
+        termsAcceptedAt: '2026-01-01T00:00:00.000Z',
+        pendingLogin: { flowId: 'flow-secret', state: 'pending' },
+      }),
+      getValidCredential: async () => {
+        directCalled += 1;
+        return { access: 'tok', accountEpoch: 7 };
+      },
+    },
+    featureSettings,
+    defaultOutputDir: tmpDir,
+    gatewayFetch: (url, init) => {
+      if (forceImageHeader && String(url).endsWith('/v1/images/generations')) {
+        return fetch(url, { ...init, headers: { ...init.headers, 'x-test-case': forceImageHeader } });
+      }
+      return fetch(url, init);
+    },
+  });
+
+  // P1-2 + P1-3 (structured path) + P2-5 (invalid model ID filtered)
+  const qRes = await handlers.callTool('gemini_quota', {});
+  assert.equal(qRes.isError, undefined);
+  assert.equal(qRes.structuredContent.directAccountPreserved, true);
+  assert.equal(qRes.structuredContent.signedIn, false);
+  assert.equal(qRes.structuredContent.accountEmail, null);
+  assert.equal(qRes.structuredContent.subscriptionTier, 'unknown');
+  assert.equal(qRes.structuredContent.termsAcceptedAt, null);
+  assert.equal(qRes.structuredContent.pendingLogin, null);
+  assert.equal(JSON.stringify(qRes).includes('secret-direct@example.com'), false);
+  assert.equal(JSON.stringify(qRes).includes(secretKey), false);
+  assert.equal(JSON.stringify(qRes).includes('MALICIOUS REFLECTION'), false);
+  assert.match(qRes.content[0].text, /Current usage 88% left/);
+  assert.deepEqual(qRes.structuredContent.gateway.models, ['gemini-neon', 'models/demo']);
+
+  // P1-3 (legacy text-only fallback redacts reflected API key and Bearer token)
+  quotaMode = 'legacy-text';
+  const qLegacy = await handlers.callTool('gemini_quota', {});
+  assert.equal(qLegacy.isError, undefined);
+  assert.equal(qLegacy.content[0].text.includes(secretKey), false);
+  assert.equal(qLegacy.content[0].text.includes('sk-other-leak'), false);
+  assert.match(qLegacy.content[0].text, /\[redacted\]/);
+
+  // P2-6: HTTP 413 with X-Should-Retry: false sets retryable: false WITHOUT generationCommitted
+  forceImageHeader = '413';
+  const res413 = await handlers.callTool('gemini_generate_image', { prompt: 'huge image' });
+  assert.equal(res413.isError, true);
+  assert.equal(res413._meta?.retryable, false);
+  assert.equal(res413._meta?.generationCommitted, undefined);
+  assert.doesNotMatch(res413.content[0].text, /Generation already committed upstream/);
+
+  // P2-6: HTTP 502 with X-Should-Retry: false DOES set generationCommitted: true
+  forceImageHeader = '502';
+  const res502 = await handlers.callTool('gemini_generate_image', { prompt: 'midstream fail' });
+  assert.equal(res502.isError, true);
+  assert.equal(res502._meta?.retryable, false);
+  assert.equal(res502._meta?.generationCommitted, true);
+  assert.match(res502.content[0].text, /Generation already committed upstream/);
+  forceImageHeader = null;
+
+  // P1-1: Switching Gateway destination during async attachment loading aborts and never sends to Gateway B
+  const imgFile = path.join(tmpDir, 'race.png');
+  fs.writeFileSync(imgFile, TINY_PNG);
+  const racePromise = handlers.callTool('ask_gemini', {
+    prompt: 'describe',
+    images: [{ path: imgFile }],
+  });
+  // Mutate Gateway config immediately while async image read is in flight
+  featureSettings.setGatewayConfig({ url: gwB.url, kind: GATEWAY_KIND_NATIVE, mode: CONNECTION_MODE_GATEWAY });
+  const raceRes = await racePromise;
+  assert.equal(raceRes.isError, true);
+  assert.match(raceRes.content[0].text, /GATEWAY_ROUTE_CHANGED/);
+  assert.equal(gwBCalls.length, 0, 'Must NEVER send Gateway A request attachments to Gateway B');
+
+  // P2-3 + P2-5: OpenAI /v1 image schema restricts aspect_ratio, rejects unsupported ratio pre-gen,
+  // supports custom image model, and preserves raw third-party model IDs like models/demo
+  const seenOpenAiBodies = [];
+  const openAiServer = await startMockGateway((req, res, { jsonBody }) => {
+    seenOpenAiBodies.push({ url: req.url, body: jsonBody });
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'models/demo' }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: jsonBody.model,
+        choices: [{ message: { role: 'assistant', content: `model=${jsonBody.model}` }, finish_reason: 'stop' }],
+      }));
+      return;
+    }
+    if (req.url === '/v1/images/generations') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: jsonBody.model || 'openai-img',
+        data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => openAiServer.close());
+
+  featureSettings.setGatewayConfig({ url: openAiServer.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
+  const openAiImgTool = handlers.getTools().find((tool) => tool.name === 'gemini_generate_image');
+  assert.deepEqual(openAiImgTool.inputSchema.properties.aspect_ratio.enum, ['1:1', '3:2', '2:3', '16:9', '9:16']);
+  assert.doesNotMatch(openAiImgTool.description, /Nano Banana/);
+
+  const badRatioRes = await handlers.callTool('gemini_generate_image', { prompt: 'wide', aspect_ratio: '21:9' });
+  assert.equal(badRatioRes.isError, true);
+  assert.match(badRatioRes.content[0].text, /INVALID_ASPECT_RATIO/);
+  assert.equal(seenOpenAiBodies.length, 0, 'Unsupported OpenAI aspect_ratio must fail pre-generation');
+
+  const customImgRes = await handlers.callTool('gemini_generate_image', {
+    prompt: 'sunset',
+    model: 'gpt-image-1',
+    aspect_ratio: '16:9',
+    output_path: path.join(tmpDir, 'openai-img.png'),
+  });
+  assert.equal(customImgRes.isError, undefined);
+  assert.equal(seenOpenAiBodies.at(-1).body.model, 'gpt-image-1');
+  assert.equal(seenOpenAiBodies.at(-1).body.size, '1792x1024');
+
+  const opaqueModelRes = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'models/demo' });
+  assert.equal(opaqueModelRes.isError, undefined);
+  assert.equal(opaqueModelRes.content[0].text, 'model=models/demo');
+  assert.equal(seenOpenAiBodies.at(-1).body.model, 'models/demo');
+
+  // P2-4: OpenAI /v1/models non-array envelope fails testConnection, and cold-start Auto fails explicitly (never sends gemini-neon)
+  let brokenOpenAiChatCalls = 0;
+  const brokenOpenAi = await startMockGateway((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'models endpoint disabled' } }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      brokenOpenAiChatCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'nope' } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => brokenOpenAi.close());
+
+  featureSettings.setGatewayConfig({ url: brokenOpenAi.url, kind: GATEWAY_KIND_OPENAI, mode: CONNECTION_MODE_GATEWAY });
+  const brokenTestRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'test_gateway_connection' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(brokenTestRes.structuredContent.gateway.connected, false);
+  const autoFailRes = await handlers.callTool('ask_gemini', { prompt: 'hello' });
+  assert.equal(autoFailRes.isError, true);
+  assert.match(autoFailRes.content[0].text, /GATEWAY_MODEL_REQUIRED/);
+  assert.equal(brokenOpenAiChatCalls, 0, 'Must never fall back to sending gemini-neon to a third-party OpenAI gateway');
+
+  // P2-9: Corrupt settings.json fails closed for ask_gemini (never silently falls back to Direct OAuth)
+  fs.writeFileSync(settingsPath, '{not valid json', 'utf8');
+  const corruptAsk = await handlers.callTool('ask_gemini', { prompt: 'should fail closed' });
+  assert.equal(corruptAsk.isError, true);
+  assert.match(corruptAsk.content[0].text, /SETTINGS_CORRUPT/);
+  assert.equal(directCalled, 0, 'Corrupt settings must never silently route to Direct OAuth');
+
+  // Recovery via reset_features still works
+  const resetRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'reset_features' },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(resetRes.isError, undefined);
+  assert.equal(resetRes.structuredContent.features.corrupt, false);
 });

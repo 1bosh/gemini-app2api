@@ -3,13 +3,14 @@
  * /v1/images/generations, /v1/music/generations, /v1/videos/generations) plus optional
  * gemini-app2api POST /mcp (gemini_quota) for multi-account pool status.
  */
-import { DEFAULT_MCP_PROTOCOL_VERSION } from '../../src/gateway/mcp-core.mjs';
+import { DEFAULT_MCP_PROTOCOL_VERSION, formatGatewayPoolQuotaText } from '../../src/gateway/mcp-core.mjs';
 import {
   GATEWAY_KIND_NATIVE,
   GATEWAY_KIND_OPENAI,
+  SAFE_GATEWAY_MODEL_RE,
+  canonicalizeGatewayBaseUrl,
   normalizeGatewayApiKey,
   normalizeGatewayKind,
-  normalizeGatewayUrl,
 } from './settings.js';
 
 const DEFAULT_META_TIMEOUT_MS = 10_000;
@@ -24,25 +25,42 @@ const MAX_ATTRIBUTION_CHARS = 200;
 const MAX_DISCOVERED_MODELS = 200;
 const SAFE_BASENAME_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
-function createGatewayError(message, { code, status, generationCommitted = false, cause } = {}) {
+function createGatewayError(message, { code, status, retryable, generationCommitted = false, cause } = {}) {
   const err = new Error(message);
   err.fromGateway = true;
   if (code) err.code = code;
   if (status !== undefined) err.status = status;
+  if (retryable === false) err.retryable = false;
   if (generationCommitted) err.generationCommitted = true;
   if (cause !== undefined) err.cause = cause;
   return err;
 }
 
-function sanitizeGatewayErrorMessage(raw, apiKey) {
-  let msg = typeof raw === 'string' ? raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim() : '';
+function redactGatewayCredentials(raw, apiKey) {
+  let msg = typeof raw === 'string' ? raw : '';
   const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
   if (trimmedKey && msg.includes(trimmedKey)) {
     msg = msg.split(trimmedKey).join('[redacted]');
   }
-  msg = msg.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]');
+  return msg.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]');
+}
+
+function sanitizeGatewayErrorMessage(raw, apiKey) {
+  let msg = typeof raw === 'string' ? raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim() : '';
+  msg = redactGatewayCredentials(msg, apiKey);
   if (msg.length > MAX_ERROR_MESSAGE_CHARS) {
     msg = `${msg.slice(0, MAX_ERROR_MESSAGE_CHARS - 1)}…`;
+  }
+  return msg;
+}
+
+function sanitizeGatewayPublicText(raw, apiKey, maxChars = MAX_QUOTA_TEXT_CHARS) {
+  let msg = typeof raw === 'string'
+    ? raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim()
+    : '';
+  msg = redactGatewayCredentials(msg, apiKey);
+  if (msg.length > maxChars) {
+    msg = `${msg.slice(0, maxChars - 1)}…`;
   }
   return msg;
 }
@@ -62,7 +80,7 @@ function sanitizeRemoteAttribution(raw) {
 }
 
 export function joinGatewayEndpoint(baseUrl, endpointPath) {
-  const normalizedBase = normalizeGatewayUrl(baseUrl);
+  const normalizedBase = canonicalizeGatewayBaseUrl(baseUrl);
   const suffix = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
   return `${normalizedBase}${suffix}`;
 }
@@ -170,6 +188,7 @@ async function requestGatewayJson({
   timeoutMs = DEFAULT_CHAT_TIMEOUT_MS,
   maxResponseBytes = MAX_CHAT_RESPONSE_BYTES,
   commitOnOkResponse = false,
+  commitOnNonRetryableError = false,
   fetchImpl = fetch,
 }) {
   if (signal?.aborted) {
@@ -232,7 +251,14 @@ async function requestGatewayJson({
     }
 
     const nonRetryable = headerIndicatesNonRetryable(res);
-    const committedAfterHeaders = nonRetryable || (commitOnOkResponse && res.ok);
+    // HTTP 4xx validation/auth/payload-too-large errors (e.g. 413) reject before upstream generation begins;
+    // keep retryable: false without falsely marking them as generationCommitted.
+    const errorImpliesCommitted = Boolean(
+      commitOnNonRetryableError &&
+      nonRetryable &&
+      res.status >= 500,
+    );
+    const committedAfterHeaders = Boolean((commitOnOkResponse && res.ok) || errorImpliesCommitted);
     let rawText;
     try {
       rawText = await readBoundedText(res, maxResponseBytes);
@@ -241,6 +267,7 @@ async function requestGatewayJson({
         throw createGatewayError('Gateway request was cancelled.', {
           code: 'REQUEST_CANCELLED',
           status: 499,
+          retryable: nonRetryable ? false : undefined,
           generationCommitted: committedAfterHeaders,
           cause: readErr,
         });
@@ -251,6 +278,7 @@ async function requestGatewayJson({
           {
             code: 'GATEWAY_TIMEOUT',
             status: 504,
+            retryable: nonRetryable ? false : undefined,
             generationCommitted: committedAfterHeaders,
             cause: readErr,
           },
@@ -258,6 +286,7 @@ async function requestGatewayJson({
       }
       if (readErr && typeof readErr === 'object') {
         readErr.fromGateway = true;
+        if (nonRetryable) readErr.retryable = false;
         if (committedAfterHeaders) readErr.generationCommitted = true;
       }
       throw readErr;
@@ -274,7 +303,8 @@ async function requestGatewayJson({
 
     if (!res.ok) {
       const err = extractGatewayError(parsed, res.status, endpointPath, normalizedKey);
-      if (nonRetryable) err.generationCommitted = true;
+      if (nonRetryable) err.retryable = false;
+      if (errorImpliesCommitted) err.generationCommitted = true;
       throw err;
     }
     if (!parsed || typeof parsed !== 'object') {
@@ -283,6 +313,7 @@ async function requestGatewayJson({
         {
           code: 'GATEWAY_INVALID_RESPONSE',
           status: 502,
+          retryable: nonRetryable ? false : undefined,
           generationCommitted: committedAfterHeaders,
         },
       );
@@ -294,7 +325,7 @@ async function requestGatewayJson({
   }
 }
 
-function sanitizeStructuredPoolQuota(raw) {
+function sanitizeStructuredPoolQuota(raw, apiKey = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (typeof raw.ready !== 'boolean' || !Array.isArray(raw.tiers)) return null;
   const clampPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
@@ -311,8 +342,12 @@ function sanitizeStructuredPoolQuota(raw) {
               const avg = clampPct(w.avgRemainingPercent);
               const rawMin = clampPct(w.minRemainingPercent);
               const rawMax = clampPct(w.maxRemainingPercent);
+              const cleanLabel = redactGatewayCredentials(
+                w.label.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(),
+                apiKey,
+              ).slice(0, 64) || 'Usage window';
               return {
-                label: w.label.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 64) || 'Usage window',
+                label: cleanLabel,
                 accountCount: Math.max(1, nonNegInt(w.accountCount)),
                 avgRemainingPercent: avg,
                 minRemainingPercent: rawMin === null ? avg : Math.min(avg, rawMin),
@@ -322,8 +357,12 @@ function sanitizeStructuredPoolQuota(raw) {
         : [];
       const remAvg = clampPct(item.remainingPercentAvg);
       const rawRemMin = clampPct(item.remainingPercentMin);
+      const cleanTier = redactGatewayCredentials(
+        item.tier.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase(),
+        apiKey,
+      ).slice(0, 32) || 'unknown';
       return {
-        tier: item.tier.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase().slice(0, 32) || 'unknown',
+        tier: cleanTier,
         accountCount: nonNegInt(item.accountCount),
         snapshotCount: nonNegInt(item.snapshotCount),
         windows,
@@ -333,7 +372,9 @@ function sanitizeStructuredPoolQuota(raw) {
       };
     });
   return {
-    version: typeof raw.version === 'string' ? raw.version.replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, 32) || null : null,
+    version: typeof raw.version === 'string'
+      ? redactGatewayCredentials(raw.version.replace(/[\u0000-\u001f\u007f]+/g, '').trim(), apiKey).slice(0, 32) || 'unknown'
+      : 'unknown',
     ready: raw.ready,
     eligibleAccounts: nonNegInt(raw.eligibleAccounts),
     totalAccounts: nonNegInt(raw.totalAccounts),
@@ -458,12 +499,17 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       maxResponseBytes: MAX_META_RESPONSE_BYTES,
       fetchImpl,
     });
-    const list = Array.isArray(data?.data) ? data.data : [];
+    if (!Array.isArray(data?.data)) {
+      throw createGatewayError('Gateway /v1/models returned an invalid response (missing data array).', {
+        code: 'GATEWAY_INVALID_RESPONSE',
+        status: 502,
+      });
+    }
     const seen = new Set();
     const models = [];
-    for (const item of list) {
+    for (const item of data.data) {
       const id = typeof item?.id === 'string' ? item.id.trim() : '';
-      if (!id || seen.has(id)) continue;
+      if (!id || !SAFE_GATEWAY_MODEL_RE.test(id) || seen.has(id)) continue;
       seen.add(id);
       models.push(id);
       if (models.length >= MAX_DISCOVERED_MODELS) break;
@@ -504,35 +550,40 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     const rawQuotaText = Array.isArray(result?.content)
       ? result.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
       : '';
-    const text = rawQuotaText.length > MAX_QUOTA_TEXT_CHARS
-      ? `${rawQuotaText.slice(0, MAX_QUOTA_TEXT_CHARS - 1)}…`
-      : rawQuotaText;
     if (result?.isError) {
       throw createGatewayError(
-        sanitizeGatewayErrorMessage(text || 'Gateway quota query failed.', apiKey),
+        sanitizeGatewayErrorMessage(rawQuotaText || 'Gateway quota query failed.', apiKey),
         { code: 'GATEWAY_QUOTA_ERROR', status: 502 },
       );
     }
-    if (!text) {
+    const structured = sanitizeStructuredPoolQuota(result?.structuredContent, apiKey);
+    if (structured) {
+      return {
+        text: formatGatewayPoolQuotaText(structured),
+        parsed: structured,
+      };
+    }
+    const sanitizedText = sanitizeGatewayPublicText(rawQuotaText, apiKey, MAX_QUOTA_TEXT_CHARS);
+    if (!sanitizedText) {
       throw createGatewayError('Gateway /mcp returned an empty quota response.', {
         code: 'GATEWAY_INVALID_RESPONSE',
         status: 502,
       });
     }
-    const structured = sanitizeStructuredPoolQuota(result?.structuredContent);
     return {
-      text,
-      parsed: structured || parseGatewayPoolQuotaSummary(text),
+      text: sanitizedText,
+      parsed: parseGatewayPoolQuotaSummary(sanitizedText),
     };
   }
 
   async function testConnection({ url, apiKey, kind = GATEWAY_KIND_NATIVE, signal, timeoutMs = DEFAULT_META_TIMEOUT_MS } = {}) {
     const normalizedKind = normalizeGatewayKind(kind);
-    const models = await listModels({ url, apiKey, signal, timeoutMs });
+    const canonicalUrl = canonicalizeGatewayBaseUrl(url);
+    const models = await listModels({ url: canonicalUrl, apiKey, signal, timeoutMs });
     if (normalizedKind === GATEWAY_KIND_OPENAI) {
       return {
         ok: true,
-        url: normalizeGatewayUrl(url),
+        url: canonicalUrl,
         gatewayKind: GATEWAY_KIND_OPENAI,
         models,
         mcpAvailable: false,
@@ -545,7 +596,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     let mcpAvailable = false;
     let mcpNote = null;
     try {
-      quota = await fetchPoolQuota({ url, apiKey, signal, timeoutMs });
+      quota = await fetchPoolQuota({ url: canonicalUrl, apiKey, signal, timeoutMs });
       mcpAvailable = true;
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -557,7 +608,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     }
     return {
       ok: true,
-      url: normalizeGatewayUrl(url),
+      url: canonicalUrl,
       gatewayKind: GATEWAY_KIND_NATIVE,
       models,
       mcpAvailable,
@@ -611,7 +662,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
     };
   }
 
-  async function runImageGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS } = {}) {
+  async function runImageGeneration({ url, apiKey, body, signal, timeoutMs = DEFAULT_CHAT_TIMEOUT_MS, defaultModelLabel = 'nano-banana' } = {}) {
     const { data } = await requestGatewayJson({
       url,
       apiKey,
@@ -622,6 +673,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       timeoutMs,
       maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
       commitOnOkResponse: true,
+      commitOnNonRetryableError: true,
       fetchImpl,
     });
     const first = Array.isArray(data?.data) ? data.data[0] : null;
@@ -641,7 +693,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       mimeType,
       width: Number.isFinite(first.width) ? first.width : null,
       height: Number.isFinite(first.height) ? first.height : null,
-      model: typeof data?.model === 'string' && data.model ? data.model : (body?.model || 'nano-banana'),
+      model: typeof data?.model === 'string' && data.model ? data.model : (body?.model || defaultModelLabel),
       attribution: sanitizeRemoteAttribution(data?.attribution),
     };
   }
@@ -657,6 +709,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       timeoutMs,
       maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
       commitOnOkResponse: true,
+      commitOnNonRetryableError: true,
       fetchImpl,
     });
     const first = Array.isArray(data?.data) ? data.data[0] : null;
@@ -715,6 +768,7 @@ export function createGatewayClient({ fetchImpl = fetch } = {}) {
       timeoutMs,
       maxResponseBytes: MAX_MEDIA_RESPONSE_BYTES,
       commitOnOkResponse: true,
+      commitOnNonRetryableError: true,
       fetchImpl,
     });
     const first = Array.isArray(data?.data) ? data.data[0] : null;

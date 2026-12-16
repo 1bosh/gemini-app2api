@@ -355,7 +355,7 @@ export function formatMcpCitationsMarkdown(annotations) {
   return lines.length ? `\n\n### Sources\n${lines.join('\n')}` : '';
 }
 
-export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL_SPECS), loadImages, loadDocuments, deferInlineDecode = false } = {}) {
+export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL_SPECS), loadImages, loadDocuments, deferInlineDecode = false, preserveRawModelId = false } = {}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
   }
@@ -371,7 +371,8 @@ export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL
   if (typeof rawModel !== 'string') {
     throw Object.assign(new Error('`model` must be a string'), { code: 'UNSUPPORTED_MODEL' });
   }
-  const model = canonicalModel(rawModel.trim());
+  const trimmedModel = rawModel.trim();
+  const model = preserveRawModelId ? trimmedModel : canonicalModel(trimmedModel);
   if (!allowedModels.includes(model)) {
     throw Object.assign(new Error(`Unsupported model "${rawModel}". Supported: ${allowedModels.join(', ')}`), {
       code: 'UNSUPPORTED_MODEL',
@@ -963,11 +964,23 @@ function normalizeQuotaWindowKey(rawLabel) {
     : '';
 }
 
+function classifyPublicQuotaWindow(rawLabel, unknownIndex) {
+  const key = normalizeQuotaWindowKey(rawLabel);
+  if (key === 'current usage') return { key: 'current usage', label: 'Current usage', isUnknown: false };
+  if (key === 'weekly limit') return { key: 'weekly limit', label: 'Weekly limit', isUnknown: false };
+  return {
+    key: `usage window ${unknownIndex}`,
+    label: `Usage window ${unknownIndex}`,
+    isUnknown: true,
+  };
+}
+
 function remainingPercentFromUsageRow(row) {
   const pct = row?.providerPercent;
   if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 100) return null;
-  const remaining = row?.percentMeaning === 'remaining' ? pct : 100 - pct;
-  return Math.max(0, Math.min(100, Math.round(remaining)));
+  if (row?.percentMeaning === 'remaining') return Math.max(0, Math.min(100, pct));
+  if (row?.percentMeaning === 'used') return Math.max(0, Math.min(100, 100 - pct));
+  return null;
 }
 
 /** Sanitized structured per-tier pool quota summary for Gateway POST /mcp.
@@ -1012,14 +1025,13 @@ export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] }
 
     if (hasRows) {
       const seenWindowKeysForAccount = new Set();
+      let unknownWindowIdx = 0;
       for (const row of sortQuotaUsageRows(usageRows)) {
         const rem = remainingPercentFromUsageRow(row);
         if (rem === null) continue;
-        const rawLabel = typeof row?.label === 'string'
-          ? row.label.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 64)
-          : '';
-        const label = rawLabel || 'Usage window';
-        const key = normalizeQuotaWindowKey(label) || 'usage window';
+        const classified = classifyPublicQuotaWindow(row?.label, unknownWindowIdx + 1);
+        if (classified.isUnknown) unknownWindowIdx += 1;
+        const { key, label } = classified;
         if (seenWindowKeysForAccount.has(key)) continue;
         seenWindowKeysForAccount.add(key);
         let win = group.windowsByKey.get(key);
@@ -1035,31 +1047,40 @@ export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] }
     }
 
     if (hasNumericRemaining) {
-      const rounded = Math.max(0, Math.min(100, Math.round(pct)));
-      group.remainingSum += rounded;
+      const clamped = Math.max(0, Math.min(100, pct));
+      group.remainingSum += clamped;
       group.remainingCount += 1;
-      group.remainingMin = group.remainingMin === null ? rounded : Math.min(group.remainingMin, rounded);
+      group.remainingMin = group.remainingMin === null ? clamped : Math.min(group.remainingMin, clamped);
     }
   }
 
   const tiers = [...tierGroups.values()]
     .sort((a, b) => (tierSortRank(a.tier) - tierSortRank(b.tier)) || a.tier.localeCompare(b.tier))
     .map((group) => {
-      const rawWindows = [...group.windowsByKey.values()].map((win) => ({
-        label: win.label,
-        accountCount: win.count,
-        avgRemainingPercent: Math.round(win.sum / win.count),
-        minRemainingPercent: win.min,
-        maxRemainingPercent: win.max,
-      }));
+      const rawWindows = [...group.windowsByKey.values()].map((win) => {
+        const avg = Math.max(0, Math.min(100, Math.round(win.sum / win.count)));
+        const min = Math.max(0, Math.min(avg, Math.round(win.min)));
+        const max = Math.max(avg, Math.min(100, Math.round(win.max)));
+        return {
+          label: win.label,
+          accountCount: win.count,
+          avgRemainingPercent: avg,
+          minRemainingPercent: min,
+          maxRemainingPercent: max,
+        };
+      });
       const windows = sortQuotaUsageRows(rawWindows).slice(0, 16);
+      const remAvg = group.remainingCount > 0 ? Math.max(0, Math.min(100, Math.round(group.remainingSum / group.remainingCount))) : null;
+      const remMin = group.remainingCount > 0 && group.remainingMin !== null
+        ? Math.max(0, Math.min(remAvg, Math.round(group.remainingMin)))
+        : null;
       return {
         tier: group.tier,
         accountCount: group.accountCount,
         snapshotCount: group.snapshotCount,
         windows,
-        remainingPercentAvg: group.remainingCount > 0 ? Math.round(group.remainingSum / group.remainingCount) : null,
-        remainingPercentMin: group.remainingMin,
+        remainingPercentAvg: remAvg,
+        remainingPercentMin: remMin,
         remainingPercentCount: group.remainingCount,
       };
     });

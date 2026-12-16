@@ -229,7 +229,7 @@ function sameGatewayOrigin(urlA, urlB) {
   }
 }
 
-export function normalizeGatewayUrl(raw) {
+export function normalizeGatewayUrl(raw, { stripEndpointSuffix = true } = {}) {
   if (typeof raw !== 'string') {
     throw Object.assign(new Error('Gateway URL must be a non-empty http(s) URL.'), { code: 'INVALID_GATEWAY_URL' });
   }
@@ -261,8 +261,14 @@ export function normalizeGatewayUrl(raw) {
     );
   }
   let basePath = parsed.pathname.replace(/\/+$/, '');
-  basePath = basePath.replace(GATEWAY_ENDPOINT_SUFFIX_RE, '').replace(/\/+$/, '');
+  if (stripEndpointSuffix) {
+    basePath = basePath.replace(GATEWAY_ENDPOINT_SUFFIX_RE, '').replace(/\/+$/, '');
+  }
   return `${parsed.origin}${basePath}`;
+}
+
+export function canonicalizeGatewayBaseUrl(raw) {
+  return normalizeGatewayUrl(raw, { stripEndpointSuffix: false });
 }
 
 export function normalizeGatewayApiKey(raw) {
@@ -638,7 +644,7 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
     let normalizedApiKey = null;
     let normalizedGatewayModel = DEFAULT_WORKER_MODEL_AUTO;
     try {
-      normalizedUrl = normalizeGatewayUrl(profileEntry.gateway.url);
+      normalizedUrl = canonicalizeGatewayBaseUrl(profileEntry.gateway.url);
       if (Object.hasOwn(profileEntry.gateway, 'kind') && profileEntry.gateway.kind !== undefined && profileEntry.gateway.kind !== null) {
         normalizedKind = normalizeGatewayKind(profileEntry.gateway.kind);
       }
@@ -698,6 +704,16 @@ function buildProfileRecord(overrides, defaultModel, connectionMode = CONNECTION
         }
       : {}),
   };
+}
+
+function deriveNextGatewayConfig(prevGateway, { normalizedUrl, explicitApiKey, explicitKind }) {
+  // Only carry forward an existing API key, kind, and gateway defaultModel when staying on the exact same origin
+  // (scheme + hostname + port) so switching local ports or downgrading https->http never leaks credentials.
+  const keepPrevOrigin = sameGatewayOrigin(prevGateway?.url, normalizedUrl);
+  const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevOrigin ? (prevGateway?.apiKey || null) : null);
+  const nextKind = explicitKind !== undefined ? explicitKind : (keepPrevOrigin ? (prevGateway?.kind || GATEWAY_KIND_NATIVE) : GATEWAY_KIND_NATIVE);
+  const nextGwModel = keepPrevOrigin ? (prevGateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) : DEFAULT_WORKER_MODEL_AUTO;
+  return { url: normalizedUrl, kind: nextKind, apiKey: nextApiKey, defaultModel: nextGwModel };
 }
 
 function gatewayEqual(a, b) {
@@ -888,13 +904,7 @@ export function createMcpFeatureSettingsStore({
     const normalizedMode = mode !== undefined ? normalizeConnectionMode(mode) : undefined;
     if (!persist) {
       const prev = readMemoryState();
-      // Only carry forward an existing API key, kind, and gateway defaultModel when staying on the exact same origin
-      // (scheme + hostname + port) so switching local ports or downgrading https->http never leaks credentials.
-      const keepPrevOrigin = sameGatewayOrigin(prev.gateway?.url, normalizedUrl);
-      const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevOrigin ? (prev.gateway?.apiKey || null) : null);
-      const nextKind = explicitKind !== undefined ? explicitKind : (keepPrevOrigin ? (prev.gateway?.kind || GATEWAY_KIND_NATIVE) : GATEWAY_KIND_NATIVE);
-      const nextGwModel = keepPrevOrigin ? (prev.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) : DEFAULT_WORKER_MODEL_AUTO;
-      memoryGateway = { url: normalizedUrl, kind: nextKind, apiKey: nextApiKey, defaultModel: nextGwModel };
+      memoryGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey, explicitKind });
       if (normalizedMode !== undefined) memoryConnectionMode = normalizedMode;
       const next = readMemoryState();
       if (prev.connectionMode !== next.connectionMode || !gatewayEqual(prev.gateway, next.gateway)) {
@@ -909,11 +919,7 @@ export function createMcpFeatureSettingsStore({
       const existingProfiles = currentFile.kind === 'ok' && isPlainObject(currentFile.data?.profiles)
         ? { ...currentFile.data.profiles }
         : {};
-      const keepPrevOrigin = sameGatewayOrigin(prev.gateway?.url, normalizedUrl);
-      const nextApiKey = explicitApiKey !== undefined ? explicitApiKey : (keepPrevOrigin ? (prev.gateway?.apiKey || null) : null);
-      const nextKind = explicitKind !== undefined ? explicitKind : (keepPrevOrigin ? (prev.gateway?.kind || GATEWAY_KIND_NATIVE) : GATEWAY_KIND_NATIVE);
-      const nextGwModel = keepPrevOrigin ? (prev.gateway?.defaultModel || DEFAULT_WORKER_MODEL_AUTO) : DEFAULT_WORKER_MODEL_AUTO;
-      const nextGateway = { url: normalizedUrl, kind: nextKind, apiKey: nextApiKey, defaultModel: nextGwModel };
+      const nextGateway = deriveNextGatewayConfig(prev.gateway, { normalizedUrl, explicitApiKey, explicitKind });
       const nextMode = normalizedMode !== undefined ? normalizedMode : prev.connectionMode;
       existingProfiles[normalizedProfile] = buildProfileRecord(prev.overrides, prev.defaultModel, nextMode, nextGateway);
       const payload = { version: 1, profiles: existingProfiles };

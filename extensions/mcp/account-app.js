@@ -250,7 +250,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   featureImageDesc: Object.freeze({
     en: 'Use Gemini App instead of built-in image-generator for creating and editing images.',
-    'zh-HK': '使用 Gemini App 取代內建生圖工具進行圖片生成與編輯。',
+    'zh-HK': '使用 Gemini App 取代內建圖片生成工具進行圖片生成與編輯。',
     'zh-CN': '使用 Gemini App 替代内置生图工具进行图像生成与编辑。',
   }),
   featureMusicLabel: Object.freeze({
@@ -463,6 +463,11 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': 'Gateway 模式 · 多帳號池與自動故障轉移',
     'zh-CN': 'Gateway 模式 · 多账号池与自动故障转移',
   }),
+  headerSubtitleGatewayOpenAi: Object.freeze({
+    en: 'Gateway Mode · OpenAI /v1 compatible endpoint',
+    'zh-HK': 'Gateway 模式 · OpenAI /v1 相容端點',
+    'zh-CN': 'Gateway 模式 · OpenAI /v1 兼容端点',
+  }),
   connectionModeLabel: Object.freeze({
     en: 'Connection Mode',
     'zh-HK': '連線模式',
@@ -545,7 +550,7 @@ export const ACCOUNT_APP_I18N = Object.freeze({
   }),
   featureImageDescOpenAi: Object.freeze({
     en: 'Route image generation to this OpenAI /v1 endpoint; turn off if your gateway is text-only to use the built-in image generator.',
-    'zh-HK': '將圖片生成轉發至此 OpenAI /v1 端點；若此端點僅支援純文字對話，關閉後將自動改回內建生圖工具。',
+    'zh-HK': '將圖片生成轉發至此 OpenAI /v1 端點；若此端點僅支援純文字對話，關閉後將自動改回內建圖片生成工具。',
     'zh-CN': '将生图请求转发至此 OpenAI /v1 端点；若该端点仅支持纯文本对话，关闭后将自动改回内置生图工具。',
   }),
   toolRoutingFootOpenAi: Object.freeze({
@@ -594,9 +599,14 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': '自动（Gateway：{model}）',
   }),
   gatewayIntro: Object.freeze({
-    en: 'Connect to a local or remote gemini-app2api Gateway (or compatible OpenAI /v1 endpoint) to share its multi-account pool, automatic failover, and quota.',
-    'zh-HK': '連線至本機或遠端 gemini-app2api Gateway（或相容的 OpenAI /v1 端點），即可使用多帳號池、自動故障轉移與共用額度。',
-    'zh-CN': '连接到本地或远程 gemini-app2api Gateway（或兼容的 OpenAI /v1 端点），即可使用多账号池、自动故障转移与共享额度。',
+    en: 'Connect to a local or remote gemini-app2api Gateway to share its multi-account pool, automatic failover, and per-tier quota.',
+    'zh-HK': '連線至本機或遠端 gemini-app2api Gateway，即可共用多帳號池、自動故障轉移與分方案額度。',
+    'zh-CN': '连接到本地或远程 gemini-app2api Gateway，即可共享多账号池、自动故障转移与分方案额度。',
+  }),
+  gatewayIntroOpenAi: Object.freeze({
+    en: 'Connect to a third-party OpenAI-compatible /v1 endpoint for Worker subagent chat and optional image generation.',
+    'zh-HK': '連線至第三方 OpenAI /v1 相容端點，用於 Worker 子代理對話與選用圖片生成。',
+    'zh-CN': '连接到第三方 OpenAI /v1 兼容端点，用于 Worker 子代理对话与可选图片生成。',
   }),
   gatewayUrlLabel: Object.freeze({
     en: 'Gateway URL',
@@ -1307,7 +1317,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   let pollInFlight = false;
   let autoRefreshTimer = null;
   let autoRefreshInFlight = false;
-  let lastQuotaSyncedAt = 0;
+  let lastDirectQuotaSyncedAt = 0;
+  let lastGatewayQuotaSyncedAt = 0;
   let copiedResetTimer = null;
   let resizeObserver = null;
   let activePendingFlowDomId = null;
@@ -1338,6 +1349,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     gatewayApiKeyInput: '',
     gatewayClearApiKey: false,
     gatewayDirty: false,
+    directAccountPreserved: false,
     signedIn: false,
     readOnlyExternal: false,
     serverInstanceId: null,
@@ -1520,13 +1532,22 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     return true;
   }
 
+  function getActiveQuotaSyncedAt() {
+    return state.connectionMode === 'gateway' ? lastGatewayQuotaSyncedAt : lastDirectQuotaSyncedAt;
+  }
+
+  function setActiveQuotaSyncedAt(ts) {
+    if (state.connectionMode === 'gateway') lastGatewayQuotaSyncedAt = ts;
+    else lastDirectQuotaSyncedAt = ts;
+  }
+
   async function triggerAutoRefreshQuota() {
     if (!canAutoRefreshQuota()) {
       scheduleAutoRefresh();
       return;
     }
     autoRefreshInFlight = true;
-    lastQuotaSyncedAt = Date.now();
+    setActiveQuotaSyncedAt(Date.now());
     try {
       await callTool('gemini_account_ui_action', { action: 'refresh_quota' }, { silent: true });
     } catch {
@@ -1546,7 +1567,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       return;
     }
     if (typeof document.hidden === 'boolean' && document.hidden) return;
-    const elapsed = lastQuotaSyncedAt > 0 ? Math.max(0, Date.now() - lastQuotaSyncedAt) : 0;
+    const syncedAt = getActiveQuotaSyncedAt();
+    const elapsed = syncedAt > 0 ? Math.max(0, Date.now() - syncedAt) : 0;
     const delayMs = Math.max(1000, AUTO_REFRESH_INTERVAL_MS - elapsed);
     autoRefreshTimer = setTimeout(() => {
       autoRefreshTimer = null;
@@ -1557,7 +1579,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function onViewResume() {
     if (typeof document.hidden === 'boolean' && document.hidden) return;
     if (!canAutoRefreshQuota()) return;
-    if (lastQuotaSyncedAt === 0 || Date.now() - lastQuotaSyncedAt >= AUTO_REFRESH_RESUME_STALE_MS) {
+    const syncedAt = getActiveQuotaSyncedAt();
+    if (syncedAt === 0 || Date.now() - syncedAt >= AUTO_REFRESH_RESUME_STALE_MS) {
       triggerAutoRefreshQuota();
     } else {
       scheduleAutoRefresh();
@@ -1670,11 +1693,15 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       }
       if (state.gateway.connected && state.gateway.quotaUpdatedAt) {
         const syncedMs = Date.parse(state.gateway.quotaUpdatedAt);
-        if (Number.isFinite(syncedMs)) lastQuotaSyncedAt = syncedMs;
+        if (Number.isFinite(syncedMs)) lastGatewayQuotaSyncedAt = syncedMs;
+      } else if (!state.gateway.configured || !state.gateway.connected) {
+        lastGatewayQuotaSyncedAt = 0;
       }
     }
-    if (state.connectionMode !== prevMode) {
-      lastQuotaSyncedAt = 0;
+    if (typeof data.directAccountPreserved === 'boolean') {
+      state.directAccountPreserved = data.directAccountPreserved;
+    } else if (typeof data.signedIn === 'boolean') {
+      state.directAccountPreserved = data.signedIn;
     }
     if (typeof data.signedIn === 'boolean') state.signedIn = data.signedIn;
     if (typeof data.readOnlyExternal === 'boolean') state.readOnlyExternal = data.readOnlyExternal;
@@ -1695,18 +1722,18 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (!state.signedIn || epochChanged) {
       state.quotaRows = [];
       state.quotaError = null;
-      lastQuotaSyncedAt = 0;
+      lastDirectQuotaSyncedAt = 0;
       state.confirmTermsSnapshot = null;
       state.confirmLogoutSnapshot = null;
     }
     if (data.quotaIncluded === true) {
       state.quotaRows = Array.isArray(data.quotaRows) ? sortQuotaRows(data.quotaRows) : [];
       state.quotaError = data.quotaError || null;
-      lastQuotaSyncedAt = Date.now();
+      lastDirectQuotaSyncedAt = Date.now();
     } else if (data.quotaIncluded === undefined) {
       if (Array.isArray(data.quotaRows) && data.quotaRows.length > 0) {
         state.quotaRows = sortQuotaRows(data.quotaRows);
-        lastQuotaSyncedAt = Date.now();
+        lastDirectQuotaSyncedAt = Date.now();
       }
       if ('quotaError' in data && data.quotaError) state.quotaError = data.quotaError;
     }
@@ -1733,7 +1760,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.termsVersion = null;
       state.confirmTermsSnapshot = null;
       state.confirmLogoutSnapshot = null;
-      state.openDetails.models = false;
+      if (state.connectionMode !== 'gateway') {
+        state.openDetails.models = false;
+      }
       state.openDetails.terms = false;
     }
     if (state.termsAccepted) {
@@ -2149,6 +2178,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const syncGatewayDirtyDom = () => {
       const testBtn = root.querySelector('[data-role="gateway-test-btn"]');
       if (testBtn) testBtn.disabled = Boolean(state.busy || state.gatewayDirty);
+      const refreshBtn = root.querySelector('[data-role="gateway-refresh-btn"]');
+      if (refreshBtn) refreshBtn.disabled = Boolean(state.busy || state.gatewayDirty);
       const nextHostChanged = Boolean(gw.url && state.gatewayUrlInput.trim() && !sameGatewayOrigin(gw.url, state.gatewayUrlInput.trim()));
       const keyInputEl = root.querySelector('[data-role="gateway-apikey-input"]');
       if (keyInputEl) {
@@ -2236,8 +2267,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         )
       : null;
 
-    const activeKind = state.gatewayKindInput === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api';
-    const kindBadgeText = activeKind === 'openai-compatible'
+    const draftKind = state.gatewayKindInput === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api';
+    const committedKind = gw.gatewayKind === 'openai-compatible' ? 'openai-compatible' : 'gemini-app2api';
+    const kindBadgeText = (gw.configured ? committedKind : draftKind) === 'openai-compatible'
       ? t('gatewayKindOpenAi')
       : t('gatewayKindNative');
     const selectGatewayKind = (nextKind) => {
@@ -2255,7 +2287,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           class: 'mode-btn',
           'data-role': 'gateway-kind-btn',
           'data-kind': 'gemini-app2api',
-          'aria-pressed': activeKind === 'gemini-app2api' ? 'true' : 'false',
+          'aria-pressed': draftKind === 'gemini-app2api' ? 'true' : 'false',
           disabled: state.busy || Boolean(state.features && state.features.corrupt),
           onclick: () => selectGatewayKind('gemini-app2api'),
         }, t('gatewayKindNativeOpt')),
@@ -2264,7 +2296,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           class: 'mode-btn',
           'data-role': 'gateway-kind-btn',
           'data-kind': 'openai-compatible',
-          'aria-pressed': activeKind === 'openai-compatible' ? 'true' : 'false',
+          'aria-pressed': draftKind === 'openai-compatible' ? 'true' : 'false',
           disabled: state.busy || Boolean(state.features && state.features.corrupt),
           onclick: () => selectGatewayKind('openai-compatible'),
         }, t('gatewayKindOpenAiOpt')),
@@ -2276,7 +2308,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         el('span', { class: 'section-title' }, t('gatewaySection')),
         el('span', { class: 'subtitle', 'data-role': 'gateway-kind-badge' }, kindBadgeText),
       ),
-      el('div', { class: 'subtitle' }, t('gatewayIntro')),
+      el('div', { class: 'subtitle' }, draftKind === 'openai-compatible' ? t('gatewayIntroOpenAi') : t('gatewayIntro')),
       kindSelector,
       el('div', { class: 'field-group' },
         el('label', { class: 'field-label' }, t('gatewayUrlLabel')),
@@ -2313,7 +2345,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
             }, t('gatewayClearBtn'))
           : null,
       ),
-      state.signedIn ? el('div', { class: 'subtitle' }, t('gatewayDirectPreservedHint')) : null,
+      state.directAccountPreserved || state.signedIn ? el('div', { class: 'subtitle' }, t('gatewayDirectPreservedHint')) : null,
     );
   }
 
@@ -2475,7 +2507,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         el('button', {
           type: 'button',
           class: 'sm',
-          disabled: state.busy,
+          'data-role': 'gateway-refresh-btn',
+          disabled: state.busy || state.gatewayDirty,
           onclick: () => callTool('gemini_account_ui_action', { action: 'refresh_quota' }),
         }, state.busy ? t('refreshing') : t('refresh')),
       ),
@@ -2561,7 +2594,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function renderFeaturesCard() {
     const features = state.features;
     if (!features || !Array.isArray(features.items)) return null;
-    const isOpenAiOnly = state.connectionMode === 'gateway' && state.gatewayKindInput === 'openai-compatible';
+    const isOpenAiOnly = state.connectionMode === 'gateway' && Boolean(state.gateway && state.gateway.gatewayKind === 'openai-compatible');
     const toggleItems = features.items.filter((item) => {
       if (!item || item.id === 'worker') return false;
       if (isOpenAiOnly) return item.id === 'image';
@@ -2715,7 +2748,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           el('img', { class: 'logo', src: AVATAR_DATA_URI, alt: 'Gemini App' }),
           el('div', null,
             el('div', { class: 'title' }, 'Gemini App'),
-            el('div', { class: 'subtitle' }, isGatewayMode ? t('headerSubtitleGateway') : t('headerSubtitle')),
+            el('div', { class: 'subtitle' }, isGatewayMode
+              ? (state.gateway && state.gateway.gatewayKind === 'openai-compatible' ? t('headerSubtitleGatewayOpenAi') : t('headerSubtitleGateway'))
+              : t('headerSubtitle')),
           ),
         ),
         el('div', { class: 'header-right' },

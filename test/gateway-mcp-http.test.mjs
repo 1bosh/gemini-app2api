@@ -323,8 +323,12 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
     status: 'ok',
     remainingPercent: null,
     usageRows: [
-      { label: 'Weekly limit', providerPercent: 32, percentMeaning: 'used' },
-      { label: 'Current usage', providerPercent: 10, percentMeaning: 'used' },
+      { label: 'Weekly limit', providerPercent: 32, percentMeaning: 'used', sourcePath: 'getUsageInfo.3[0].2[1]' },
+      { label: 'Current usage', providerPercent: 10, percentMeaning: 'used', sourcePath: 'getUsageInfo.3[0].2[0]' },
+      // Untrusted row without sourcePath -> safeQuota marks percentMeaning='unspecified'; must NOT invent remaining %
+      { label: 'Unspecified row', providerPercent: 75, percentMeaning: 'unspecified' },
+      // Custom/PII-looking label with trusted sourcePath -> canonicalized to generic "Usage window 1"
+      { label: 'private-user@example.com custom limit', providerPercent: 25, percentMeaning: 'used', sourcePath: 'getUsageInfo.3[0].2[2]' },
     ],
     updatedAt: new Date().toISOString(),
   };
@@ -340,7 +344,7 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
     provider: 'google-robin',
     status: 'ok',
     remainingPercent: null,
-    usageRows: [{ label: 'Current usage', providerPercent: 0, percentMeaning: 'used' }],
+    usageRows: [{ label: 'Current usage', providerPercent: 0, percentMeaning: 'used', sourcePath: 'getUsageInfo.3[0].2[0]' }],
     updatedAt: new Date().toISOString(),
   };
   f.store.save();
@@ -349,16 +353,21 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
     body: { jsonrpc: '2.0', id: 102, method: 'tools/call', params: { name: 'gemini_quota', arguments: {} } },
   })).json();
   assert.match(rowQuotaBody.result.content[0].text, /2 account\(s\) recorded/);
-  assert.match(rowQuotaBody.result.content[0].text, /Quota \[pro\].*Current usage 90% left, Weekly limit 68% left/);
+  assert.match(rowQuotaBody.result.content[0].text, /Quota \[pro\].*Current usage 90% left, Weekly limit 68% left, Usage window 1 75% left/);
   assert.match(rowQuotaBody.result.content[0].text, /Quota \[plus\].*Current usage 100% left/);
   assert.doesNotMatch(rowQuotaBody.result.content[0].text, /avg across 2 account/);
+  assert.doesNotMatch(rowQuotaBody.result.content[0].text, /Unspecified row/);
+  assert.doesNotMatch(rowQuotaBody.result.content[0].text, /private-user@example\.com/);
   const sc = rowQuotaBody.result.structuredContent;
   assert.equal(sc.snapshotCount, 2);
   assert.deepEqual(sc.tiers.map((t) => t.tier), ['pro', 'plus']);
+  assert.equal(sc.tiers[0].windows.length, 3);
   assert.equal(sc.tiers[0].windows[0].label, 'Current usage');
   assert.equal(sc.tiers[0].windows[0].avgRemainingPercent, 90);
   assert.equal(sc.tiers[0].windows[1].label, 'Weekly limit');
   assert.equal(sc.tiers[0].windows[1].avgRemainingPercent, 68);
+  assert.equal(sc.tiers[0].windows[2].label, 'Usage window 1');
+  assert.equal(sc.tiers[0].windows[2].avgRemainingPercent, 75);
   assert.equal(sc.tiers[1].windows[0].avgRemainingPercent, 100);
   assert.equal(JSON.stringify(sc).includes('@'), false);
 
