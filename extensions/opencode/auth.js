@@ -94,12 +94,40 @@ export function resolveOpenCodePrefixCache(env = process.env) {
   return parseOptInBooleanEnv(env?.GEMINI_OPENCODE_PREFIX_CACHE);
 }
 
+export const DEFAULT_OPENCODE_TIMEOUT_MS = 300_000;
+export const MIN_OPENCODE_TIMEOUT_MS = 10_000;
+export const MAX_OPENCODE_TIMEOUT_MS = 600_000;
+export const OPENCODE_TIMEOUT_MS_ENV = 'GEMINI_OPENCODE_TIMEOUT_MS';
+
+export function parseOpenCodeTimeoutMs(raw) {
+  let value;
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) return undefined;
+    value = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d{1,6}$/.test(trimmed)) return undefined;
+    value = Number(trimmed);
+  } else {
+    return undefined;
+  }
+  if (!Number.isSafeInteger(value) || value < MIN_OPENCODE_TIMEOUT_MS || value > MAX_OPENCODE_TIMEOUT_MS) {
+    return undefined;
+  }
+  return value;
+}
+
+export function resolveOpenCodeTimeoutMs(env = process.env) {
+  return parseOpenCodeTimeoutMs(env?.[OPENCODE_TIMEOUT_MS_ENV]) ?? DEFAULT_OPENCODE_TIMEOUT_MS;
+}
+
 export function createOpenCodeAuthHook({
   client,
   env = process.env,
   acceptTerms = resolveOpenCodeAcceptTerms(env),
   streamThoughts = resolveOpenCodeStreamThoughts(env),
   prefixCache = resolveOpenCodePrefixCache(env),
+  timeoutMs = resolveOpenCodeTimeoutMs(env),
   startLoopbackLogin = defaultStartLoopbackLogin,
   refreshNativeCredential = defaultRefreshNativeCredential,
   acceptGoogleMainTerms = defaultAcceptGoogleMainTerms,
@@ -327,6 +355,11 @@ export function createOpenCodeAuthHook({
       typeof provider?.options?.prefixCache === 'boolean'
         ? provider.options.prefixCache
         : Boolean(prefixCache);
+    const effectiveTimeoutMs =
+      parseOpenCodeTimeoutMs(provider?.options?.timeoutMs) ??
+      (Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= MAX_OPENCODE_TIMEOUT_MS
+        ? timeoutMs
+        : DEFAULT_OPENCODE_TIMEOUT_MS);
     const continuationCache = effectivePrefixCache ? new ContinuationCache() : null;
 
     // Track in-memory credential, tier, and accountEpoch strictly per-loader so concurrent loaders
@@ -462,6 +495,7 @@ export function createOpenCodeAuthHook({
         ...(uploadImages ? { uploadImages } : {}),
         streamThoughts: effectiveStreamThoughts,
         prefixCache: effectivePrefixCache,
+        timeoutMs: effectiveTimeoutMs,
         ...(continuationCache ? { continuationCache } : {}),
       }),
     };

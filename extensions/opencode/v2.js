@@ -18,6 +18,7 @@ import {
   resolveOpenCodeAcceptTerms,
   resolveOpenCodePrefixCache,
   resolveOpenCodeStreamThoughts,
+  resolveOpenCodeTimeoutMs,
 } from './auth.js';
 
 export const OPENCODE_V2_PLUGIN_ID = 'opencode-gemini-app';
@@ -26,7 +27,6 @@ export const BRIDGE_TOKEN_HEADER = 'x-gemini-app-bridge-token';
 
 const MAX_BRIDGE_BODY_BYTES = 64 * 1024 * 1024;
 const MAX_BRIDGE_TOTAL_BODY_BYTES = 128 * 1024 * 1024;
-const BRIDGE_TIMEOUT_MS = 300_000;
 const BRIDGE_CANONICAL_CHAT_URL = 'http://127.0.0.1/v1/chat/completions';
 
 function computeExpiresAtMs(expiresInSeconds, now = Date.now) {
@@ -437,7 +437,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
     openTurn,
     uploadImages,
     now = Date.now,
-    timeoutMs = BRIDGE_TIMEOUT_MS,
+    timeoutMs = resolveOpenCodeTimeoutMs(env),
     maxBodyBytes = MAX_BRIDGE_BODY_BYTES,
     maxTotalBodyBytes = Math.max(maxBodyBytes, MAX_BRIDGE_TOTAL_BODY_BYTES),
   } = deps;

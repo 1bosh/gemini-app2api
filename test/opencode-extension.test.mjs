@@ -4,6 +4,14 @@ import http from 'node:http';
 import { startLoopbackLogin as realStartLoopbackLogin, refreshNativeCredential as realRefreshNativeCredential } from '../native-wire/oauth-loopback.mjs';
 import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { createGeminiAppOpenCodePlugin } from '../extensions/opencode/index.js';
+import {
+  DEFAULT_OPENCODE_TIMEOUT_MS,
+  MAX_OPENCODE_TIMEOUT_MS,
+  MIN_OPENCODE_TIMEOUT_MS,
+  OPENCODE_TIMEOUT_MS_ENV,
+  parseOpenCodeTimeoutMs,
+  resolveOpenCodeTimeoutMs,
+} from '../extensions/opencode/auth.js';
 import { createOpenCodeFetch } from '../extensions/opencode/fetch.js';
 import {
   createGeminiAppOpenCodeV2Plugin,
@@ -2647,6 +2655,117 @@ test('OpenCode V1 & V2 opt-in thought streaming: default OFF preserves retry; pr
     const v2Wire = await v2Res.text();
     assert.equal(v2Wire.includes('"reasoning_content":"V2 thought"'), true);
     assert.equal(v2Wire.includes('"content":"V2 answer"'), true);
+  } finally {
+    await cleanupV2();
+  }
+});
+
+test('OpenCode V1 & V2 configurable request/bridge timeout: bounded 10s-600s, default 300s, and precedence (#49)', async () => {
+  assert.equal(DEFAULT_OPENCODE_TIMEOUT_MS, 300_000);
+  assert.equal(MIN_OPENCODE_TIMEOUT_MS, 10_000);
+  assert.equal(MAX_OPENCODE_TIMEOUT_MS, 600_000);
+  assert.equal(resolveOpenCodeTimeoutMs({}), 300_000);
+  assert.equal(resolveOpenCodeTimeoutMs({ [OPENCODE_TIMEOUT_MS_ENV]: '600000' }), 600_000);
+  assert.equal(resolveOpenCodeTimeoutMs({ [OPENCODE_TIMEOUT_MS_ENV]: ' 10000 ' }), 10_000);
+  assert.equal(parseOpenCodeTimeoutMs(450_000), 450_000);
+  for (const bad of [undefined, null, '', ' ', '0', '-1', '300', '9999', '600001', '1.5', 'abc', 9_999, 600_001, 1.5, NaN, true, {}]) {
+    assert.equal(parseOpenCodeTimeoutMs(bad), undefined, `invalid timeout ${String(bad)} must return undefined`);
+  }
+  assert.equal(resolveOpenCodeTimeoutMs({ [OPENCODE_TIMEOUT_MS_ENV]: '999999' }), 300_000);
+
+  // V1 precedence: provider.options.timeoutMs > host plugin options.timeoutMs > GEMINI_OPENCODE_TIMEOUT_MS > 300_000
+  const observedTimeouts = [];
+  const makeV1 = (env = {}) => createGeminiAppOpenCodePlugin({
+    env,
+    fetchGoogleSubscription: async () => ({ payload: v(21, 3) }),
+    openTurn: (_tok, opts) => {
+      observedTimeouts.push(opts.timeoutMs);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('OK') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const getAuth = async () => ({ type: 'oauth', refresh: 'r-timeout', access: 'a-timeout', expires: Date.now() + 600_000 });
+  const runTurn = async (loaded) => {
+    const res = await loaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res.status, 200);
+  };
+
+  // Default 300_000
+  const defHooks = await makeV1({})({});
+  await runTurn(await defHooks.auth.loader(getAuth, {}));
+  assert.equal(observedTimeouts.at(-1), 300_000);
+
+  // Env 480_000
+  const envHooks = await makeV1({ [OPENCODE_TIMEOUT_MS_ENV]: '480000' })({});
+  await runTurn(await envHooks.auth.loader(getAuth, {}));
+  assert.equal(observedTimeouts.at(-1), 480_000);
+
+  // Invalid host option falls back to env 480_000 (not 300_000)
+  const badHostHooks = await makeV1({ [OPENCODE_TIMEOUT_MS_ENV]: '480000' })({}, { timeoutMs: '999999' });
+  await runTurn(await badHostHooks.auth.loader(getAuth, {}));
+  assert.equal(observedTimeouts.at(-1), 480_000);
+
+  // Valid host option 540_000 overrides env 480_000
+  const hostHooks = await makeV1({ [OPENCODE_TIMEOUT_MS_ENV]: '480000' })({}, { timeoutMs: 540_000 });
+  await runTurn(await hostHooks.auth.loader(getAuth, {}));
+  assert.equal(observedTimeouts.at(-1), 540_000);
+
+  // provider.options.timeoutMs 600_000 overrides host option 540_000; invalid provider option keeps host 540_000
+  await runTurn(await hostHooks.auth.loader(getAuth, { options: { timeoutMs: 600_000 } }));
+  assert.equal(observedTimeouts.at(-1), 600_000);
+  await runTurn(await hostHooks.auth.loader(getAuth, { options: { timeoutMs: 500 } }));
+  assert.equal(observedTimeouts.at(-1), 540_000);
+
+  // V2 propagates GEMINI_OPENCODE_TIMEOUT_MS to both provider.settings.timeout and openTurn timeoutMs.
+  const v2Observed = [];
+  const v2Plugin = createGeminiAppOpenCodeV2Plugin({
+    env: { [OPENCODE_TIMEOUT_MS_ENV]: '600000' },
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      v2Observed.push(opts.timeoutMs);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('V2 timeout ok') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const mockV2 = createMockOpenCodeV2Context({
+    initialCred: {
+      type: 'oauth',
+      methodID: OPENCODE_V2_OAUTH_METHOD_ID,
+      refresh: 'r-v2-timeout',
+      access: 'a-v2-timeout',
+      expires: Date.now() + 600_000,
+      metadata: { tier: 'pro', tierRpc: 'GetUserStatus' },
+    },
+  });
+  const cleanupV2 = await v2Plugin.setup(mockV2.ctx);
+  try {
+    const providerEntry = mockV2.providers.get(PROVIDER_ID);
+    assert.equal(providerEntry.info.settings.timeout, 600_000);
+    const v2Res = await fetch(`${providerEntry.info.settings.baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [BRIDGE_TOKEN_HEADER]: providerEntry.info.headers[BRIDGE_TOKEN_HEADER],
+      },
+      body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'v2 timeout' }] }),
+    });
+    assert.equal(v2Res.status, 200);
+    assert.equal(v2Observed.at(-1), 600_000);
   } finally {
     await cleanupV2();
   }
