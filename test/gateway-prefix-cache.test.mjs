@@ -1971,3 +1971,56 @@ test("complete_grace names incomplete, delta-hit rejection surfaces end-to-end, 
   assert.equal(turn.commitRejection, null);
   assert.equal(cache.snapshot({ enabled: true }).commitRejections, undefined);
 });
+
+test("admission queue prefers the prefix-cache cursor account over a stale session affinity", async (t) => {
+  const f = await fixture({ accountCount: 2, queueWaitMs: 5000, queueMaxPending: 16 });
+  t.after(f.close);
+  f.store.updateSettings({ prefixCacheEnabled: true });
+
+  const seen = [];
+  f.app.provider.openTurn = (_token, opts) => {
+    const idx = seen.length + 1;
+    seen.push({ hasContinuation: Buffer.isBuffer(opts.continuation), wireText: opts.messages.map(m => m.content).join("\n") });
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          // A delta continuation must echo the lease's conversation id.
+          const convId = Buffer.isBuffer(opts.continuation) ? "c_adm_1" : `c_adm_${idx}`;
+          yield { type: "frame", bytes: contFrame(convId, `tok_adm_${idx}`) };
+          yield { type: "frame", bytes: responseFrame(`Admission reply #${idx}`, { convId }) };
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() {},
+    };
+  };
+
+  const session = { "X-Session-ID": "admission_affinity" };
+  const convA = [{ role: "user", content: "Conversation A first question" }];
+
+  // Turn 1: conversation A seeds its cursor on whichever account the pool picks.
+  const r1 = await sendChat(f, { model: "gemini-neon", messages: convA }, session);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get("x-gemini-prefix-cache"), "seed");
+  const cursorAccount = f.app.overview().requests[0].accountId;
+
+  // Another conversation in the same session runs on the other account (cursor account
+  // temporarily disabled), so the session hint now points away from conversation A's cursor.
+  f.store.data.accounts.find((a) => a.id === cursorAccount).enabled = false;
+  const r2 = await sendChat(f, { model: "gemini-neon", messages: [{ role: "user", content: "Conversation B first question" }] }, session);
+  assert.equal(r2.status, 200);
+  const otherAccount = f.app.overview().requests[0].accountId;
+  assert.notEqual(otherAccount, cursorAccount);
+  f.store.data.accounts.find((a) => a.id === cursorAccount).enabled = true;
+
+  // Turn 3: conversation A's next turn must use the cursor's account and hit (delta),
+  // not the session hint's account (full replay miss) now that admission is engaged.
+  const r3 = await sendChat(f, {
+    model: "gemini-neon",
+    messages: [...convA, { role: "assistant", content: "Admission reply #1" }, { role: "user", content: "Conversation A second question" }],
+  }, session);
+  assert.equal(r3.status, 200);
+  assert.equal(f.app.overview().requests[0].accountId, cursorAccount);
+  assert.equal(r3.headers.get("x-gemini-prefix-cache"), "hit");
+  assert.equal(seen.at(-1).hasContinuation, true);
+});

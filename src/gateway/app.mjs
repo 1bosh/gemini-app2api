@@ -1868,7 +1868,10 @@ export function createGateway({
             const cachedAccountId = preContinuationPlan?.canHit
               ? continuationCache.peekAccountId(owner, identity.sessionId || "", preContinuationPlan.prefixHash)
               : null;
-            const selectionHint = cachedAccountId && !baseHint?.preferredAccountId
+            // The cursor's account is the only one that can serve this turn as a delta, so
+            // it must outrank the session hint here; the non-queued path already prefers the
+            // lease account over session affinity (pool.run preferredAccountId).
+            const selectionHint = cachedAccountId
               ? { ...baseHint, preferredAccountId: cachedAccountId }
               : baseHint;
             admissionGrant = await admission.acquire({
