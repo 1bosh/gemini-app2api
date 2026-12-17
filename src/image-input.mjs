@@ -388,6 +388,20 @@ function lookupValidatedCache(cacheHandle, url, expectedKind = 'image') {
   return null;
 }
 
+function storeValidatedImageRecord(store, rawUrl, decoded) {
+  const record = Object.freeze({
+    mimeType: decoded.mimeType,
+    data: decoded.data,
+    width: decoded.width,
+    height: decoded.height,
+    url: decoded.url,
+    ...(rawUrl !== decoded.url ? { rawUrl } : {}),
+  });
+  store.set(rawUrl, record);
+  store.set(record.url, record);
+  return record;
+}
+
 /**
  * Unforgeable, request-scoped in-process cache of validated image bytes.
  * Validated Buffers stay private inside this module so callers cannot mutate
@@ -402,17 +416,7 @@ export function createValidatedImageCache() {
       if (existing) {
         return { mimeType: existing.mimeType, width: existing.width, height: existing.height, url: existing.url };
       }
-      const decoded = decodeImageDataUrl(url);
-      const record = Object.freeze({
-        mimeType: decoded.mimeType,
-        data: decoded.data,
-        width: decoded.width,
-        height: decoded.height,
-        url: decoded.url,
-        ...(url !== decoded.url ? { rawUrl: url } : {}),
-      });
-      store.set(url, record);
-      store.set(record.url, record);
+      const record = storeValidatedImageRecord(store, url, decodeImageDataUrl(url));
       return { mimeType: record.mimeType, width: record.width, height: record.height, url: record.url };
     },
     encodeBytes(data, mimeType) {
@@ -420,7 +424,7 @@ export function createValidatedImageCache() {
       // Copy caller Buffer before validating so later caller mutations cannot alter stored bytes.
       const ownBytes = Buffer.from(data);
       const decoded = decodeImageBytes(ownBytes, mimeType);
-      const canonicalBytes = decoded.data.length === ownBytes.length ? ownBytes : Buffer.from(decoded.data);
+      const canonicalBytes = decoded.data;
       const url = `data:${decoded.mimeType};base64,${canonicalBytes.toString('base64')}`;
       if (Buffer.byteLength(url) > MAX_IMAGE_URL_BYTES) fail('IMAGE_TOO_LARGE', 413);
       const record = Object.freeze({
@@ -599,17 +603,7 @@ export function normalizeImageUrl(url, detail, decodedCache) {
   if (cached) return cached.url;
   const store = decodedCache && typeof decodedCache === 'object' ? validatedImageCaches.get(decodedCache) : undefined;
   const decoded = decodeImageDataUrl(url);
-  if (store) {
-    const record = Object.freeze({
-      mimeType: decoded.mimeType,
-      data: decoded.data,
-      width: decoded.width,
-      height: decoded.height,
-      url: decoded.url,
-    });
-    store.set(url, record);
-    store.set(record.url, record);
-  }
+  if (store) storeValidatedImageRecord(store, url, decoded);
   return decoded.url;
 }
 export function resolveMaxImages(maxImages) {

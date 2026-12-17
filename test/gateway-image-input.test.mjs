@@ -5,7 +5,7 @@ import http2 from 'node:http2';
 import { deflateSync } from 'node:zlib';
 import { normalizeChatRequest, normalizeResponsesRequest, buildCanonicalPrompt, PROMPT_MAX_BYTES, CANONICAL_IMAGE_COUNT } from '../src/openai-contract.mjs';
 import { measurePromptImagePayload } from '../src/openai-usage.mjs';
-import { decodeImageDataUrl, decodeImageBytes, decodeMediaBytes, createValidatedImageCache, collectImageInputs, createCrc32, jsCrc32, hasCanonicalBase64Tail, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES, MAX_GIF_BLOCKS, MAX_GIF_SUBBLOCKS } from '../src/image-input.mjs';
+import { decodeImageDataUrl, decodeImageBytes, decodeMediaBytes, createValidatedImageCache, collectImageInputs, normalizeImageUrl, createCrc32, jsCrc32, hasCanonicalBase64Tail, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES, MAX_GIF_BLOCKS, MAX_GIF_SUBBLOCKS } from '../src/image-input.mjs';
 import { buildConsumerToolInitial } from '../native-wire/consumer-tool-codec.mjs';
 import { buildClientGenerate, GrpcMessageReader, frameGrpcMessage, NATIVE_ATTACHMENT_EXTENSIONS } from '../native-wire/robin-current.mjs';
 import { parse } from '../native-wire/protobuf.mjs';
@@ -1471,8 +1471,8 @@ test('PNG, JPEG (baseline, progressive multi-scan, EXIF thumbnail), and WebP str
   const scan1 = Buffer.from([0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56]); // includes stuffed 0xFF 0x00 and RST0
   const dht = Buffer.from([0xff, 0xc4, 0x00, 0x04, 0x00, 0x00]);
   const sos2 = Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x01, 0x3f, 0x00]);
-  const scan2 = Buffer.from([0x78, 0x9a]);
-  const progCanonical = Buffer.concat([Buffer.from([0xff, 0xd8]), app1WithThumbEoi, sof2, sos1, scan1, dht, sos2, scan2, Buffer.from([0xff, 0xd9])]);
+  const scan2 = Buffer.from([0x78, 0xff, 0xd7, 0x9a]); // includes RST7
+  const progCanonical = Buffer.concat([Buffer.from([0xff, 0xd8]), app1WithThumbEoi, sof2, sos1, scan1, dht, sos2, scan2, Buffer.from([0xff, 0xff, 0xd9])]); // fill 0xFF before EOI
   const progWithTrailer = Buffer.concat([progCanonical, trailer]);
   const decProg = decodeImageDataUrl(url(progWithTrailer, 'image/jpeg'));
   assert.equal(decProg.width, 3);
@@ -1488,18 +1488,40 @@ test('PNG, JPEG (baseline, progressive multi-scan, EXIF thumbnail), and WebP str
   assert.deepEqual(decWebp.data, WEBP);
   assert.equal(decWebp.url, url(WEBP, 'image/webp'));
 
-  // 5) Validated image cache strips trailers in both decodeDataUrl() and encodeBytes(), and Chat/Responses forward canonical stripped bytes.
+  // 5) Validated image cache strips trailers in decodeDataUrl(), encodeBytes(), and normalizeImageUrl() (preserving rawUrl cache hit),
+  //    and both Chat and Responses forward canonical stripped bytes.
   const cache = createValidatedImageCache();
-  const cachedFromUrl = cache.decodeDataUrl(url(pngWithTrailer, 'image/png'));
+  const pngTrailerUrl = url(pngWithTrailer, 'image/png');
+  const cachedFromUrl = cache.decodeDataUrl(pngTrailerUrl);
   assert.equal(cachedFromUrl.url, url(PNG, 'image/png'));
   const cachedFromBytes = cache.encodeBytes(jpegWithTrailer, 'image/jpeg');
   assert.equal(cachedFromBytes.url, url(JPEG, 'image/jpeg'));
+  // pi-astra P2 regression: normalizeImageUrl() must record rawUrl so repeat calls hit the cache without re-decoding.
+  const normCache = createValidatedImageCache();
+  const jpegTrailerUrl = url(jpegWithTrailer, 'image/jpeg');
+  assert.equal(normalizeImageUrl(jpegTrailerUrl, 'auto', normCache), url(JPEG, 'image/jpeg'));
+  assert.equal(normCache.size, 2);
+  const origFrom = Buffer.from;
+  let decodeCalls = 0;
+  Buffer.from = (...args) => { if (args[1] === 'base64') decodeCalls++; return origFrom(...args); };
+  try {
+    assert.equal(normalizeImageUrl(jpegTrailerUrl, 'auto', normCache), url(JPEG, 'image/jpeg'));
+    assert.equal(normalizeImageUrl(url(JPEG, 'image/jpeg'), 'auto', normCache), url(JPEG, 'image/jpeg'));
+  } finally {
+    Buffer.from = origFrom;
+  }
+  assert.equal(decodeCalls, 0, 'Repeated normalizeImageUrl() on raw or canonical trailer URL must hit cache with 0 base64 decodes');
   const chatBody = normalizeChatRequest({
     model: 'gemini-neon',
-    messages: [user([image(url(pngWithTrailer, 'image/png')), image(url(jpegWithTrailer, 'image/jpeg')), image(url(webpWithTrailer, 'image/webp'))])],
+    messages: [user([image(pngTrailerUrl), image(jpegTrailerUrl), image(url(webpWithTrailer, 'image/webp'))])],
   });
   const prompt = buildCanonicalPrompt(chatBody);
   assert.deepEqual(prompt.images.map(x => x.data), [PNG, JPEG, WEBP]);
+  const respResult = normalizeResponsesRequest({
+    model: 'gemini-neon',
+    input: [{ role: 'user', content: [{ type: 'input_image', image_url: jpegTrailerUrl }, { type: 'input_image', image_url: url(webpWithTrailer, 'image/webp') }] }],
+  });
+  assert.deepEqual(buildCanonicalPrompt(respResult.body).images.map(x => x.data), [JPEG, WEBP]);
 
   // 6) Fail-closed invariants preserved: truncated JPEG (missing EOI), JPEG with EOI before SOS, empty SOS scan,
   //    corrupt PNG CRC with trailer, WebP truncated below RIFF size, and GIF with trailing bytes all still fail with 400.
