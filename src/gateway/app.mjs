@@ -412,6 +412,7 @@ export function createGateway({
   downgradeBackoffJitter = 0.15,
   nativeSearchMaxPromptBytes = undefined,
   chatStreamThoughts = false,
+  prefixCacheLimits = undefined,
 } = {}) {
   if (!store) throw new TypeError("store required");
   if (typeof chatStreamThoughts !== "boolean") {
@@ -449,7 +450,7 @@ export function createGateway({
   const controllers = new Set(),
     inFlightTasks = new Set();
   let admission = null;
-  const continuationCache = new ContinuationCache();
+  const continuationCache = new ContinuationCache(prefixCacheLimits);
   const auditEvent = (action, target = null) => {
     audit.unshift({ id: crypto.randomUUID(), at: Date.now(), action, target });
     audit.length = Math.min(audit.length, 200);

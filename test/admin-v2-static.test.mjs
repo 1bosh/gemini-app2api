@@ -39,7 +39,7 @@ function fixture(demo = false, fetchImpl = () => { throw Error('Unexpected netwo
     window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, fetch: fetchImpl,
   };
   const context = vm.createContext(sandbox);
-  vm.runInContext(source.replace(/\nboot\(\);\s*$/, '\n') + '\nglobalThis.subject = { api, versionTag, shouldShowStarPrompt, dismissStarPrompt, hasSignedInAccountOrActivity, GITHUB_REPO_URL, requestMetadata, isNormalRequest, presetSnippetText, snippet, sanitizeDiagnostics, safeError, makeDemo, demoApi, setDemoScenario, syncDemoState, formatBytes, overviewModelTelemetry, accountModelTelemetryView, planExcludedLabel, modelExcludedByPlan, accountModelChips, S, words, I18N, t, toZhCN, reasonLabel, modelStateLabel, accountCoolingDown, accountNeedsSignIn, accountRoutingEligible, accountRoutingLabel, accountAttentionReasons, accountHasAttention, poolCurrentWindowSummary, filteredAccounts, editableSettings, filteredRequests, addAccount, modelEvidence, localRoutingState, readableMilliseconds, quotaRowIdentity, applyRouteFromHash, openAccountDrawer, closeAccountDrawer, renderAccountDrawer, refresh, focusRouteTarget, copyApiKey, toggleRevealKey, revealedKeys, expireSession, upstreamErrorView };', context, { timeout: 2000 });
+  vm.runInContext(source.replace(/\nboot\(\);\s*$/, '\n') + '\nglobalThis.subject = { api, versionTag, shouldShowStarPrompt, dismissStarPrompt, hasSignedInAccountOrActivity, GITHUB_REPO_URL, requestMetadata, isNormalRequest, presetSnippetText, snippet, sanitizeDiagnostics, safeError, makeDemo, demoApi, setDemoScenario, syncDemoState, formatBytes, overviewModelTelemetry, accountModelTelemetryView, planExcludedLabel, modelExcludedByPlan, accountModelChips, S, words, I18N, t, toZhCN, reasonLabel, modelStateLabel, accountCoolingDown, accountNeedsSignIn, accountRoutingEligible, accountRoutingLabel, accountAttentionReasons, accountHasAttention, poolCurrentWindowSummary, filteredAccounts, editableSettings, filteredRequests, addAccount, modelEvidence, localRoutingState, readableMilliseconds, quotaRowIdentity, applyRouteFromHash, openAccountDrawer, closeAccountDrawer, renderAccountDrawer, refresh, focusRouteTarget, copyApiKey, toggleRevealKey, revealedKeys, expireSession, upstreamErrorView, prefixCacheStatsText };', context, { timeout: 2000 });
   return { ...sandbox.subject, nodesById, createdTexts, location: sandbox.location };
 }
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -918,6 +918,20 @@ test("upstream error evidence shows GOAWAY provenance without an undefined reset
   assert.doesNotMatch(session, /RST_STREAM/);
   assert.match(session, /23/);
   assert.match(session, /too_many_pings/);
+});
+
+test("prefixCacheStatsText displays both global and per-API-key cursor caps in EN, zh-HK, and zh-CN", () => {
+  const f = fixture();
+  const sample = { hits: 12, misses: 1, seeds: 13, fallbacks: 0, savedWireBytes: 4096, entries: 12, maxEntries: 256, maxEntriesPerOwner: 32 };
+  f.S.lang = "en";
+  assert.match(f.prefixCacheStatsText(sample), /12\/256 cursors · 32 per API key/);
+  f.S.lang = "zh-HK";
+  assert.match(f.prefixCacheStatsText(sample), /游標 12\/256 · 每把 API 金鑰上限 32/);
+  f.S.lang = "zh-CN";
+  assert.match(f.prefixCacheStatsText(sample), /游标 12\/256 · 每把 API 密钥上限 32/);
+  // Fallback when older snapshot omits maxEntriesPerOwner.
+  f.S.lang = "en";
+  assert.match(f.prefixCacheStatsText({ entries: 4, maxEntries: 4 }), /4\/4 cursors · 4 per API key/);
 });
 
 test('versionTag reads overview.version dynamically without stale hardcoded fallback', () => {

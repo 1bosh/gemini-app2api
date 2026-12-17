@@ -16,6 +16,7 @@ import { resolveNativeSearchMaxPromptBytes } from "./openai-contract.mjs";
 import { loadLocalEnvironment } from "./gateway/environment.mjs";
 import { parseRoutingAccountIds } from './gateway/routing-policy.mjs';
 import { HTTP2_PING_INTERVAL_ENV, parseHttp2PingIntervalEnv } from './gateway/native-transport.mjs';
+import { resolvePrefixCacheLimitsEnv } from './gateway/continuation-cache.mjs';
 
 async function closeBounded(instance, timeoutMs = 7000) {
   if (!instance) return { ok: true, timedOut: false };
@@ -122,8 +123,9 @@ try {
   const automaticRecovery = process.env.GATEWAY_AUTOMATIC_RECOVERY;
   if (automaticRecovery !== undefined && !['0', '1'].includes(automaticRecovery)) throw fault('INVALID_AUTOMATIC_RECOVERY');
   const chatStreamThoughts = parseChatStreamThoughtsEnv(process.env.GATEWAY_CHAT_STREAM_THOUGHTS);
-  // Fail fast on an invalid HTTP/2 keepalive override instead of on the first native turn.
+  // Fail fast on an invalid HTTP/2 keepalive or prefix-cache capacity override.
   parseHttp2PingIntervalEnv(process.env[HTTP2_PING_INTERVAL_ENV]);
+  const prefixCacheLimits = resolvePrefixCacheLimitsEnv(process.env);
   store.ensureInitialized();
   app = createGateway({
     store,
@@ -139,6 +141,7 @@ try {
     callbackHost,
     nativeSearchMaxPromptBytes,
     chatStreamThoughts,
+    prefixCacheLimits,
   });
   const origin = await app.listen(settings);
   let stopping = false;
