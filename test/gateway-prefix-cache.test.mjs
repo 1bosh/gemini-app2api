@@ -1503,3 +1503,43 @@ test("prefix cache capacity limits: single-key 12-conversation workload (#46), a
   assert.equal(cache.commitSeed({ owner: "owner-d", partition: "p", accountId: "acc-1", nextPrefixHash: "p4", contBytes: Buffer.from("d1"), convId: "cd1", enabledEpoch: e }), true);
   assert.equal(cache.snapshot({ enabled: true }).entries, 3);
 });
+
+test("resumable SSE early keepalive headers strip tentative prefix-cache and attempt headers (#48 P2-1)", async (t) => {
+  const f = await fixture({
+    accountCount: 1,
+    allowAutomaticRecovery: true,
+    keepaliveHeadersDelayMs: 25,
+  });
+  t.after(f.close);
+  f.store.updateSettings({ prefixCacheEnabled: true });
+
+  f.app.provider.openTurn = () => ({
+    events: {
+      async *[Symbol.asyncIterator]() {
+        await new Promise((r) => setTimeout(r, 80));
+        yield { type: "frame", bytes: responseFrame('{"ok":true}', { convId: "c_ka_1" }) };
+        yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+      },
+    },
+    cancel() {},
+  });
+
+  const res = await sendChat(
+    f,
+    {
+      model: "gemini-neon",
+      stream: true,
+      response_format: { type: "json_object" },
+      messages: [{ role: "user", content: "Delayed structured SSE" }],
+    },
+    { "x-session-id": "resumable-keepalive-48" },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-gemini-keepalive-headers"), "1");
+  assert.equal(res.headers.get("x-gemini-prefix-cache"), null);
+  assert.equal(res.headers.get("x-gemini-prefix-cache-reason"), null);
+  assert.equal(res.headers.get("x-gemini-provider-attempts"), null);
+  assert.equal(res.headers.get("x-gemini-failover-count"), null);
+  const wire = await res.text();
+  assert.match(wire, /\\"ok\\":true/);
+});

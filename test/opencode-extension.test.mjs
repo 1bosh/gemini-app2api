@@ -2769,4 +2769,76 @@ test('OpenCode V1 & V2 configurable request/bridge timeout: bounded 10s-600s, de
   } finally {
     await cleanupV2();
   }
+
+  // P3-1: Invalid injected deps.timeoutMs falls back to GEMINI_OPENCODE_TIMEOUT_MS (both V1 and V2).
+  const v1InvalidDep = createGeminiAppOpenCodePlugin({
+    env: { [OPENCODE_TIMEOUT_MS_ENV]: '480000' },
+    timeoutMs: 600_001,
+    fetchGoogleSubscription: async () => ({ payload: v(21, 3) }),
+    openTurn: (_tok, opts) => {
+      observedTimeouts.push(opts.timeoutMs);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('OK') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  await runTurn(await (await v1InvalidDep({})).auth.loader(getAuth, {}));
+  assert.equal(observedTimeouts.at(-1), 480_000);
+
+  const v2InvalidDep = createGeminiAppOpenCodeV2Plugin({
+    env: { [OPENCODE_TIMEOUT_MS_ENV]: '480000' },
+    timeoutMs: 600_001,
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      v2Observed.push(opts.timeoutMs);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('OK') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const mockV2Bad = createMockOpenCodeV2Context({
+    initialCred: {
+      type: 'oauth',
+      methodID: OPENCODE_V2_OAUTH_METHOD_ID,
+      refresh: 'r-v2-bad-dep',
+      access: 'a-v2-bad-dep',
+      expires: Date.now() + 600_000,
+      metadata: { tier: 'pro', tierRpc: 'GetUserStatus' },
+    },
+  });
+  const cleanupV2Bad = await v2InvalidDep.setup(mockV2Bad.ctx);
+  try {
+    assert.equal(mockV2Bad.providers.get(PROVIDER_ID).info.settings.timeout, 480_000);
+  } finally {
+    await cleanupV2Bad();
+  }
+
+  // P2-2: Non-streaming JSON enforces a request-wide deadline across slow credential resolution / retries.
+  const slowJsonFetch = createOpenCodeFetch({
+    timeoutMs: 45,
+    resolveAccessToken: async ({ signal }) => {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 250);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+      });
+      return { accessToken: 'tok-never', subscriptionTier: 'pro' };
+    },
+    openTurn: () => { throw new Error('must not dispatch after deadline'); },
+  });
+  const slowJsonRes = await slowJsonFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'slow json' }] }),
+  });
+  assert.equal(slowJsonRes.status, 504);
+  assert.equal((await slowJsonRes.json()).error.code, 'NATIVE_TURN_TIMEOUT');
 });

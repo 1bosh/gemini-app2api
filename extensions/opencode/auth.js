@@ -17,7 +17,7 @@ import { ContinuationCache } from '../../src/gateway/continuation-cache.mjs';
 import { parseOptInBooleanEnv } from '../../src/gateway/continuation-turn.mjs';
 import { resolveOAuthConfig, computeExpiresAtMs } from '../pi/auth.js';
 import { PROVIDER_ID, VIRTUAL_BASE_URL } from './models.js';
-import { createOpenCodeFetch } from './fetch.js';
+import { createOpenCodeFetch, DEFAULT_OPENCODE_TIMEOUT_MS } from './fetch.js';
 import { PROVIDER_ICON } from './icon.js';
 
 const SUBSCRIPTION_PLAN_LABELS = Object.freeze({
@@ -94,7 +94,7 @@ export function resolveOpenCodePrefixCache(env = process.env) {
   return parseOptInBooleanEnv(env?.GEMINI_OPENCODE_PREFIX_CACHE);
 }
 
-export const DEFAULT_OPENCODE_TIMEOUT_MS = 300_000;
+export { DEFAULT_OPENCODE_TIMEOUT_MS };
 export const MIN_OPENCODE_TIMEOUT_MS = 10_000;
 export const MAX_OPENCODE_TIMEOUT_MS = 600_000;
 export const OPENCODE_TIMEOUT_MS_ENV = 'GEMINI_OPENCODE_TIMEOUT_MS';
@@ -357,9 +357,8 @@ export function createOpenCodeAuthHook({
         : Boolean(prefixCache);
     const effectiveTimeoutMs =
       parseOpenCodeTimeoutMs(provider?.options?.timeoutMs) ??
-      (Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= MAX_OPENCODE_TIMEOUT_MS
-        ? timeoutMs
-        : DEFAULT_OPENCODE_TIMEOUT_MS);
+      parseOpenCodeTimeoutMs(timeoutMs) ??
+      resolveOpenCodeTimeoutMs(env);
     const continuationCache = effectivePrefixCache ? new ContinuationCache() : null;
 
     // Track in-memory credential, tier, and accountEpoch strictly per-loader so concurrent loaders

@@ -15,6 +15,7 @@ import { resolveOAuthConfig } from '../pi/auth.js';
 import { PROVIDER_ID, PROVIDER_NAME, buildOpenCodeV2Models, isModelExcludedForTier } from './models.js';
 import { createOpenCodeFetch } from './fetch.js';
 import {
+  parseOpenCodeTimeoutMs,
   resolveOpenCodeAcceptTerms,
   resolveOpenCodePrefixCache,
   resolveOpenCodeStreamThoughts,
@@ -437,10 +438,11 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
     openTurn,
     uploadImages,
     now = Date.now,
-    timeoutMs = resolveOpenCodeTimeoutMs(env),
+    timeoutMs = undefined,
     maxBodyBytes = MAX_BRIDGE_BODY_BYTES,
     maxTotalBodyBytes = Math.max(maxBodyBytes, MAX_BRIDGE_TOTAL_BODY_BYTES),
   } = deps;
+  const effectiveTimeoutMs = parseOpenCodeTimeoutMs(timeoutMs) ?? resolveOpenCodeTimeoutMs(env);
   const subscriptionFetch = fetchGoogleSubscription || fetchGoogleUsageInfo || defaultFetchGoogleSubscription;
 
   return {
@@ -823,7 +825,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
         streamThoughts: Boolean(streamThoughts),
         prefixCache: prefixCacheEnabled,
         ...(continuationCache ? { continuationCache } : {}),
-        timeoutMs,
+        timeoutMs: effectiveTimeoutMs,
       });
 
       const bridge = await startOpenCodeV2Bridge({ openCodeFetch, maxBodyBytes, maxTotalBodyBytes });
@@ -991,7 +993,7 @@ export function createGeminiAppOpenCodeV2Plugin(deps = {}) {
               },
               settings: {
                 baseURL: bridge.baseUrl,
-                timeout: timeoutMs,
+                timeout: effectiveTimeoutMs,
                 headerTimeout: false,
                 chunkTimeout: false,
               },

@@ -644,7 +644,22 @@ test('OpenCode V2: GEMINI_OPENCODE_PREFIX_CACHE=1 hits across loopback bridge an
     });
     assert.equal(r2.status, 200);
     assert.equal(r2.headers.get('x-gemini-prefix-cache'), 'hit');
+    assert.equal(r2.headers.get('x-gemini-prefix-cache-reason'), null);
     assert.ok(Buffer.isBuffer(seen[1].continuation));
+
+    // V2 bridge transparently forwards x-gemini-prefix-cache-reason on bypass.
+    const rBypass = await fetch(`${endpointUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bridgeHeaders },
+      body: JSON.stringify({
+        model: 'gemini-auto',
+        stream: false,
+        messages: [{ role: 'user', content: 'V2 bypass model' }],
+      }),
+    });
+    assert.equal(rBypass.status, 200);
+    assert.equal(rBypass.headers.get('x-gemini-prefix-cache'), 'bypass');
+    assert.equal(rBypass.headers.get('x-gemini-prefix-cache-reason'), 'unsupported_model');
   } finally {
     await cleanup?.();
   }

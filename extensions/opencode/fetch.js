@@ -21,7 +21,8 @@ import { normalizeOpenCodeModelId } from './models.js';
 import { normalizeMediaParts } from './media.js';
 
 const KEEPALIVE_INTERVAL_MS = 15_000;
-const DEFAULT_TIMEOUT_MS = 300_000;
+export const DEFAULT_OPENCODE_TIMEOUT_MS = 300_000;
+const DEFAULT_TIMEOUT_MS = DEFAULT_OPENCODE_TIMEOUT_MS;
 const DEFAULT_SSE_HIGH_WATER_BYTES = 256 * 1024;
 const DEFAULT_SSE_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
@@ -529,11 +530,25 @@ export function createOpenCodeFetch({
 
     if (!stream) {
       let activeTurn = null;
+      const jsonAbort = new AbortController();
+      const onCallerAbort = () => jsonAbort.abort(callerSignal?.reason ?? new Error('Request aborted'));
+      if (callerSignal?.aborted) {
+        onCallerAbort();
+      } else {
+        callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+      }
+      let jsonDeadlineTimer = null;
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        jsonDeadlineTimer = setTimeout(() => {
+          jsonAbort.abort(Object.assign(new Error('OpenCode request timeout'), { code: 'REQUEST_DEADLINE', status: 504 }));
+        }, timeoutMs);
+        jsonDeadlineTimer.unref?.();
+      }
       try {
         const { result, continuationTurn, canonicalPromptChars } = await runWithRetry({
           rawBody,
           requestedModel,
-          signal: callerSignal,
+          signal: jsonAbort.signal,
           onDelta: () => {},
           getOutputCommitState: () => ({ publishedBytes: 0, toolCallCount: 0, streamCommitted: false }),
           onModelResolved: (m) => { effectiveModel = m; },
@@ -585,8 +600,16 @@ export function createOpenCodeFetch({
         continuationTurn?.commit(result, { incomplete: Boolean(result.incomplete) });
         return new Response(responseBody, { status: 200, headers });
       } catch (err) {
+        if (jsonAbort.signal.reason?.code === 'REQUEST_DEADLINE') {
+          return jsonErrorResponse(Object.assign(new Error(err?.message || 'OpenCode request timeout'), {
+            code: 'NATIVE_TURN_TIMEOUT',
+            status: 504,
+          }));
+        }
         return jsonErrorResponse(err);
       } finally {
+        if (jsonDeadlineTimer) clearTimeout(jsonDeadlineTimer);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
         activeTurn?.dispose();
       }
     }
