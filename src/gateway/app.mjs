@@ -11,6 +11,7 @@ import {
   resolveNativeSearchMaxPromptBytes,
 } from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
+import { resolvePromptToolLimits } from "../prompt-tool-schema.mjs";
 import { Security } from "./security.mjs";
 import { openDirectTurn } from "./native-transport.mjs";
 import { runNativeToolTurn } from "./native-search-diagnostic.mjs";
@@ -413,6 +414,7 @@ export function createGateway({
   nativeSearchMaxPromptBytes = undefined,
   chatStreamThoughts = false,
   prefixCacheLimits = undefined,
+  toolLimits = undefined,
 } = {}) {
   if (!store) throw new TypeError("store required");
   if (typeof chatStreamThoughts !== "boolean") {
@@ -421,6 +423,7 @@ export function createGateway({
   const effectiveNativeSearchMaxPromptBytes = resolveNativeSearchMaxPromptBytes(
     nativeSearchMaxPromptBytes ?? process.env.GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES,
   );
+  const effectiveToolLimits = toolLimits === undefined ? undefined : resolvePromptToolLimits(toolLimits);
   if (queueWaitMs !== undefined && (!Number.isSafeInteger(queueWaitMs) || (queueWaitMs !== 0 && (queueWaitMs < 100 || queueWaitMs > 90000)))) {
     throw fault("INVALID_QUEUE_WAIT_MS");
   }
@@ -622,6 +625,17 @@ export function createGateway({
       throw fault("PROMPT_SIZE_LIMIT", 413);
     }
   }
+  const normalizeGatewayBody = (route, body, settings) => {
+    const maxImages = effectiveMaxImages(settings);
+    const shared = {
+      maxImages,
+      nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
+      ...(effectiveToolLimits !== undefined ? { toolLimits: effectiveToolLimits } : {}),
+    };
+    return route === "responses"
+      ? protocol.normalizeResponsesRequest(body, { ...shared, includePrompts: false }).body
+      : protocol.normalizeChatRequest(body, shared);
+  };
   async function execute(
     req,
     res,
@@ -647,19 +661,7 @@ export function createGateway({
       assertPromptByteLimit(body);
       settings = store.settings();
       if (!grant && active >= settings.maxConcurrent) throw fault("GATEWAY_BUSY", 429);
-      const maxImages = effectiveMaxImages(settings);
-      canonical =
-        preNormalized ??
-        (route === "responses"
-          ? protocol.normalizeResponsesRequest(body, {
-              maxImages,
-              nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
-              includePrompts: false,
-            }).body
-          : protocol.normalizeChatRequest(body, {
-              maxImages,
-              nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
-            }));
+      canonical = preNormalized ?? normalizeGatewayBody(route, body, settings);
       if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
         Array.isArray(message.content) && message.content.some(part =>
           part.type === "image_url" && /^https?:/i.test(part.image_url.url))))
@@ -797,6 +799,7 @@ export function createGateway({
           timeoutMs: settings.timeoutMs,
           preNormalized: true,
           nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
+          ...(effectiveToolLimits !== undefined ? { toolLimits: effectiveToolLimits } : {}),
           incrementalOutput: true,
           includeThoughts,
           deferToolCalls: true,
@@ -1836,17 +1839,7 @@ export function createGateway({
           ) {
             throw fault("GATEWAY_BUSY", 429);
           }
-          const maxImages = effectiveMaxImages(settings);
-          const canonical = route === 'responses'
-            ? protocol.normalizeResponsesRequest(body, {
-                maxImages,
-                nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
-                includePrompts: false,
-              }).body
-            : protocol.normalizeChatRequest(body, {
-                maxImages,
-                nativeSearchMaxPromptBytes: effectiveNativeSearchMaxPromptBytes,
-              });
+          const canonical = normalizeGatewayBody(route, body, settings);
           if (settings.allowRemoteImages !== true && canonical.messages.some(message =>
             Array.isArray(message.content) && message.content.some(part =>
               part.type === "image_url" && /^https?:/i.test(part.image_url.url)))) {

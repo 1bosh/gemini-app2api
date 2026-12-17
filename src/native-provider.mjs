@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { parse } from '../native-wire/protobuf.mjs';
 import { decodeClientGenerateResponseFields, decodeContinuationResponse } from '../native-wire/robin-current.mjs';
 import { ProtocolError, protocolError, compileToolPolicy, isCompiledToolPolicy, createToolCallSplitter, validateToolCompletion } from './tool-protocol.mjs';
+import { resolvePromptToolLimits } from './prompt-tool-schema.mjs';
 import { MODEL_ALIASES, MODEL_MODES, MODEL_SPECS, NATIVE_MODELS, PROMPT_MAX_BYTES, CANONICAL_BUILT, canonicalModel, normalizeChatRequest, normalizeResponsesRequest, buildCanonicalPrompt, writeChatResponse, writeResponsesResponse } from './openai-contract.mjs';
 import { RESPONSE_TOOL_IDENTITIES } from './responses-tool-namespaces.mjs';
 import { safeNativeEvidence } from './gateway/native-evidence.mjs';
@@ -292,9 +293,16 @@ export class NativeDirectProvider {
   async runTurn(accountId, canonicalChatBody, onDelta = () => {}, context = {}) {
     const timeoutMs = context.timeoutMs ?? this.timeoutMs;
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) fail('INVALID_TIMEOUT', 400);
+    const resolvedContextToolLimits = context.toolLimits === undefined ? undefined : resolvePromptToolLimits(context.toolLimits);
+    const effectiveToolLimits = resolvedContextToolLimits ?? canonicalChatBody?.[CANONICAL_BUILT]?.toolLimits;
+    const preToolLimitsMatch =
+      resolvedContextToolLimits === undefined ||
+      (canonicalChatBody?.[CANONICAL_BUILT]?.toolLimits?.tools === resolvedContextToolLimits.tools &&
+        canonicalChatBody?.[CANONICAL_BUILT]?.toolLimits?.declarationBytes === resolvedContextToolLimits.declarationBytes);
     const body =
       context.preNormalized === true &&
       canonicalChatBody?.[CANONICAL_BUILT]?.allowAutoModel === this.allowAutoModel &&
+      preToolLimitsMatch &&
       (!canonicalChatBody.native_search ||
         context.nativeSearchMaxPromptBytes === undefined ||
         canonicalChatBody?.[CANONICAL_BUILT]?.nativeSearchMaxPromptBytes === context.nativeSearchMaxPromptBytes)
@@ -302,6 +310,7 @@ export class NativeDirectProvider {
         : normalizeChatRequest(canonicalChatBody, {
             allowAutoModel: this.allowAutoModel,
             ...(context.nativeSearchMaxPromptBytes !== undefined ? { nativeSearchMaxPromptBytes: context.nativeSearchMaxPromptBytes } : {}),
+            ...(effectiveToolLimits !== undefined ? { toolLimits: effectiveToolLimits } : {}),
             ...(context.imageCache ? { _imageCache: context.imageCache } : {}),
           });
     if (body.native_search) return this.runNativeSearch(accountId, body, onDelta, { ...context, timeoutMs });
@@ -351,8 +360,9 @@ export class NativeDirectProvider {
     if (allowTextSnapshotReplacement && body.tools.length) fail('NATIVE_TEXT_SNAPSHOT_TOOLS_FORBIDDEN', 400);
     const built = body[CANONICAL_BUILT];
     const effectiveSearchMaxBytes = context.nativeSearchMaxPromptBytes ?? built?.nativeSearchMaxPromptBytes;
-    const policy = isCompiledToolPolicy(built?.policy) ? built.policy : compileToolPolicy(body.tools, body.tool_choice);
-    let { messages, images } = built ?? buildCanonicalPrompt(body, undefined, undefined, policy, undefined, effectiveSearchMaxBytes);
+    const effectiveToolLimits = context.toolLimits ?? built?.toolLimits;
+    const policy = isCompiledToolPolicy(built?.policy) ? built.policy : compileToolPolicy(body.tools, body.tool_choice, effectiveToolLimits);
+    let { messages, images } = built ?? buildCanonicalPrompt(body, undefined, undefined, policy, undefined, effectiveSearchMaxBytes, effectiveToolLimits);
     const continuationRequest = context.continuation && Buffer.isBuffer(context.continuation.bytes) && typeof context.continuation.expectedConvId === 'string' && context.continuation.expectedConvId.length > 0
       ? context.continuation
       : null;

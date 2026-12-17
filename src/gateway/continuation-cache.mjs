@@ -189,7 +189,7 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   const effectivePolicy = compiledPolicy ?? built?.policy;
   const policy = isCompiledToolPolicy(effectivePolicy)
     ? effectivePolicy
-    : compileToolPolicy(body.tools ?? [], body.tool_choice ?? "auto");
+    : compileToolPolicy(body.tools ?? [], body.tool_choice ?? "auto", built?.toolLimits);
   const serializedTools = getCompiledSerializedTools(policy) ?? "[]";
   const identities = body[RESPONSE_TOOL_IDENTITIES];
   const policyHash = crypto.createHash("sha256").update(JSON.stringify({
