@@ -15,6 +15,7 @@ import { createGateway, parseProbeHosts, parseChatStreamThoughtsEnv } from "./ga
 import { resolveNativeSearchMaxPromptBytes } from "./openai-contract.mjs";
 import { loadLocalEnvironment } from "./gateway/environment.mjs";
 import { parseRoutingAccountIds } from './gateway/routing-policy.mjs';
+import { HTTP2_PING_INTERVAL_ENV, parseHttp2PingIntervalEnv } from './gateway/native-transport.mjs';
 
 async function closeBounded(instance, timeoutMs = 7000) {
   if (!instance) return { ok: true, timedOut: false };
@@ -121,6 +122,8 @@ try {
   const automaticRecovery = process.env.GATEWAY_AUTOMATIC_RECOVERY;
   if (automaticRecovery !== undefined && !['0', '1'].includes(automaticRecovery)) throw fault('INVALID_AUTOMATIC_RECOVERY');
   const chatStreamThoughts = parseChatStreamThoughtsEnv(process.env.GATEWAY_CHAT_STREAM_THOUGHTS);
+  // Fail fast on an invalid HTTP/2 keepalive override instead of on the first native turn.
+  parseHttp2PingIntervalEnv(process.env[HTTP2_PING_INTERVAL_ENV]);
   store.ensureInitialized();
   app = createGateway({
     store,
