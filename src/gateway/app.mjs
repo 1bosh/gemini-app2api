@@ -1479,7 +1479,11 @@ export function createGateway({
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
           only(body, ["password"]);
-          const login = security.login(body.password, req.socket.remoteAddress);
+          const login = await security.login(
+            body.password,
+            req.socket.remoteAddress,
+          );
+          if (req.aborted || res.destroyed) return;
           res.setHeader("Set-Cookie", security.cookie(login.token));
           auditEvent("admin.login");
           return json(res, { csrf: login.csrf, authRequired: security.adminAuthRequired });
