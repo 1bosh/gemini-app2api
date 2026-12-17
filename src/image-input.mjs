@@ -547,8 +547,9 @@ export function normalizeDocumentFile(file, decodedCache) {
   }
   return { file_data: decoded.url, ...(filename ? { filename } : {}) };
 }
+const SUPPORTED_IMAGE_DETAIL_SET = new Set(['auto', 'high', 'low']);
 export function normalizeImageUrl(url, detail, decodedCache) {
-  if (detail !== undefined && detail !== 'auto') fail('UNSUPPORTED_IMAGE_DETAIL');
+  if (detail !== undefined && !SUPPORTED_IMAGE_DETAIL_SET.has(detail)) fail('UNSUPPORTED_IMAGE_DETAIL');
   if (typeof url === 'string' && /^https?:/i.test(url)) return parseRemoteImageUrl(url).href;
   const cached = lookupValidatedCache(decodedCache, url);
   if (cached) return cached.url;
