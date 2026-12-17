@@ -1502,3 +1502,70 @@ test('P2-4 regression (Pi): local onProviderStreamEvent and onResponse callback 
   assert.equal(dispatches - beforeB, 1, 'onResponse failure on first thinking block must NOT trigger continuation fallback replay');
   assert.equal(cache.snapshot({ enabled: true }).leased, 0);
 });
+
+test('store:false does not bypass the shared prefix-cache planner for standalone plugins (OpenCode V1 seed -> hit)', async () => {
+  let turnIdx = 0;
+  const seen = [];
+  const plugin = createGeminiAppOpenCodePlugin({
+    fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      turnIdx++;
+      const n = turnIdx;
+      seen.push(opts);
+      return {
+        cancel() {},
+        events: (async function* () {
+          const cid = opts.continuation ? 'c_oc_nostore_1' : `c_oc_nostore_${n}`;
+          yield { type: 'frame', bytes: contFrame(cid, `tok_${n}`) };
+          yield { type: 'frame', bytes: responseFrame(`No-store reply #${n}`, { convId: cid }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const hooks = await plugin({});
+  const loaded = await hooks.auth.loader(
+    async () => ({ type: 'oauth', refresh: 'r-oc-ns', access: 'a-oc-ns', expires: Date.now() + 3600_000 }),
+    { options: { prefixCache: true } },
+  );
+
+  const r1 = await loaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      stream: false,
+      store: false,
+      messages: [
+        { role: 'system', content: LONG_SYSTEM_BRIEF },
+        { role: 'user', content: 'Store:false turn 1' },
+      ],
+    }),
+  });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get('x-gemini-prefix-cache'), 'seed');
+  assert.equal(seen[0].temporaryChat, true);
+
+  const r2 = await loaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      stream: false,
+      store: false,
+      messages: [
+        { role: 'system', content: LONG_SYSTEM_BRIEF },
+        { role: 'user', content: 'Store:false turn 1' },
+        { role: 'assistant', content: 'No-store reply #1' },
+        { role: 'user', content: 'Store:false turn 2' },
+      ],
+    }),
+  });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get('x-gemini-prefix-cache'), 'hit');
+  assert.equal(seen[1].temporaryChat, true);
+  assert.ok(Buffer.isBuffer(seen[1].continuation), 'delta dispatch must carry the continuation handle');
+  const j2 = await r2.json();
+  assert.ok(j2.usage.prompt_tokens_details?.cached_tokens > 0);
+});

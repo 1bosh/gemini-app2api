@@ -125,7 +125,10 @@ function hashContinuationPrefix(policyHash, normalizedMessages) {
 export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   const ineligible = { eligible: false, canHit: false, canSeed: false, lastAssistantIdx: -1, prefixHash: null, deltaMessages: null, deltaPrompt: null, fullPromptChars: 0, deltaPromptChars: 0, computeNextPrefixHash: () => null };
   if (!body || typeof body !== "object") return ineligible;
-  if (body.store === false || body.native_search || body.native_youtube || body.response_format) return ineligible;
+  // `store: false` only declines OpenAI-style stored responses (which this gateway never
+  // offers); it does not opt out of the ephemeral RAM continuation cursor. The admin UI
+  // discloses that enabling prefix caching reuses cursors for store:false requests.
+  if (body.native_search || body.native_youtube || body.response_format) return ineligible;
   const resolvedModel = canonicalModel(body.model);
   if (resolvedModel === "gemini-auto" || !NATIVE_MODELS.includes(resolvedModel)) return ineligible;
   if (!Array.isArray(body.messages) || body.messages.length === 0) return ineligible;

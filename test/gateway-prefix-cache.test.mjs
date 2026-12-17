@@ -93,7 +93,8 @@ test("prefixCacheEnabled defaults OFF, respects GATEWAY_PREFIX_CACHE env precede
       cancel() {},
     };
   };
-  const offRes = await sendChat(f, { model: "gemini-neon", messages: [{ role: "user", content: "Hi" }] });
+  // store:false is irrelevant while the toggle is off: still no capture, no header.
+  const offRes = await sendChat(f, { model: "gemini-neon", store: false, messages: [{ role: "user", content: "Hi" }] });
   assert.equal(offRes.status, 200);
   assert.equal(offRes.headers.get("x-gemini-prefix-cache"), null);
   assert.equal(seen[0].continuation, undefined);
@@ -223,6 +224,123 @@ test("multi-turn seed -> delta hit sends only delta with temporaryChat:true, kee
   assert.ok(j4.usage.input_tokens_details?.cached_tokens > 900);
   assert.equal(f.app.overview().prefixCache.hits, 3);
   assert.ok(f.app.overview().prefixCache.savedWireBytes > 10000);
+});
+
+test("store:false no longer bypasses the ephemeral continuation cursor: seed -> delta hit, absent store reuses the same cursor, store:true stays rejected", async (t) => {
+  const f = await fixture({ accountCount: 1 });
+  t.after(f.close);
+  f.store.updateSettings({ prefixCacheEnabled: true });
+
+  const calls = [];
+  f.app.provider.openTurn = (_token, opts) => {
+    const idx = calls.length + 1;
+    calls.push({
+      temporaryChat: opts.temporaryChat,
+      hasContinuation: Buffer.isBuffer(opts.continuation),
+      wireText: opts.messages[0].content,
+    });
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          yield { type: "frame", bytes: contFrame("c_nostore_1", `tok_${idx}`) };
+          yield { type: "frame", bytes: responseFrame(`No-store reply #${idx}`, { convId: "c_nostore_1" }) };
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() {},
+    };
+  };
+
+  const ledger = "Store:false ledger padding: " + "B".repeat(4000);
+  // Turn 1: store:false still seeds (the gateway offers no stored-response surface to decline).
+  const r1 = await sendChat(f, {
+    model: "gemini-neon",
+    store: false,
+    messages: [
+      { role: "system", content: ledger },
+      { role: "user", content: "First no-store question" },
+    ],
+  });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get("x-gemini-prefix-cache"), "seed");
+  assert.equal(f.app.overview().prefixCache.seeds, 1);
+  assert.equal(f.app.overview().prefixCache.bypasses, 0);
+  assert.equal(f.app.overview().prefixCache.entries, 1);
+
+  // Turn 2: store:false hits its own cursor and sends only the delta.
+  const r2 = await sendChat(f, {
+    model: "gemini-neon",
+    store: false,
+    messages: [
+      { role: "system", content: ledger },
+      { role: "user", content: "First no-store question" },
+      { role: "assistant", content: "No-store reply #1" },
+      { role: "user", content: "Second no-store question" },
+    ],
+  });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get("x-gemini-prefix-cache"), "hit");
+  assert.equal(calls[1].hasContinuation, true);
+  assert.ok(!calls[1].wireText.includes(ledger), "Delta wire prompt must NOT resend the prefix");
+  const j2 = await r2.json();
+  assert.ok(j2.usage.prompt_tokens > 1100);
+  assert.ok(j2.usage.prompt_tokens_details?.cached_tokens > 900);
+  assert.equal(f.app.overview().prefixCache.bypasses, 0);
+
+  // Turn 3: dropping `store` entirely keeps hitting the same cursor (store is not in the prefix hash).
+  const r3 = await sendChat(f, {
+    model: "gemini-neon",
+    messages: [
+      { role: "system", content: ledger },
+      { role: "user", content: "First no-store question" },
+      { role: "assistant", content: "No-store reply #1" },
+      { role: "user", content: "Second no-store question" },
+      { role: "assistant", content: "No-store reply #2" },
+      { role: "user", content: "Third question without store" },
+    ],
+  });
+  assert.equal(r3.status, 200);
+  assert.equal(r3.headers.get("x-gemini-prefix-cache"), "hit");
+  assert.equal(f.app.overview().prefixCache.hits, 2);
+  assert.equal(f.app.overview().prefixCache.misses, 0);
+  assert.equal(f.app.overview().prefixCache.bypasses, 0);
+
+  // /v1/responses with store:false is eligible too (same planner): seed -> hit.
+  const respSeed = await sendResponses(f, {
+    model: "gemini-neon",
+    store: false,
+    instructions: ledger,
+    input: [{ role: "user", content: "Responses no-store question" }],
+  });
+  assert.equal(respSeed.status, 200);
+  assert.equal(respSeed.headers.get("x-gemini-prefix-cache"), "seed");
+  const respHit = await sendResponses(f, {
+    model: "gemini-neon",
+    store: false,
+    instructions: ledger,
+    input: [
+      { role: "user", content: "Responses no-store question" },
+      { role: "assistant", content: "No-store reply #4" },
+      { role: "user", content: "Second responses no-store question" },
+    ],
+  });
+  assert.equal(respHit.status, 200);
+  assert.equal(respHit.headers.get("x-gemini-prefix-cache"), "hit");
+  const jResp = await respHit.json();
+  assert.ok(jResp.usage.input_tokens_details?.cached_tokens > 900);
+  assert.equal(f.app.overview().prefixCache.bypasses, 0);
+
+  // store:true is still rejected on both surfaces with the same contract error.
+  const chatTrue = await sendChat(f, {
+    model: "gemini-neon",
+    store: true,
+    messages: [{ role: "user", content: "Nope" }],
+  });
+  assert.equal(chatTrue.status, 400);
+  assert.equal((await chatTrue.json()).error.code, "UNSUPPORTED_STORE");
+  const respTrue = await sendResponses(f, { model: "gemini-neon", store: true, input: "Nope" });
+  assert.equal(respTrue.status, 400);
+  assert.equal((await respTrue.json()).error.code, "UNSUPPORTED_STORE");
 });
 
 test("parallel same-name prompt tools: content:null normalization, canonical arg key order, reversed call_index+name enrichment, and Tool Protocol Reminder", async (t) => {
@@ -408,12 +526,12 @@ test("fail-closed non-commit on suppressed early-stop / convId mismatch, bypasse
   t.after(f.close);
   f.store.updateSettings({ prefixCacheEnabled: true });
 
-  // 1) store: false -> bypass
+  // 1) structured output (response_format) -> bypass
   f.app.provider.openTurn = () => ({
     events: {
       async *[Symbol.asyncIterator]() {
         yield { type: "frame", bytes: contFrame("c_bypass_1") };
-        yield { type: "frame", bytes: responseFrame("Bypassed ok", { convId: "c_bypass_1" }) };
+        yield { type: "frame", bytes: responseFrame('{"ok":true}', { convId: "c_bypass_1" }) };
         yield { type: "end", httpStatus: 200, grpcStatus: 0 };
       },
     },
@@ -421,8 +539,8 @@ test("fail-closed non-commit on suppressed early-stop / convId mismatch, bypasse
   });
   const bypassRes = await sendChat(f, {
     model: "gemini-neon",
-    store: false,
-    messages: [{ role: "user", content: "Private no-store turn" }],
+    response_format: { type: "json_object" },
+    messages: [{ role: "user", content: "Structured no-cache turn" }],
   });
   assert.equal(bypassRes.status, 200);
   assert.equal(bypassRes.headers.get("x-gemini-prefix-cache"), "bypass");
