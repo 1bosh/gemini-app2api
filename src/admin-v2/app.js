@@ -1551,12 +1551,13 @@ function sessionResults() {
 }
 function requestMetadata(r) {
   const result = {}; // Explicit allowlist: never include messages, URLs, payloads or arbitrary error text.
-  for (const key of ['id', 'at', 'path', 'model', 'accountId', 'status', 'durationMs', 'errorCode', 'toolCalls', 'continued']) {
+  for (const key of ['id', 'at', 'path', 'model', 'accountId', 'status', 'durationMs', 'errorCode', 'toolCalls', 'continued', 'prefixCacheCommitRejection']) {
     const value = r[key];
     if (['number', 'boolean'].includes(typeof value) || value === null) result[key] = value;
     else if (typeof value === 'string') {
       if (key === 'path') result[key] = ['/v1/models', '/v1/chat/completions', '/v1/responses', '/mcp'].includes(value) ? value : '[other endpoint]';
       else if (key === 'errorCode') result[key] = /^[A-Z0-9_]{1,64}$/.test(value) ? value : '[redacted]';
+      else if (key === 'prefixCacheCommitRejection') result[key] = /^[a-z_]{1,40}$/.test(value) && value !== '__proto__' && value !== 'prototype' && value !== 'constructor' ? value : '[redacted]';
       else result[key] = /https?:|@|Bearer\s|sk-|gsk_/i.test(value) ? '[redacted]' : value.slice(0, 160);
     }
   }
@@ -1781,15 +1782,26 @@ function keysPage() {
 }
 const editableSettings = ['timeoutMs', 'maxConcurrent', 'maxRequestImages', 'queueWaitMs', 'queueMaxPending', 'downgradeBackoffRetries', 'prefixCacheEnabled', 'continuation', 'allowRemoteImages', 'mcpEnabled', 'nativeYoutubeEnabled', 'sessionTtlMs', 'maxSessions'];
 function readableMilliseconds(value) { return finite(value) && Number.isInteger(value) && value >= 0 ? `${value} ms = ${value / 1000} s = ${value / 60000} min` : L('Enter whole milliseconds.', '請輸入整數毫秒。'); }
+function isSafeCommitRejectionEntry([reason, count]) {
+  return (
+    /^[a-z_]{1,40}$/.test(reason) &&
+    reason !== '__proto__' && reason !== 'prototype' && reason !== 'constructor' &&
+    typeof count === 'number' && Number.isSafeInteger(count) && count > 0
+  );
+}
 function prefixCacheStatsText(pc) {
   if (!pc || typeof pc !== 'object') return '';
   const kb = (Number(pc.savedWireBytes || 0) / 1024).toFixed(1);
   const maxEntries = pc.maxEntries ?? 128;
   const maxPerOwner = pc.maxEntriesPerOwner ?? Math.min(8, maxEntries);
+  const rejected = pc.commitRejections && typeof pc.commitRejections === 'object' && !Array.isArray(pc.commitRejections)
+    ? Object.entries(pc.commitRejections).filter(isSafeCommitRejectionEntry).slice(0, 32).map(([reason, count]) => `${reason} × ${count}`).join(', ')
+    : '';
+  const rejectedText = rejected ? L(` · commit rejected: ${rejected}`, ` · 寫入被拒：${rejected}`, ` · 写入被拒：${rejected}`) : '';
   return L(
-    `Live stats: ${pc.hits ?? 0} hits · ${pc.misses ?? 0} misses · ${pc.seeds ?? 0} seeds · ${pc.fallbacks ?? 0} fallbacks · ${pc.bypasses ?? 0} bypasses · ${pc.evictions ?? 0} evictions · ${kb} KB saved · ${pc.entries ?? 0}/${maxEntries} cursors · ${maxPerOwner} per API key`,
-    `即時統計：${pc.hits ?? 0} 次命中 · ${pc.misses ?? 0} 次未命中 · ${pc.seeds ?? 0} 次播種 · ${pc.fallbacks ?? 0} 次回退 · ${pc.bypasses ?? 0} 次略過 · ${pc.evictions ?? 0} 次淘汰 · 省下 ${kb} KB · 游標 ${pc.entries ?? 0}/${maxEntries} · 每把 API 金鑰上限 ${maxPerOwner}`,
-    `实时统计：${pc.hits ?? 0} 次命中 · ${pc.misses ?? 0} 次未命中 · ${pc.seeds ?? 0} 次播种 · ${pc.fallbacks ?? 0} 次回退 · ${pc.bypasses ?? 0} 次跳过 · ${pc.evictions ?? 0} 次淘汰 · 节省 ${kb} KB · 游标 ${pc.entries ?? 0}/${maxEntries} · 每把 API 密钥上限 ${maxPerOwner}`,
+    `Live stats: ${pc.hits ?? 0} hits · ${pc.misses ?? 0} misses · ${pc.seeds ?? 0} seeds · ${pc.fallbacks ?? 0} fallbacks · ${pc.bypasses ?? 0} bypasses · ${pc.evictions ?? 0} evictions · ${kb} KB saved · ${pc.entries ?? 0}/${maxEntries} cursors · ${maxPerOwner} per API key${rejectedText}`,
+    `即時統計：${pc.hits ?? 0} 次命中 · ${pc.misses ?? 0} 次未命中 · ${pc.seeds ?? 0} 次播種 · ${pc.fallbacks ?? 0} 次回退 · ${pc.bypasses ?? 0} 次略過 · ${pc.evictions ?? 0} 次淘汰 · 省下 ${kb} KB · 游標 ${pc.entries ?? 0}/${maxEntries} · 每把 API 金鑰上限 ${maxPerOwner}${rejectedText}`,
+    `实时统计：${pc.hits ?? 0} 次命中 · ${pc.misses ?? 0} 次未命中 · ${pc.seeds ?? 0} 次播种 · ${pc.fallbacks ?? 0} 次回退 · ${pc.bypasses ?? 0} 次跳过 · ${pc.evictions ?? 0} 次淘汰 · 节省 ${kb} KB · 游标 ${pc.entries ?? 0}/${maxEntries} · 每把 API 密钥上限 ${maxPerOwner}${rejectedText}`,
   );
 }
 function settingsPage() {
@@ -1839,7 +1851,17 @@ async function saveSettings() {
 function sanitizeDiagnostics(value, depth = 0) {
   if (depth > 8) return '[omitted]';
   if (Array.isArray(value)) return value.slice(0, 100).map(v => sanitizeDiagnostics(v, depth + 1));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([key]) => !/secret|token|password|email|authorization|cookie|csrf|prompt|message|content|reply|responsebody|raw|log|credential|url|link|code_verifier|handle/i.test(key)).map(([key, v]) => [key, sanitizeDiagnostics(v, depth + 1)]));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).flatMap(([key, v]) => {
+    if (key === 'commitRejections') {
+      // Fixed reason tokens such as no_handle / handle_too_large are kept as positive
+      // integer counters (the handle redaction below would drop them); anything else
+      // about this key is dropped outright rather than recursed into.
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return [];
+      return [[key, Object.fromEntries(Object.entries(v).filter(isSafeCommitRejectionEntry).slice(0, 32))]];
+    }
+    if (/secret|token|password|email|authorization|cookie|csrf|prompt|message|content|reply|responsebody|raw|log|credential|url|link|code_verifier|handle/i.test(key)) return [];
+    return [[key, sanitizeDiagnostics(v, depth + 1)]];
+  }));
   if (typeof value === 'string') return /https?:|@|Bearer\s|sk-|gsk_|AIza/i.test(value) ? '[redacted]' : value.slice(0, 500);
   return value;
 }

@@ -1079,3 +1079,55 @@ test('Carbon is the fourth model: demo lists it, plan-gated on Free/Plus with it
   assert.match(css, /\.telemetry-grid \{\s*display: grid;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
   assert.match(css, /@media \(min-width: 1700px\) \{\s*\.telemetry-grid \{ grid-template-columns: repeat\(4, minmax\(0, 1fr\)\); \}/);
 });
+
+test("commitRejections counters survive diagnostics sanitization and render in all three languages", () => {
+  const f = fixture();
+  // Reason keys such as no_handle / handle_too_large contain "handle"; the numeric
+  // counter map must still pass through sanitizeDiagnostics.
+  const sanitized = f.sanitizeDiagnostics({ prefixCache: { commitRejections: { no_handle: 3, handle_too_large: 1 } }, secretValue: "x", handle: "abc" });
+  assert.deepEqual(sanitized.prefixCache.commitRejections, { no_handle: 3, handle_too_large: 1 });
+  assert.equal(Object.hasOwn(sanitized, "secretValue"), false);
+  assert.equal(Object.hasOwn(sanitized, "handle"), false);
+  // The counter map is filtered entry-by-entry: valid counters survive, while
+  // non-numeric values and non-token keys are dropped even when their names do not
+  // contain "handle".
+  assert.deepEqual(f.sanitizeDiagnostics({ commitRejections: { aborted: "free text", "no/cursor": 1, no_handle: 2 } }).commitRejections, { no_handle: 2 });
+  assert.deepEqual(f.sanitizeDiagnostics({ commitRejections: { no_handle: "text" } }).commitRejections, {});
+  assert.deepEqual(f.sanitizeDiagnostics({ commitRejections: "free text" }).commitRejections, undefined);
+  assert.deepEqual(f.sanitizeDiagnostics({ commitRejections: ["free text"] }).commitRejections, undefined);
+  // Prototype keys, non-positive/fractional/non-finite counts, and >32 entries are dropped.
+  const hostileRejections = Object.fromEntries([
+    ["__proto__", 5],
+    ["prototype", 4],
+    ["constructor", 3],
+    ["no_handle", 0],
+    ["aborted", -1],
+    ["incomplete", 1.5],
+    ["disabled", Number.NaN],
+    ["expired", Number.POSITIVE_INFINITY],
+    ["handle_too_large", 2],
+  ]);
+  const cleanedHostile = f.sanitizeDiagnostics({ commitRejections: hostileRejections }).commitRejections;
+  assert.deepEqual(cleanedHostile, { handle_too_large: 2 });
+  assert.equal(Object.hasOwn(cleanedHostile, "__proto__"), false);
+  const manyEntries = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`reason_${String.fromCharCode(97 + (i % 26))}_${String.fromCharCode(97 + Math.floor(i / 26))}`, i + 1]));
+  assert.equal(Object.keys(f.sanitizeDiagnostics({ commitRejections: manyEntries }).commitRejections).length, 32);
+
+  // Request records expose the bounded reason token and nothing else.
+  assert.equal(f.requestMetadata({ id: "r1", prefixCacheCommitRejection: "handle_too_large" }).prefixCacheCommitRejection, "handle_too_large");
+  assert.equal(f.requestMetadata({ id: "r1", prefixCacheCommitRejection: "Bearer sk-abc" }).prefixCacheCommitRejection, "[redacted]");
+  assert.equal(f.requestMetadata({ id: "r1", prefixCacheCommitRejection: "__proto__" }).prefixCacheCommitRejection, "[redacted]");
+
+  const sample = { hits: 1, misses: 4, seeds: 1, entries: 2, maxEntries: 128, commitRejections: { no_handle: 2, handle_too_large: 1 } };
+  f.S.lang = "en";
+  assert.match(f.prefixCacheStatsText(sample), / · commit rejected: no_handle × 2, handle_too_large × 1$/);
+  f.S.lang = "zh-HK";
+  assert.match(f.prefixCacheStatsText(sample), / · 寫入被拒：no_handle × 2, handle_too_large × 1$/);
+  f.S.lang = "zh-CN";
+  assert.match(f.prefixCacheStatsText(sample), / · 写入被拒：no_handle × 2, handle_too_large × 1$/);
+  // No rejections / non-positive / prototype / array values -> no suffix.
+  f.S.lang = "en";
+  assert.doesNotMatch(f.prefixCacheStatsText({ entries: 2, maxEntries: 128, commitRejections: {} }), /commit rejected/);
+  assert.doesNotMatch(f.prefixCacheStatsText({ entries: 2, maxEntries: 128, commitRejections: Object.fromEntries([["__proto__", 1], ["no_handle", 0], ["aborted", -2], ["incomplete", 1.5]]) }), /commit rejected/);
+  assert.doesNotMatch(f.prefixCacheStatsText({ entries: 2, maxEntries: 128, commitRejections: [1, 2] }), /commit rejected/);
+});

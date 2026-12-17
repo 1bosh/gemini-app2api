@@ -727,6 +727,7 @@ export function createGateway({
     const providerFailures = [];
     let diagnostic = null;
     let continuationTurn = null;
+    let prefixCacheCommitRejection = null;
     res.setHeader("X-Request-ID", id);
     res.setHeader("X-Gemini-Provider-Attempts", "0");
     res.setHeader("X-Gemini-Failover-Count", "0");
@@ -888,6 +889,7 @@ export function createGateway({
       }
       await delivery.complete(result);
       continuationTurn.commit(result, { incomplete: outputIncomplete });
+      prefixCacheCommitRejection = continuationTurn.commitRejection;
     } catch (error) {
       if (controller.signal.reason?.code === 'REQUEST_DEADLINE') {
         error = Object.assign(fault('NATIVE_TURN_TIMEOUT', 504), { nativeEvidence: error.nativeEvidence });
@@ -975,6 +977,7 @@ export function createGateway({
         ...(previousRequestId ? { previousRequestId } : {}),
         toolCalls,
         continued,
+        ...(prefixCacheCommitRejection ? { prefixCacheCommitRejection } : {}),
         sessionSource: identity.source,
         providerAttempts,
         providerFailures,
