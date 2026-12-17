@@ -480,7 +480,7 @@ function loadLocalOrInlineImageParts(images, { imageCache, byteBudget } = {}) {
     const mimeType = detectImageMime(bytes, entry.value);
     const url = imageCache
       ? imageCache.encodeBytes(bytes, mimeType).url
-      : (decodeImageBytes(bytes, mimeType), `data:${mimeType};base64,${bytes.toString('base64')}`);
+      : `data:${mimeType};base64,${decodeImageBytes(bytes, mimeType).data.toString('base64')}`;
     parts.push({
       type: 'image_url',
       image_url: { url, detail: 'auto' },
@@ -508,7 +508,7 @@ async function loadLocalOrInlineImagePartsAsync(images, { imageCache, byteBudget
     const mimeType = detectImageMime(bytes, entry.value);
     const url = imageCache
       ? imageCache.encodeBytes(bytes, mimeType).url
-      : (decodeImageBytes(bytes, mimeType), `data:${mimeType};base64,${bytes.toString('base64')}`);
+      : `data:${mimeType};base64,${decodeImageBytes(bytes, mimeType).data.toString('base64')}`;
     parts.push({
       type: 'image_url',
       image_url: { url, detail: 'auto' },
