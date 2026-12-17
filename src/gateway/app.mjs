@@ -2093,7 +2093,18 @@ export function createGateway({
                 maxWaitMs: store.settings().timeoutMs,
               });
             }
-            await execute(req, capture, payloadWithBytes, { owner, route: "chat", mcp: true, admissionGrant });
+            // /mcp is a stateless tool RPC: it must not join the caller's chat session
+            // record. A header-derived identity would let ask_gemini overwrite chat
+            // affinity / lastFailure, extend the session TTL, and (with queueing on)
+            // record a failover event against a reservation that never used the affinity.
+            // An empty identity keeps pool.run on its ephemeral, unkeyed session.
+            await execute(req, capture, payloadWithBytes, {
+              owner,
+              route: "chat",
+              mcp: true,
+              admissionGrant,
+              identity: { sessionId: undefined, source: "mcp" },
+            });
             admissionGrant = null;
           } finally {
             admissionGrant?.release();
