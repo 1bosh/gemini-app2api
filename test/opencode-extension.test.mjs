@@ -2519,6 +2519,46 @@ test('OpenCode V1 & V2 opt-in thought streaming: default OFF preserves retry; pr
   const explicitOffBody = await explicitOffRes.json();
   assert.equal(Object.hasOwn(explicitOffBody.choices[0].message, 'reasoning_content'), false);
 
+  // 2b. V1 host plugin options (2nd arg) honor boolean streamThoughts with precedence: provider.options > plugin options > env.
+  const v1HostOptFactory = createGeminiAppOpenCodePlugin({
+    env: {},
+    fetchGoogleSubscription: async () => ({ payload: v(21, 3) }),
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield { type: 'frame', bytes: makeThoughtFrame({ thought: 'Host opt thought.', text: 'Host opt answer.', complete: true }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  const v1HostOn = await v1HostOptFactory({}, { streamThoughts: true });
+  const loadedHostOn = await v1HostOn.auth.loader(getAuth, {});
+  const hostOnBody = await (await loadedHostOn.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
+  })).json();
+  assert.equal(hostOnBody.choices[0].message.reasoning_content, 'Host opt thought.');
+
+  // provider.options.streamThoughts: false still overrides plugin options { streamThoughts: true }.
+  const loadedHostProvOff = await v1HostOn.auth.loader(getAuth, { options: { streamThoughts: false } });
+  const hostProvOffBody = await (await loadedHostProvOff.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
+  })).json();
+  assert.equal(Object.hasOwn(hostProvOffBody.choices[0].message, 'reasoning_content'), false);
+
+  // plugin options { streamThoughts: false } overrides GEMINI_OPENCODE_STREAM_THOUGHTS=1 env default.
+  const v1HostOffOverEnv = await v1PluginFactory({}, { streamThoughts: false });
+  const loadedHostOff = await v1HostOffOverEnv.auth.loader(getAuth, {});
+  const hostOffBody = await (await loadedHostOff.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
+  })).json();
+  assert.equal(Object.hasOwn(hostOffBody.choices[0].message, 'reasoning_content'), false);
+
   // 3. Post-thought drop in OpenCode SSE must NOT retry and must NOT emit finish_reason: 'stop'.
   let dropAttempts = 0;
   const dropFetch = createOpenCodeFetch({

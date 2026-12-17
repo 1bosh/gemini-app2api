@@ -1569,3 +1569,78 @@ test('store:false does not bypass the shared prefix-cache planner for standalone
   const j2 = await r2.json();
   assert.ok(j2.usage.prompt_tokens_details?.cached_tokens > 0);
 });
+
+test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache while preserving provider.options precedence (#47)', async () => {
+  const makeFactory = (env = {}) => {
+    let idx = 0;
+    const seen = [];
+    const plugin = createGeminiAppOpenCodePlugin({
+      env,
+      fetchGoogleSubscription: async () => ({ payload: Buffer.alloc(0) }),
+      decodeSubscription: () => ({ tier: 'pro' }),
+      openTurn: (_tok, opts) => {
+        idx++;
+        const n = idx;
+        seen.push(opts);
+        return {
+          cancel() {},
+          events: (async function* () {
+            const cid = opts.continuation ? 'c_oc_hostopt_1' : `c_oc_hostopt_${n}`;
+            yield { type: 'frame', bytes: contFrame(cid, `tok_${n}`) };
+            yield { type: 'frame', bytes: responseFrame(`HostOpt reply #${n}`, { convId: cid }) };
+            yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          })(),
+        };
+      },
+    });
+    return { plugin, seen };
+  };
+  const getAuth = async () => ({ type: 'oauth', refresh: 'r-oc-opt', access: 'a-oc-opt', expires: Date.now() + 3600_000 });
+  const postChat = (loaded, messages) =>
+    loaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gemini-neon', stream: false, messages }),
+    });
+
+  // 1) plugin({}, { prefixCache: true }) enables seed -> hit without provider.options.prefixCache.
+  const f1 = makeFactory({});
+  const hooks1 = await f1.plugin({}, { prefixCache: true });
+  const loaded1 = await hooks1.auth.loader(getAuth, {});
+  const t1 = await postChat(loaded1, [{ role: 'system', content: LONG_SYSTEM_BRIEF }, { role: 'user', content: 'Host opt turn 1' }]);
+  assert.equal(t1.status, 200);
+  assert.equal(t1.headers.get('x-gemini-prefix-cache'), 'seed');
+  const t2 = await postChat(loaded1, [
+    { role: 'system', content: LONG_SYSTEM_BRIEF },
+    { role: 'user', content: 'Host opt turn 1' },
+    { role: 'assistant', content: 'HostOpt reply #1' },
+    { role: 'user', content: 'Host opt turn 2' },
+  ]);
+  assert.equal(t2.status, 200);
+  assert.equal(t2.headers.get('x-gemini-prefix-cache'), 'hit');
+  assert.ok(Buffer.isBuffer(f1.seen[1].continuation));
+
+  // 2) provider.options.prefixCache: false still overrides host plugin options { prefixCache: true }.
+  const loadedProviderOff = await hooks1.auth.loader(getAuth, { options: { prefixCache: false } });
+  const rProvOff = await postChat(loadedProviderOff, [{ role: 'user', content: 'Disabled by provider' }]);
+  assert.equal(rProvOff.status, 200);
+  assert.equal(rProvOff.headers.get('x-gemini-prefix-cache'), null);
+
+  // 3) Host plugin options { prefixCache: false } overrides GEMINI_OPENCODE_PREFIX_CACHE=1 env default.
+  const fEnv = makeFactory({ GEMINI_OPENCODE_PREFIX_CACHE: '1' });
+  const hooksEnvOff = await fEnv.plugin({}, { prefixCache: false });
+  const loadedEnvOff = await hooksEnvOff.auth.loader(getAuth, {});
+  const rEnvOff = await postChat(loadedEnvOff, [{ role: 'user', content: 'Disabled by plugin option' }]);
+  assert.equal(rEnvOff.status, 200);
+  assert.equal(rEnvOff.headers.get('x-gemini-prefix-cache'), null);
+
+  // 4) Non-boolean or null host options are ignored (strict boolean opt-in; stays default OFF).
+  for (const badOpts of [null, 'bad', { prefixCache: 'true' }, { prefixCache: 1 }]) {
+    const fBad = makeFactory({});
+    const hooksBad = await fBad.plugin({}, badOpts);
+    const loadedBad = await hooksBad.auth.loader(getAuth, {});
+    const rBad = await postChat(loadedBad, [{ role: 'user', content: 'Bad host option' }]);
+    assert.equal(rBad.status, 200);
+    assert.equal(rBad.headers.get('x-gemini-prefix-cache'), null);
+  }
+});

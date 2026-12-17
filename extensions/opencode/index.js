@@ -2,10 +2,12 @@ import { PROVIDER_ID, mergeOpenCodeConfig, filterOpenCodeModels } from './models
 import { createOpenCodeAuthHook } from './auth.js';
 
 export function createGeminiAppOpenCodePlugin(deps = {}) {
-  return async function GeminiAppOpenCodePlugin(input = {}) {
+  return async function GeminiAppOpenCodePlugin(input = {}, options = {}) {
     const { auth, getSubscriptionTier } = createOpenCodeAuthHook({
       client: input?.client,
       ...deps,
+      ...(typeof options?.prefixCache === 'boolean' ? { prefixCache: options.prefixCache } : {}),
+      ...(typeof options?.streamThoughts === 'boolean' ? { streamThoughts: options.streamThoughts } : {}),
     });
 
     return {
