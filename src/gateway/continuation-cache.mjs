@@ -14,6 +14,16 @@ export const PREFIX_CACHE_MAX_PER_OWNER_ENV = "GATEWAY_PREFIX_CACHE_MAX_PER_OWNE
 export const DEFAULT_CONTINUATION_IDLE_TTL_MS = 25 * 60 * 1000;
 export const DEFAULT_CONTINUATION_MAX_AGE_MS = 60 * 60 * 1000;
 export const DEFAULT_MAX_TURNS_PER_CONVERSATION = 64;
+export const PREFIX_CACHE_BYPASS_REASONS = Object.freeze([
+  "invalid_request",
+  "native_search",
+  "native_youtube",
+  "response_format",
+  "unsupported_model",
+  "media",
+  "tool_id_collision",
+  "trailing_assistant",
+]);
 export { MAX_CONTINUATION_BYTES, MAX_CONVERSATION_ID_LENGTH };
 
 function parseBoundedPositiveIntEnv(raw, code) {
@@ -123,19 +133,35 @@ function hashContinuationPrefix(policyHash, normalizedMessages) {
  * continuation prefix caching (`temporaryChat: true`, Gateway & standalone plugins).
  */
 export function buildContinuationPlan(body, { compiledPolicy } = {}) {
-  const ineligible = { eligible: false, canHit: false, canSeed: false, lastAssistantIdx: -1, prefixHash: null, deltaMessages: null, deltaPrompt: null, fullPromptChars: 0, deltaPromptChars: 0, computeNextPrefixHash: () => null };
-  if (!body || typeof body !== "object") return ineligible;
+  const makeIneligible = (bypassReason) => ({
+    eligible: false,
+    bypassReason,
+    canHit: false,
+    canSeed: false,
+    lastAssistantIdx: -1,
+    prefixHash: null,
+    deltaMessages: null,
+    deltaPrompt: null,
+    fullPromptChars: 0,
+    deltaPromptChars: 0,
+    computeNextPrefixHash: () => null,
+  });
+  if (!body || typeof body !== "object") return makeIneligible("invalid_request");
   // `store: false` only declines OpenAI-style stored responses (which this gateway never
   // offers); it does not opt out of the ephemeral RAM continuation cursor. The admin UI
   // discloses that enabling prefix caching reuses cursors for store:false requests.
-  if (body.native_search || body.native_youtube || body.response_format) return ineligible;
+  if (body.native_search) return makeIneligible("native_search");
+  if (body.native_youtube) return makeIneligible("native_youtube");
+  if (body.response_format) return makeIneligible("response_format");
   const resolvedModel = canonicalModel(body.model);
-  if (resolvedModel === "gemini-auto" || !NATIVE_MODELS.includes(resolvedModel)) return ineligible;
-  if (!Array.isArray(body.messages) || body.messages.length === 0) return ineligible;
+  if (resolvedModel === "gemini-auto" || !NATIVE_MODELS.includes(resolvedModel)) return makeIneligible("unsupported_model");
+  if (!Array.isArray(body.messages) || body.messages.length === 0) return makeIneligible("invalid_request");
   const seenNormalizedCallIds = new Map();
   for (const msg of body.messages) {
     if (Array.isArray(msg?.content)) {
-      if (msg.content.some((part) => part?.type === "image_url" || part?.type === "input_image" || part?.type === "input_audio" || part?.type === "video_url" || part?.type === "file" || part?.type === "input_file")) return ineligible;
+      if (msg.content.some((part) => part?.type === "image_url" || part?.type === "input_image" || part?.type === "input_audio" || part?.type === "video_url" || part?.type === "file" || part?.type === "input_file")) {
+        return makeIneligible("media");
+      }
     }
     if (msg?.role === "assistant" && Array.isArray(msg.tool_calls)) {
       for (const call of msg.tool_calls) {
@@ -143,13 +169,13 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
         if (typeof rawId !== "string") continue;
         const normId = normalizeToolCallIdForPrefixKey(rawId);
         const prior = seenNormalizedCallIds.get(normId);
-        if (prior !== undefined && prior !== rawId) return ineligible;
+        if (prior !== undefined && prior !== rawId) return makeIneligible("tool_id_collision");
         seenNormalizedCallIds.set(normId, rawId);
       }
     }
   }
   const built = body[CANONICAL_BUILT] ?? null;
-  if (built?.images?.length > 0) return ineligible;
+  if (built?.images?.length > 0) return makeIneligible("media");
 
   let lastAssistantIdx = -1;
   for (let i = body.messages.length - 1; i >= 0; i--) {
@@ -158,7 +184,7 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
       break;
     }
   }
-  if (lastAssistantIdx === body.messages.length - 1) return ineligible;
+  if (lastAssistantIdx === body.messages.length - 1) return makeIneligible("trailing_assistant");
 
   const effectivePolicy = compiledPolicy ?? built?.policy;
   const policy = isCompiledToolPolicy(effectivePolicy)
@@ -224,6 +250,7 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
 
   return {
     eligible: true,
+    bypassReason: null,
     canHit,
     canSeed: true,
     lastAssistantIdx,

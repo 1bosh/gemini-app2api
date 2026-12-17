@@ -1587,7 +1587,10 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
           events: (async function* () {
             const cid = opts.continuation ? 'c_oc_hostopt_1' : `c_oc_hostopt_${n}`;
             yield { type: 'frame', bytes: contFrame(cid, `tok_${n}`) };
-            yield { type: 'frame', bytes: responseFrame(`HostOpt reply #${n}`, { convId: cid }) };
+            const text = opts.messages?.[0]?.content?.includes('Return JSON')
+              ? '{"ok":true}'
+              : `HostOpt reply #${n}`;
+            yield { type: 'frame', bytes: responseFrame(text, { convId: cid }) };
             yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
           })(),
         };
@@ -1610,6 +1613,7 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
   const t1 = await postChat(loaded1, [{ role: 'system', content: LONG_SYSTEM_BRIEF }, { role: 'user', content: 'Host opt turn 1' }]);
   assert.equal(t1.status, 200);
   assert.equal(t1.headers.get('x-gemini-prefix-cache'), 'seed');
+  assert.equal(t1.headers.get('x-gemini-prefix-cache-reason'), null);
   const t2 = await postChat(loaded1, [
     { role: 'system', content: LONG_SYSTEM_BRIEF },
     { role: 'user', content: 'Host opt turn 1' },
@@ -1618,7 +1622,27 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
   ]);
   assert.equal(t2.status, 200);
   assert.equal(t2.headers.get('x-gemini-prefix-cache'), 'hit');
+  assert.equal(t2.headers.get('x-gemini-prefix-cache-reason'), null);
   assert.ok(Buffer.isBuffer(f1.seen[1].continuation));
+
+  // OpenCode V1 exposes X-Gemini-Prefix-Cache-Reason on bypass (both JSON and SSE).
+  const jsonBypass = await loaded1.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: 'Return JSON' }] }),
+  });
+  assert.equal(jsonBypass.status, 200);
+  assert.equal(jsonBypass.headers.get('x-gemini-prefix-cache'), 'bypass');
+  assert.equal(jsonBypass.headers.get('x-gemini-prefix-cache-reason'), 'response_format');
+  const sseBypass = await loaded1.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: true, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: 'Return JSON SSE' }] }),
+  });
+  assert.equal(sseBypass.status, 200);
+  assert.equal(sseBypass.headers.get('x-gemini-prefix-cache'), 'bypass');
+  assert.equal(sseBypass.headers.get('x-gemini-prefix-cache-reason'), 'response_format');
+  await sseBypass.text();
 
   // 2) provider.options.prefixCache: false still overrides host plugin options { prefixCache: true }.
   const loadedProviderOff = await hooks1.auth.loader(getAuth, { options: { prefixCache: false } });

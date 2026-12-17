@@ -766,7 +766,10 @@ export function createGateway({
           discard: () => delivery.discard(),
           setCachedPromptChars: (chars) => delivery.setCachedPromptChars(chars),
           onStatusChange: (nextStatus) => {
-            if (!res.headersSent && nextStatus) res.setHeader("X-Gemini-Prefix-Cache", nextStatus);
+            if (!res.headersSent && nextStatus) {
+              res.setHeader("X-Gemini-Prefix-Cache", nextStatus);
+              if (nextStatus !== "bypass") res.removeHeader?.("X-Gemini-Prefix-Cache-Reason");
+            }
           },
         },
       });
@@ -806,7 +809,7 @@ export function createGateway({
             accountId: acc,
             recoveryCode: context.recoveryCode,
             recoveryReason: context.recoveryReason,
-            onBeforeDispatch: ({ status: cacheStatus }) => {
+            onBeforeDispatch: ({ status: cacheStatus, bypassReason }) => {
               if (!res.headersSent) {
                 res.setHeader("X-Gemini-Provider-Attempts", String(providerAttempts));
                 res.setHeader("X-Gemini-Failover-Count", String(providerAttempts - 1));
@@ -814,6 +817,8 @@ export function createGateway({
                 if (context.failoverReason) res.setHeader("X-Gemini-Failover-Reason", context.failoverReason);
                 if (providerFailures.length) res.setHeader('X-Gemini-Recovery-Errors', [...new Set(providerFailures.map(f => f.code))].join(','));
                 if (cacheStatus) res.setHeader("X-Gemini-Prefix-Cache", cacheStatus);
+                if (cacheStatus === "bypass" && bypassReason) res.setHeader("X-Gemini-Prefix-Cache-Reason", bypassReason);
+                else res.removeHeader?.("X-Gemini-Prefix-Cache-Reason");
               }
             },
             dispatch: (wireOptions) => provider.runTurn(acc, canonical, event => delivery.accept(event), {
@@ -873,6 +878,11 @@ export function createGateway({
         res.setHeader("X-Request-ID", id);
         res.setHeader("X-Session-ID", output.sessionId);
         if (continuationTurn.status) res.setHeader("X-Gemini-Prefix-Cache", continuationTurn.status);
+        if (continuationTurn.status === "bypass" && continuationTurn.bypassReason) {
+          res.setHeader("X-Gemini-Prefix-Cache-Reason", continuationTurn.bypassReason);
+        } else {
+          res.removeHeader?.("X-Gemini-Prefix-Cache-Reason");
+        }
         if (Number.isSafeInteger(result.resolvedModeCategory)) res.setHeader("X-Native-Mode", String(result.resolvedModeCategory));
         if (result.thinkingLevel !== null && result.thinkingLevel !== undefined) res.setHeader("X-Thinking-Level", String(result.thinkingLevel));
       }

@@ -10,6 +10,7 @@ import { StateStore, parsePrefixCacheEnv } from "../src/gateway/state.mjs";
 import {
   ContinuationCache,
   buildContinuationPlan,
+  PREFIX_CACHE_BYPASS_REASONS,
   DEFAULT_MAX_CONTINUATION_ENTRIES,
   DEFAULT_MAX_CONTINUATION_PER_OWNER,
   MAX_CONTINUATION_ENTRIES,
@@ -544,8 +545,64 @@ test("fail-closed non-commit on suppressed early-stop / convId mismatch, bypasse
   });
   assert.equal(bypassRes.status, 200);
   assert.equal(bypassRes.headers.get("x-gemini-prefix-cache"), "bypass");
+  assert.equal(bypassRes.headers.get("x-gemini-prefix-cache-reason"), "response_format");
   assert.equal(f.app.overview().prefixCache.entries, 0);
   assert.equal(f.app.overview().prefixCache.bypasses, 1);
+
+  // Unit & HTTP verification of every fixed low-cardinality bypassReason (#48).
+  const bypassCases = [
+    [null, "invalid_request"],
+    [{ model: "gemini-neon", messages: [] }, "invalid_request"],
+    [{ model: "gemini-neon", native_search: true, messages: [{ role: "user", content: "q" }] }, "native_search"],
+    [{ model: "gemini-neon", native_youtube: true, messages: [{ role: "user", content: "q" }] }, "native_youtube"],
+    [{ model: "gemini-neon", response_format: { type: "json_object" }, messages: [{ role: "user", content: "q" }] }, "response_format"],
+    [{ model: "gemini-auto", messages: [{ role: "user", content: "q" }] }, "unsupported_model"],
+    [{ model: "gemini-neon", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }] }, "media"],
+    [{ model: "gemini-neon", messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }] }, "trailing_assistant"],
+    [{
+      model: "gemini-neon",
+      messages: [
+        { role: "user", content: "collide" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "call_0123456789abcdef01234567", type: "function", function: { name: "f", arguments: "{}" } },
+            { id: "call0123456789abcdef01234567", type: "function", function: { name: "f", arguments: "{}" } },
+          ],
+        },
+        { role: "user", content: "next" },
+      ],
+    }, "tool_id_collision"],
+  ];
+  for (const [input, expectedReason] of bypassCases) {
+    const plan = buildContinuationPlan(input);
+    assert.equal(plan.eligible, false);
+    assert.equal(plan.bypassReason, expectedReason);
+    assert.ok(PREFIX_CACHE_BYPASS_REASONS.includes(expectedReason));
+  }
+  const eligiblePlan = buildContinuationPlan({ model: "gemini-neon", messages: [{ role: "user", content: "ok" }] });
+  assert.equal(eligiblePlan.eligible, true);
+  assert.equal(eligiblePlan.bypassReason, null);
+
+  // Eligible seed turn must NOT emit X-Gemini-Prefix-Cache-Reason.
+  f.app.provider.openTurn = () => ({
+    events: {
+      async *[Symbol.asyncIterator]() {
+        yield { type: "frame", bytes: contFrame("c_seed_noreason") };
+        yield { type: "frame", bytes: responseFrame("Seed reply", { convId: "c_seed_noreason" }) };
+        yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+      },
+    },
+    cancel() {},
+  });
+  const seedNoReason = await sendChat(f, { model: "gemini-neon", messages: [{ role: "user", content: "Eligible seed no reason" }] });
+  assert.equal(seedNoReason.status, 200);
+  assert.equal(seedNoReason.headers.get("x-gemini-prefix-cache"), "seed");
+  assert.equal(seedNoReason.headers.get("x-gemini-prefix-cache-reason"), null);
+  // Clear seed so subsequent checks in this test start from the same 0-entry state.
+  await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: false } });
+  await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: true } });
 
   // 2) convId mismatch between 1014 and 1003 -> fail-closed non-commit (P1-4)
   f.app.provider.openTurn = () => ({

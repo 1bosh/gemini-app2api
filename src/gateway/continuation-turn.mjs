@@ -91,6 +91,9 @@ export function createContinuationTurn({
     get status() {
       return status;
     },
+    get bypassReason() {
+      return status === "bypass" ? (continuationPlan?.bypassReason ?? null) : null;
+    },
     get preferredAccountId() {
       return lease && !leaseSettled ? lease.accountId : null;
     },
@@ -127,7 +130,11 @@ export function createContinuationTurn({
         status = "miss";
       }
 
-      onBeforeDispatch?.({ status, canUseDelta });
+      onBeforeDispatch?.({
+        status,
+        bypassReason: status === "bypass" ? (continuationPlan?.bypassReason ?? null) : null,
+        canUseDelta,
+      });
 
       const attemptSeedGuard = active
         ? {

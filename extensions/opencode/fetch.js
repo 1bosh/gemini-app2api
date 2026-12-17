@@ -569,6 +569,9 @@ export function createOpenCodeFetch({
         const headers = { 'content-type': 'application/json' };
         if (continuationTurn?.status) {
           headers['x-gemini-prefix-cache'] = continuationTurn.status;
+          if (continuationTurn.status === 'bypass' && continuationTurn.bypassReason) {
+            headers['x-gemini-prefix-cache-reason'] = continuationTurn.bypassReason;
+          }
         }
         const responseBody = JSON.stringify({
           id: result.id || completionId,
@@ -999,6 +1002,9 @@ export function createOpenCodeFetch({
     };
     if (activeStreamContinuationTurn?.status) {
       sseHeaders['x-gemini-prefix-cache'] = activeStreamContinuationTurn.status;
+      if (activeStreamContinuationTurn.status === 'bypass' && activeStreamContinuationTurn.bypassReason) {
+        sseHeaders['x-gemini-prefix-cache-reason'] = activeStreamContinuationTurn.bypassReason;
+      }
     }
 
     return new Response(sseStream, {
