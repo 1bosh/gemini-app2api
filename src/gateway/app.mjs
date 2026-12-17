@@ -490,6 +490,31 @@ export function createGateway({
     onFailover: () => auditEvent("request.failover"),
     onCapacityChange: () => admission?.pump(),
   });
+  // ---- active turn slot + deferred session invalidation (single source of truth) ----
+  // Three sites share this accounting: the AdmissionQueue grant (admission-queue
+  // #createGrant), the inline /v1 turn (execute) and committed native media
+  // (executeCommittedNativeMedia). Keep it in one place: the deferred
+  // provider-session invalidation must only flush once the last accepted turn has
+  // finished, and `admission.pump()` must run after the slot is free.
+  const acquireTurnSlot = () => {
+    active++;
+  };
+  // `pump: false` is for the queue grant, whose release() pumps after decActive()
+  // and after the per-account slot reservation has been released.
+  const releaseTurnSlot = ({ pump = true } = {}) => {
+    active--;
+    if (!active && settingsInvalidationPending) {
+      settingsInvalidationPending = false;
+      provider.sessions?.clear();
+    }
+    if (pump) admission.pump();
+  };
+  // Admin mutations that change credentials or routing either clear provider
+  // sessions now or wait for the last accepted turn to finish.
+  const invalidateProviderSessions = () => {
+    if (active) settingsInvalidationPending = true;
+    else provider.sessions?.clear();
+  };
   admission = new AdmissionQueue({
     queueWaitMs: liveQueueWaitMs(),
     maxPending: liveQueueMaxPending(),
@@ -498,14 +523,8 @@ export function createGateway({
     maxQueuedBytes: maxQueuedRawBytes,
     maxTotalSockets,
     getActive: () => active,
-    incActive: () => { active++; },
-    decActive: () => {
-      active--;
-      if (!active && settingsInvalidationPending) {
-        settingsInvalidationPending = false;
-        provider.sessions?.clear();
-      }
-    },
+    incActive: acquireTurnSlot,
+    decActive: () => releaseTurnSlot({ pump: false }),
     getMaxConcurrent: () => store.settings().maxConcurrent,
     hasEligibleAccount: (model) => pool.hasEligibleAccount(model),
     tryReserveAccount: (model, selectionHint) => pool.reserveSlot(model, selectionHint),
@@ -688,7 +707,7 @@ export function createGateway({
     let resolveInFlight;
     const inFlightPromise = new Promise((r) => { resolveInFlight = r; });
     inFlightTasks.add(inFlightPromise);
-    if (!grant) active++;
+    if (!grant) acquireTurnSlot();
     totalRequests++;
     const id = "req_" + crypto.randomUUID(),
       at = Date.now();
@@ -917,13 +936,7 @@ export function createGateway({
       if (grant) {
         releaseGrant();
       } else {
-        active--;
-        // Defer session-cache invalidation until all accepted work has finished.
-        if (!active && settingsInvalidationPending) {
-          settingsInvalidationPending = false;
-          provider.sessions?.clear();
-        }
-        admission.pump();
+        releaseTurnSlot();
       }
       controllers.delete(controller);
       clearTimeout(timer);
@@ -1017,7 +1030,7 @@ export function createGateway({
     const settings = store.settings();
     if (active >= settings.maxConcurrent) throw fault("GATEWAY_BUSY", 429);
 
-    active++;
+    acquireTurnSlot();
     totalRequests++;
     let resolveInFlight;
     const inFlightPromise = new Promise((r) => {
@@ -1150,12 +1163,7 @@ export function createGateway({
       totalErrors++;
       throw error;
     } finally {
-      active--;
-      if (!active && settingsInvalidationPending) {
-        settingsInvalidationPending = false;
-        provider.sessions?.clear();
-      }
-      admission.pump();
+      releaseTurnSlot();
       controllers.delete(controller);
       clearTimeout(timer);
       if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
@@ -1656,16 +1664,14 @@ export function createGateway({
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
           accounts.update(acc[1], body);
-          if (active) settingsInvalidationPending = true;
-          else provider.sessions?.clear();
+          invalidateProviderSessions();
           auditEvent("account.updated", acc[1]);
           return json(res, { ok: true });
         }
         if (acc && req.method === "DELETE") {
           accounts.remove(acc[1]);
           pool.forgetAccount(acc[1]);
-          if (active) settingsInvalidationPending = true;
-          else provider.sessions?.clear();
+          invalidateProviderSessions();
           auditEvent("account.removed", acc[1]);
           return json(res, { ok: true });
         }
@@ -1704,10 +1710,7 @@ export function createGateway({
           admission.reconfigure();
           if (value.prefixCacheEnabled !== true) continuationCache.clear();
           // Accepted work keeps its settings snapshot; saving never aborts it.
-          if (active) settingsInvalidationPending = true;
-          else {
-            provider.sessions?.clear();
-          }
+          invalidateProviderSessions();
           auditEvent("settings.updated");
           return json(res, { ...effectiveSettings(), ...value, port: effectiveSettings().port });
         }
