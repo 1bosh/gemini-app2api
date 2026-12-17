@@ -2117,6 +2117,16 @@ test('OpenCode media normalization: uploads 5-modality mixed attachments in orde
     assert.match(turns.at(-1).messages[0].content, /audio-2\.wav[\s\S]*video-3\.mp4/);
   }
 
+  // Non-image media wrapped in image_url with valid detail hints ('high'/'low') rewrites cleanly;
+  // invalid detail still fails closed with 400.
+  const pdfDataUrl = `data:application/pdf;base64,${pdf}`;
+  for (const detail of ['high', 'low']) {
+    const wrappedRes = await send([{ type: 'image_url', image_url: { url: pdfDataUrl, detail } }]);
+    assert.equal(wrappedRes.status, 200, `image_url PDF wrapper with detail=${detail} must succeed`);
+  }
+  const invalidDetailRes = await send([{ type: 'image_url', image_url: { url: pdfDataUrl, detail: 'original' } }]);
+  assert.equal(invalidDetailRes.status, 400);
+
   for (const bad of [
     { type: 'audio_url', audio_url: { url: 'https://example.invalid/audio.wav' } },
     file(`data:audio/wav;base64,${mp4}`),
@@ -2130,7 +2140,7 @@ test('OpenCode media normalization: uploads 5-modality mixed attachments in orde
     const res = await send([bad]);
     assert.equal(res.status, 400, `expected 400 for invalid media part: ${JSON.stringify(bad)}`);
   }
-  assert.equal(turns.length, 4);
+  assert.equal(turns.length, 6);
   assert.equal(uploads.length, 1);
 });
 
@@ -2558,6 +2568,18 @@ test('OpenCode V1 & V2 opt-in thought streaming: default OFF preserves retry; pr
     body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
   })).json();
   assert.equal(Object.hasOwn(hostOffBody.choices[0].message, 'reasoning_content'), false);
+
+  // Non-boolean or null plugin options are ignored and preserve GEMINI_OPENCODE_STREAM_THOUGHTS=1 env default.
+  for (const badOpts of [null, 'bad', { streamThoughts: 'false' }, { streamThoughts: 0 }]) {
+    const v1BadOverEnv = await v1PluginFactory({}, badOpts);
+    const loadedBadOverEnv = await v1BadOverEnv.auth.loader(getAuth, {});
+    const badOverEnvBody = await (await loadedBadOverEnv.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'think' }] }),
+    })).json();
+    assert.equal(badOverEnvBody.choices[0].message.reasoning_content, 'OC step 1. Step 2.');
+  }
 
   // 3. Post-thought drop in OpenCode SSE must NOT retry and must NOT emit finish_reason: 'stop'.
   let dropAttempts = 0;

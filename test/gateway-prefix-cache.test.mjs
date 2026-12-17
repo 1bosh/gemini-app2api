@@ -545,6 +545,7 @@ test("fail-closed non-commit on suppressed early-stop / convId mismatch, bypasse
   assert.equal(bypassRes.status, 200);
   assert.equal(bypassRes.headers.get("x-gemini-prefix-cache"), "bypass");
   assert.equal(f.app.overview().prefixCache.entries, 0);
+  assert.equal(f.app.overview().prefixCache.bypasses, 1);
 
   // 2) convId mismatch between 1014 and 1003 -> fail-closed non-commit (P1-4)
   f.app.provider.openTurn = () => ({

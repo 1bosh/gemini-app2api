@@ -1634,7 +1634,7 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
   assert.equal(rEnvOff.status, 200);
   assert.equal(rEnvOff.headers.get('x-gemini-prefix-cache'), null);
 
-  // 4) Non-boolean or null host options are ignored (strict boolean opt-in; stays default OFF).
+  // 4) Non-boolean or null host options are ignored (strict boolean opt-in; preserve lower-precedence defaults).
   for (const badOpts of [null, 'bad', { prefixCache: 'true' }, { prefixCache: 1 }]) {
     const fBad = makeFactory({});
     const hooksBad = await fBad.plugin({}, badOpts);
@@ -1642,5 +1642,13 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
     const rBad = await postChat(loadedBad, [{ role: 'user', content: 'Bad host option' }]);
     assert.equal(rBad.status, 200);
     assert.equal(rBad.headers.get('x-gemini-prefix-cache'), null);
+  }
+  for (const badOpts of [null, 'bad', { prefixCache: 'false' }, { prefixCache: 0 }]) {
+    const fBadEnvOn = makeFactory({ GEMINI_OPENCODE_PREFIX_CACHE: '1' });
+    const hooksBadEnvOn = await fBadEnvOn.plugin({}, badOpts);
+    const loadedBadEnvOn = await hooksBadEnvOn.auth.loader(getAuth, {});
+    const rBadEnvOn = await postChat(loadedBadEnvOn, [{ role: 'user', content: 'Preserve env ON' }]);
+    assert.equal(rBadEnvOn.status, 200);
+    assert.equal(rBadEnvOn.headers.get('x-gemini-prefix-cache'), 'seed');
   }
 });
