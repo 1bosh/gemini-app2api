@@ -990,16 +990,28 @@ function remainingPercentFromUsageRow(row) {
   return null;
 }
 
+function isDisabledPoolAccount(acc) {
+  return (
+    acc?.enabled === false ||
+    (typeof acc?.status === 'string' && acc.status.trim().toLowerCase() === 'disabled')
+  );
+}
+
 /** Sanitized structured per-tier pool quota summary for Gateway POST /mcp.
- * Never blends different subscription tiers into one average, and never exposes
- * emails, labels, tokens, or account IDs.
+ * Excludes disabled accounts so their headcount and stale quota snapshots do
+ * not pollute active pool totals or per-tier averages. Never blends different
+ * subscription tiers into one average, and never exposes emails, labels,
+ * tokens, or account IDs.
  */
 export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] } = {}) {
   const avail = overviewData?.availability || {};
+  const enabledAccounts = (Array.isArray(accountsList) ? accountsList : []).filter(
+    (acc) => acc && typeof acc === 'object' && !isDisabledPoolAccount(acc),
+  );
   const tierGroups = new Map();
   let snapshotCount = 0;
 
-  for (const acc of accountsList) {
+  for (const acc of enabledAccounts) {
     const rawTier = typeof acc?.subscription?.tier === 'string' && acc.subscription.tier.trim()
       ? acc.subscription.tier.trim().toLowerCase()
       : 'unknown';
@@ -1096,7 +1108,7 @@ export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] }
     version: typeof overviewData?.version === 'string' && overviewData.version ? overviewData.version : 'unknown',
     ready: Boolean(overviewData?.ready),
     eligibleAccounts: Number.isFinite(avail.eligibleAccounts) ? avail.eligibleAccounts : 0,
-    totalAccounts: accountsList.length,
+    totalAccounts: enabledAccounts.length,
     verifiedAccounts: Number.isFinite(avail.verifiedAccounts) ? avail.verifiedAccounts : 0,
     snapshotCount,
     tiers,
