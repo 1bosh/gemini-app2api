@@ -385,7 +385,7 @@ export function validateGeneratedImageUrl(rawUrl, { allowGgPath = false } = {}) 
 
 // ProcessQuery can serve a 1K preview even on Pro. Redeem the same asset's
 // opaque ticket, never regenerate or use an unvalidated alternate URL.
-async function resolveImageDownload(token, ticket, { quality, signal, timeoutMs, connect }) {
+async function resolveImageDownload(token, ticket, { signal, timeoutMs, connect }) {
   const request = Buffer.concat([
     message(1, ticket),
     message(2, buildRequestMetadata({ clientType: 21, clientVersion: NATIVE_VERSION, uiSource: 1,
@@ -399,16 +399,20 @@ async function resolveImageDownload(token, ticket, { quality, signal, timeoutMs,
   } catch (err) {
     if (signal.aborted) throw signal.reason;
     if (err?.code === 'IMAGE_DOWNLOAD_AUTH_REJECTED') throw fault('GENERATED_IMAGE_DOWNLOAD_AUTH', 502);
-    if (quality === 'auto') return null; // keep the validated preview if the optional RPC is unavailable
-    throw fault('GENERATED_IMAGE_DOWNLOAD_FAILED', 502);
+    // Quality is an account-tier constraint. An unavailable upscale must not
+    // destroy a valid generation. Only fall back to this turn's validated preview.
+    const status = Number.isInteger(err.grpcStatus) && err.grpcStatus >= 1 && err.grpcStatus <= 16
+      ? 'grpc-' + err.grpcStatus : Number.isInteger(err.httpStatus) && err.httpStatus >= 400 && err.httpStatus <= 599
+        ? 'http-' + err.httpStatus : 'unavailable';
+    return { source: 'preview-' + status };
   }
   const fields = parse(response.payload);
   const urls = fields.filter(f => f.number === 1), skipped = fields.filter(f => f.number === 3);
   if (skipped.length > 1 || skipped.some(f => f.wire !== 0 || f.payload.length !== 1 || f.payload[0] > 1)) throw fault('GENERATED_IMAGE_DOWNLOAD_FAILED', 502);
-  if (skipped[0]?.payload[0] === 1 && quality === 'high') throw fault('IMAGE_UPSCALE_UNAVAILABLE', 502);
-  if (!urls.length && quality === 'auto') return null;
+  if (skipped[0]?.payload[0] === 1) return { source: 'preview-resource-exhausted' };
+  if (!urls.length) return { source: 'preview-no-url' };
   if (urls.length !== 1 || urls[0].wire !== 2 || urls[0].payload.length > 2048) throw fault('GENERATED_IMAGE_DOWNLOAD_FAILED', 502);
-  return validateGeneratedImageUrl(urls[0].payload.toString('utf8'));
+  return { source: 'download-rpc', url: validateGeneratedImageUrl(urls[0].payload.toString('utf8')) };
 }
 
 export async function downloadGeneratedImage(
@@ -446,12 +450,14 @@ export async function downloadGeneratedImage(
   let reader = null;
   let completed = false;
   try {
-    const ticket = imageDownloadTicket(asset);
-    if (ticket && !allowGgPath && quality !== 'standard' && Math.max(asset.width || 0, asset.height || 0) < 2048) {
-      const fullSize = await resolveImageDownload(accessToken, ticket, {
-        quality, signal: controller.signal, timeoutMs: boundedTimeoutMs, connect,
-      });
-      if (fullSize) targetUrl = fullSize;
+    let downloadSource = 'direct';
+    if (asset && !allowGgPath && quality !== 'standard' && Math.max(asset.width || 0, asset.height || 0) < 2048) {
+      const ticket = imageDownloadTicket(asset);
+      const fullSize = ticket ? await resolveImageDownload(accessToken, ticket, {
+        signal: controller.signal, timeoutMs: Math.max(1, Math.floor(boundedTimeoutMs / 2)), connect,
+      }) : { source: 'preview-no-ticket' };
+      downloadSource = fullSize.source;
+      if (fullSize.url) targetUrl = fullSize.url;
     }
     response = await fetchWithProxy(
       targetUrl,
@@ -540,6 +546,7 @@ export async function downloadGeneratedImage(
       mimeType: decoded.mimeType,
       width: decoded.width,
       height: decoded.height,
+      ...(asset ? { downloadSource } : {}),
     };
   } catch (err) {
     if (err?.code && err?.status) throw err;
@@ -948,6 +955,7 @@ export async function runNativeImageGeneration(
           mimeType: downloaded.mimeType,
           width: downloaded.width,
           height: downloaded.height,
+          ...(downloaded.downloadSource ? { downloadSource: downloaded.downloadSource } : {}),
           ...(selected.imageId ? { imageId: selected.imageId } : {}),
           ...(selected.generator ? { generator: selected.generator } : {}),
         },

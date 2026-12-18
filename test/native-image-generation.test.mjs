@@ -302,7 +302,7 @@ test('Nano Banana redeems only the selected temporary image ticket, preserves st
   assert.ok(imageDownloadTicket(asset).length > 0);
   assert.doesNotMatch(JSON.stringify(asset), /Buffer|ticket|payload/i);
   const full = SAMPLE_GG_DL_URL + 'full';
-  let payload = m(1,Buffer.from(full)), calls = 0, generations = 0;
+  let payload = m(1,Buffer.from(full)), calls = 0, generations = 0, grpc = '0';
   const urls = [];
   const connect = origin => {
     assert.equal(origin,'https://robinfrontend-pa.googleapis.com');
@@ -317,7 +317,7 @@ test('Nano Banana redeems only the selected temporary image ticket, preserves st
         assert.deepEqual(reqFields.map(f=>f.number),[1,2,3]);
         assert.deepEqual(reqFields[0].payload,imageDownloadTicket(asset));
         assert.equal(reqFields[2].payload[0],1);
-        req.emit('response',{':status':200});req.emit('data',frameGrpcMessage(payload));req.emit('trailers',{'grpc-status':'0'});req.emit('end');
+        req.emit('response',{':status':200});req.emit('data',frameGrpcMessage(payload));req.emit('trailers',{'grpc-status':grpc});req.emit('end');
       };
       return req;
     };
@@ -334,8 +334,17 @@ test('Nano Banana redeems only the selected temporary image ticket, preserves st
   payload = m(1,Buffer.from('https://example.invalid/not-a-download'));
   await assert.rejects(run('auto'),{code:'UNSAFE_GENERATED_IMAGE_URL',generationCommitted:true});
   payload = Buffer.concat([m(1,Buffer.from(full)),v(3,1)]);
-  await assert.rejects(run('high'),{code:'IMAGE_UPSCALE_UNAVAILABLE',generationCommitted:true});
-  assert.equal(urls.length,3);assert.equal(calls,4);assert.equal(generations,5);
+  const preview = await run('high');
+  assert.equal(preview.images[0].downloadSource,'preview-resource-exhausted');
+  assert.equal(urls.at(-1),SAMPLE_GG_DL_URL+'=s0');
+  assert.equal(urls.length,4);assert.equal(calls,4);assert.equal(generations,5);
+  grpc = '14';
+  const fallback = await run('high');
+  assert.equal(fallback.images[0].downloadSource,'preview-grpc-14');
+  assert.equal(urls.at(-1),SAMPLE_GG_DL_URL+'=s0');
+  grpc = '7';
+  await assert.rejects(run('high'), { code: 'GENERATED_IMAGE_DOWNLOAD_FAILED', generationCommitted:true });
+  assert.equal(urls.length,5);assert.equal(calls,6);assert.equal(generations,7);
 });
 
 test('downloadGeneratedImage validates Bearer, redirects, HTTP 200 HTML/spoofed MIME, oversized responses, and cancels unconsumed body', async () => {

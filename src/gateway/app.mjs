@@ -1949,6 +1949,7 @@ export function createGateway({
             {
               "X-Gemini-Image-Quality": normalized.quality,
               "X-Gemini-Image-Quality-Routing": qualityRouting.routingLabel,
+              ...(result.images[0]?.downloadSource ? { "X-Gemini-Image-Download": result.images[0].downloadSource } : {}),
             },
           );
         }
@@ -2259,6 +2260,7 @@ export function createGateway({
                   _meta: {
                     model: result.model,
                     quality: normalized.quality,
+                    ...(first.downloadSource ? { downloadSource: first.downloadSource } : {}),
                     mimeType: first.mimeType,
                     width: first.width,
                     height: first.height,

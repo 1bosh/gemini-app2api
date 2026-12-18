@@ -29,7 +29,11 @@ export async function robinUnary(accessToken, rpc, payload, { signal, timeoutMs 
         try { if (typeof session.close === 'function') session.close(); else { clearTimeout(cleanup); destroySession(); } }
         catch { clearTimeout(cleanup); destroySession(); }
       }
-      if (error) reject(error); else resolve(result);
+      if (error) {
+        error.grpcStatus = grpcStatus;
+        error.httpStatus = httpStatus;
+        reject(error);
+      } else resolve(result);
     };
     const abort = () => finish(failure('CANCELLED', 499));
     const reset = () => {
