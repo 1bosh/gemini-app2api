@@ -37,9 +37,9 @@ function response() {
 const rejects = (promise, code, status = 502) => assert.rejects(promise, error => error.code === code && error.status === status && !error.message.includes('fixture'));
 
 test('advertised models are exact modes 3/8/1/6, selected model labels, gemini-argon alias, and unique result ids', async () => {
-  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite']);
+  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite']);
   const ids = new Set();
-  for (const [model, mode] of [['gemini-neon', 3], ['gemini-carbon', 8], ['gemini-helium', 1], ['gemini-flash-lite', 6]]) {
+  for (const [model, mode, level] of [['gemini-neon', 3, 2], ['gemini-carbon', 8, 2], ['gemini-helium', 1, 2], ['gemini-helium-low', 1, 1], ['gemini-flash-lite', 6, 2]]) {
     const { p, state } = fixture([event(frame('ok', { mode })), end()]);
     const result = await p.runTurn('a', request({ model: 'models/' + model }));
     assert.equal(result.model, model); assert.equal(result.content, 'ok');
@@ -50,7 +50,8 @@ test('advertised models are exact modes 3/8/1/6, selected model labels, gemini-a
     // Temporary chat (field 31 isTemporaryChat) makes upstream force Auto (mode 6); explicit
     // modes must open persisted turns so the requested mode is honored.
     assert.equal(state.options[0].temporaryChat, mode === 6);
-    assert.equal(state.options[0].thinkingLevel, 2);
+    // gemini-helium-low is the same FAST wire request pinned to thinking level 1.
+    assert.equal(state.options[0].thinkingLevel, level);
     assert.equal(state.cancelled, 1);
     assert.equal(result.raw, undefined); assert.equal(result.continuation, undefined);
   }

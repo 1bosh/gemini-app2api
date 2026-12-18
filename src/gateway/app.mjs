@@ -9,6 +9,7 @@ import {
   CANONICAL_PROMPT_CHARS,
   CANONICAL_IMAGE_COUNT,
   resolveNativeSearchMaxPromptBytes,
+  fixedThinkingLevelFor,
 } from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { resolvePromptToolLimits } from "../prompt-tool-schema.mjs";
@@ -287,7 +288,7 @@ export function errorPayload(error) {
         : code === 'MALFORMED_TOOL_CALL' && toolProtocolReason === 'hallucinated_caller_result' ? `${code}: upstream emitted a synthetic caller tool result marker. No tool call was released.`
         : code === 'MALFORMED_TOOL_CALL' && toolProtocolReason ? `${code}: invalid ${toolProtocolReason} layout. No tool call was released.`
         : code === 'UNSUPPORTED_PARAMETER' && param ? `UNSUPPORTED_PARAMETER: ${param}`
-        : code === 'UNSUPPORTED_MODEL' ? (typeof error?.publicMessage === 'string' && error.publicMessage.length > 0 ? `${code}: ${error.publicMessage}` : 'UNSUPPORTED_MODEL: supported models are gemini-neon, gemini-carbon, gemini-helium, gemini-flash-lite (alias: gemini-argon -> gemini-neon)')
+        : code === 'UNSUPPORTED_MODEL' ? (typeof error?.publicMessage === 'string' && error.publicMessage.length > 0 ? `${code}: ${error.publicMessage}` : `UNSUPPORTED_MODEL: supported models are ${protocol.NATIVE_MODELS.join(', ')} (alias: gemini-argon -> gemini-neon)`)
         : code === 'NATIVE_UPSTREAM_UNAVAILABLE' ? 'NATIVE_UPSTREAM_UNAVAILABLE: upstream Google service temporarily unavailable (HTTP 503 / gRPC UNAVAILABLE)'
         : code === 'SERVER_SHUTDOWN' ? 'SERVER_SHUTDOWN: gateway is restarting; retry the request'
         : code === 'IMAGE_COUNT_EXCEEDED' ? 'IMAGE_COUNT_EXCEEDED: Request exceeds the context window image/media attachment limit (context_length_exceeded). Reduce attached files or compact conversation history, or raise maxRequestImages in gateway settings.'
@@ -530,8 +531,10 @@ export function createGateway({
     incActive: acquireTurnSlot,
     decActive: () => releaseTurnSlot({ pump: false }),
     getMaxConcurrent: () => store.settings().maxConcurrent,
-    hasEligibleAccount: (model) => pool.hasEligibleAccount(model),
-    tryReserveAccount: (model, selectionHint) => pool.reserveSlot(model, selectionHint),
+    // Admission only serves chat/Responses (published models), never media routing keys.
+    hasEligibleAccount: (model) => pool.hasEligibleAccount(model, { publishedModel: model }),
+    noEligibleFault: (model) => pool.noAccountFault(model, { publishedModel: model }),
+    tryReserveAccount: (model, selectionHint) => pool.reserveSlot(model, selectionHint, { publishedModel: model }),
   });
   const quotaRefreshJobs = new QuotaRefreshJobs(accounts, {
     onComplete: job => auditEvent('quota.batch.' + job.status, job.id),
@@ -751,7 +754,7 @@ export function createGateway({
       const availableAccountIds = prefixCacheActive
         ? (grant?.reservation?.accountId
             ? new Set([grant.reservation.accountId])
-            : new Set(pool.available(canonical.model).map((a) => a.id)))
+            : new Set(pool.available(canonical.model, { publishedModel: canonical.model }).map((a) => a.id)))
         : null;
       continuationTurn = createContinuationTurn({
         cache: continuationCache,
@@ -862,6 +865,7 @@ export function createGateway({
             sessionId: sid,
             signal: controller.signal,
             model: canonical.model,
+            publishedModel: canonical.model,
             reservation: grant?.reservation ?? null,
             deadlineAt,
             preferredAccountId: continuationTurn.preferredAccountId,
@@ -1643,7 +1647,8 @@ export function createGateway({
           only(input, ["model"]);
           const model = protocol.canonicalModel(input.model);
           if (!protocol.NATIVE_MODELS.includes(model)) throw fault("UNSUPPORTED_MODEL");
-          return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
+          // A fixed-level model ignores caller thinking hints, so ask for its wire level (else the default 2).
+          return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: fixedThinkingLevelFor(model) ?? 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
         const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|history|quota)$/);
         const updatePreference = req.method === 'PATCH' && accountLookup?.[2] === 'history';

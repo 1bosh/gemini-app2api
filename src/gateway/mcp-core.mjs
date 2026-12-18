@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { MODEL_SPECS, canonicalModel, isNativeYoutubeModeAllowed, extractPublicYouTubeVideoId } from '../openai-contract.mjs';
+import { MODEL_SPECS, canonicalModel, ignoresThinkingInput, isNativeYoutubeModeAllowed, extractPublicYouTubeVideoId } from '../openai-contract.mjs';
 import { decodeDocumentDataUrl, decodeImageDataUrl } from '../image-input.mjs';
 import { sortQuotaUsageRows } from './quota.mjs';
 import {
@@ -72,7 +72,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
   return Object.freeze([
     {
       name: 'ask_gemini',
-      description: 'Ask Gemini (256k Neon/Carbon/Helium, Flash Lite, or Auto) for review, long-context, PDF, or image analysis.',
+      description: 'Ask Gemini (256k Neon/Carbon/Helium; 128k Helium Low, Flash Lite, or Auto) for review, long-context, PDF, or image analysis.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -90,7 +90,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             type: 'string',
             enum: [...models],
             description:
-              'Model ID (omit to use default): gemini-neon (256k), gemini-carbon (Pro/Ultra, 256k), gemini-helium (fast, 256k), gemini-flash-lite (128k)' +
+              'Model ID (omit to use default): gemini-neon (256k), gemini-carbon (Pro/Ultra, 256k), gemini-helium (fast, 256k), gemini-helium-low (fast, 128k, fixed low thinking, ignores thinking_level), gemini-flash-lite (128k)' +
               (models.includes('gemini-auto') ? ', gemini-auto (Free/dynamic).' : '.'),
           },
           thinking_level: {
@@ -98,7 +98,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
               { type: 'integer', minimum: 0, maximum: 2 },
               { type: 'string', enum: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'] },
             ],
-            description: 'Thinking depth: 0/off/minimal, 1/low, 2/medium/high (default: 2).',
+            description: 'Thinking depth: 0/off/minimal, 1/low, 2/medium/high (default: 2). Ignored by models without a thinking control (gemini-helium-low, gemini-auto).',
           },
           images: {
             type: 'array',
@@ -361,7 +361,22 @@ export function formatMcpCitationsMarkdown(annotations) {
   return lines.length ? `\n\n### Sources\n${lines.join('\n')}` : '';
 }
 
-export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL_SPECS), loadImages, loadDocuments, deferInlineDecode = false } = {}) {
+// Caller thinking hints are only meaningful once the effective model is known: worker default
+// models, gateway Auto probes and Free-tier fallbacks can resolve to a fixed-level or Auto model
+// that ignores thinking input instead of rejecting it. Deferred arguments (deferThinking) carry the
+// raw hint and `applyAskGeminiThinking()` resolves or strips it after the effective model is known.
+export function applyAskGeminiThinking(payload, effectiveModel, { nativeTool = false } = {}) {
+  if (ignoresThinkingInput(effectiveModel, { nativeTool })) {
+    if (!['thinking_level', 'reasoning_effort', 'reasoning'].some(key => Object.hasOwn(payload, key))) return payload;
+    const { thinking_level: _t, reasoning_effort: _e, reasoning: _r, ...rest } = payload;
+    return rest;
+  }
+  const raw = Object.hasOwn(payload, 'thinking_level') ? payload.thinking_level : undefined;
+  const level = normalizeMcpThinkingLevel(raw);
+  return payload.thinking_level === level ? payload : { ...payload, thinking_level: level };
+}
+
+export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL_SPECS), loadImages, loadDocuments, deferInlineDecode = false, deferThinking = false } = {}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw Object.assign(new Error('Invalid arguments object'), { code: 'INVALID_ARGUMENTS' });
   }
@@ -383,7 +398,11 @@ export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL
       code: 'UNSUPPORTED_MODEL',
     });
   }
-  const thinkingLevel = normalizeMcpThinkingLevel(args.thinking_level);
+  // A fixed-level model (and Auto smart selection) has no thinking control: caller hints are
+  // ignored rather than rejected, and the field is omitted from the payload entirely.
+  const ignoreThinking = ignoresThinkingInput(model);
+  const deferThinkingNow = deferThinking && !ignoreThinking;
+  const thinkingLevel = ignoreThinking || deferThinkingNow ? null : normalizeMcpThinkingLevel(args.thinking_level);
   if (
     Array.isArray(args.images) &&
     Array.isArray(args.documents) &&
@@ -412,7 +431,11 @@ export function normalizeAskGeminiArgs(args, { allowedModels = Object.keys(MODEL
   return {
     model,
     messages,
-    ...(model === 'gemini-auto' ? {} : { thinking_level: thinkingLevel }),
+    ...(ignoreThinking
+      ? {}
+      : deferThinkingNow
+        ? (args.thinking_level !== undefined ? { thinking_level: args.thinking_level } : {})
+        : { thinking_level: thinkingLevel }),
   };
 }
 

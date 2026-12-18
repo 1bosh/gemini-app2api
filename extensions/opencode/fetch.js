@@ -13,6 +13,8 @@ import { measurePromptImagePayload, estimateUsage } from '../../src/openai-usage
 import {
   CANONICAL_PROMPT_CHARS,
   REASONING_EFFORT_LEVELS,
+  freeTierEffectiveModel,
+  ignoresThinkingInput,
   normalizeChatRequest,
   toChatAnnotations,
 } from '../../src/openai-contract.mjs';
@@ -244,6 +246,7 @@ export function createOpenCodeFetch({
   async function runWithRetry({
     rawBody,
     requestedModel,
+    magpieEffort = '',
     signal,
     onDelta,
     getOutputCommitState,
@@ -337,7 +340,8 @@ export function createOpenCodeFetch({
           status,
         });
       }
-      const effectiveModel = currentTier === 'free' ? 'gemini-auto' : requestedModel;
+      // Free accounts may select only the free-tier models; anything else resolves to Auto.
+      const effectiveModel = currentTier === 'free' ? freeTierEffectiveModel(requestedModel) : requestedModel;
       const isAuto = effectiveModel === 'gemini-auto';
       return { currentToken, currentTier, currentEpoch, effectiveModel, isAuto };
     };
@@ -350,10 +354,16 @@ export function createOpenCodeFetch({
 
         // Compute effective model & gemini-auto AFTER resolving the active account's token and tier.
         const payload = { ...rawBody, model: effectiveModel };
-        if (isAuto) {
+        // Models without a caller-facing thinking control ignore caller thinking hints entirely:
+        // skip effort normalization/validation (conflicting or unknown values are ignored, not rejected)
+        // and strip every thinking field before canonicalization.
+        if (ignoresThinkingInput(effectiveModel, { nativeTool: Boolean(payload.native_search || payload.native_youtube) })) {
           delete payload.thinking_level;
           delete payload.reasoning_effort;
+          delete payload.reasoningEffort;
           delete payload.reasoning;
+        } else {
+          applyReasoningEffortInput(payload, magpieEffort);
         }
         onModelResolved?.(effectiveModel);
 
@@ -507,9 +517,9 @@ export function createOpenCodeFetch({
 
     const callerSignal = getRequestSignal(input, init);
     let rawBody;
+    const magpieEffort = getRequestHeader(input, init, 'x-magpie-effort');
     try {
       rawBody = await readRequestJson(input, init);
-      applyReasoningEffortInput(rawBody, getRequestHeader(input, init, 'x-magpie-effort'));
       normalizeMediaParts(rawBody);
     } catch (err) {
       return jsonErrorResponse(Object.assign(err, {
@@ -548,6 +558,7 @@ export function createOpenCodeFetch({
         const { result, continuationTurn, canonicalPromptChars } = await runWithRetry({
           rawBody,
           requestedModel,
+          magpieEffort,
           signal: jsonAbort.signal,
           onDelta: () => {},
           getOutputCommitState: () => ({ publishedBytes: 0, toolCallCount: 0, streamCommitted: false }),
@@ -859,6 +870,7 @@ export function createOpenCodeFetch({
         const { result, continuationTurn, canonicalPromptChars } = await runWithRetry({
           rawBody,
           requestedModel,
+          magpieEffort,
           signal: streamAbort.signal,
           getOutputCommitState: () => ({ publishedBytes, toolCallCount, streamCommitted: sentRole }),
           onModelResolved: (m) => { effectiveModel = m; },

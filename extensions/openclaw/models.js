@@ -1,4 +1,4 @@
-import { MODEL_SPECS } from '../../src/openai-contract.mjs';
+import { FREE_TIER_MODELS, MODEL_SPECS } from '../../src/openai-contract.mjs';
 import { isCarbonExcludedTier, isNeonExcludedTier, isModelExcludedForTier } from '../../src/gateway/subscription.mjs';
 export { isCarbonExcludedTier, isNeonExcludedTier, isModelExcludedForTier };
 
@@ -56,7 +56,7 @@ export function normalizeGeminiAppModelId(modelId) {
 export function filterOpenClawModels(models = OPENCLAW_MODELS, subscriptionTier) {
   if (!Array.isArray(models)) return [];
   if (subscriptionTier === 'free') {
-    return models.filter((m) => m.id === 'gemini-auto');
+    return models.filter((m) => FREE_TIER_MODELS.includes(m.id));
   }
   return models.filter((m) => !isModelExcludedForTier(m.id, subscriptionTier));
 }

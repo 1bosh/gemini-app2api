@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MODEL_SPECS, canonicalModel } from '../../src/openai-contract.mjs';
+import { MODEL_SPECS, canonicalModel, fixedThinkingLevelFor } from '../../src/openai-contract.mjs';
 import {
   formatMcpCitationsMarkdown,
   MAX_MCP_TOOL_IMAGES,
@@ -102,10 +102,10 @@ Usage:
   gemini-app --help                        Show this help
 
 Options for \`ask\`:
-  -m, --model <id>         gemini-neon (default), gemini-carbon (Pro/Ultra), gemini-helium, gemini-flash-lite, gemini-auto
+  -m, --model <id>         gemini-neon (default), gemini-carbon (Pro/Ultra), gemini-helium, gemini-helium-low, gemini-flash-lite, gemini-auto
   -s, --system <text>      System instructions
       --system-file <path> Read system instructions from a local file (max 512 KiB)
-  -t, --thinking <level>   0..2 or off|none|minimal|low|medium|high|xhigh (default: 2)
+  -t, --thinking <level>   0..2 or off|none|minimal|low|medium|high|xhigh (default: 2; ignored by gemini-helium-low and gemini-auto)
   -f, --file <path>        Attach local UTF-8 text file(s) to prompt (repeatable, max 16)
   -i, --image <path|url>   Attach local PNG/JPEG/WebP/GIF image or data: URL (repeatable, max 16)
       --pdf <path|url>     Attach local PDF file or data:application/pdf;base64,... URL (repeatable, max 16; alias: --document)
@@ -896,7 +896,7 @@ export async function runGeminiCli(
         for (const m of list) {
           const ctx = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : '-';
           const tag = m.default ? ' (default)' : '';
-          const think = m.thinking ? 'thinking' : 'dynamic';
+          const think = m.thinking ? 'thinking' : fixedThinkingLevelFor(m.id) !== null ? `fixed level ${fixedThinkingLevelFor(m.id)}` : 'dynamic';
           stdout.write(`${m.id.padEnd(20)} ${ctx.padStart(5)} ctx  ${think}${tag}\n`);
         }
       }
@@ -997,7 +997,7 @@ export async function runGeminiCli(
           (parsed.images.length && typeof handlers.loadLocalOrInlineImagePartsAsync === 'function') ||
           (parsed.documents.length && typeof handlers.loadLocalOrInlineDocumentPartsAsync === 'function');
         if (hasAsyncLoaders) {
-          normalizeAskGeminiArgs(askArgs, { allowedModels, loadImages: () => [], loadDocuments: () => [] });
+          normalizeAskGeminiArgs(askArgs, { allowedModels, loadImages: () => [], loadDocuments: () => [], deferThinking: true });
           imageCache = typeof handlers.createImageCache === 'function' ? handlers.createImageCache() : undefined;
           const byteBudget = typeof handlers.createAttachmentByteBudget === 'function' ? handlers.createAttachmentByteBudget() : undefined;
           const preloadedImages = parsed.images.length
@@ -1010,10 +1010,12 @@ export async function runGeminiCli(
             allowedModels,
             loadImages: () => preloadedImages,
             loadDocuments: () => preloadedDocuments,
+            deferThinking: true,
           });
         } else {
           normalizedAsk = normalizeAskGeminiArgs(askArgs, {
             allowedModels,
+            deferThinking: true,
             ...(typeof handlers.loadLocalOrInlineImageParts === 'function'
               ? { loadImages: handlers.loadLocalOrInlineImageParts }
               : {}),

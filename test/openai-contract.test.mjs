@@ -45,7 +45,7 @@ test('gemini-carbon is a native model on Chat and Responses, the unsupported-mod
     invalid(() => normalizeChatRequest({ model, messages: [user] }), 'UNSUPPORTED_MODEL', 'model');
     invalid(() => normalizeResponsesRequest({ model, input: 'hello' }), 'UNSUPPORTED_MODEL', 'model');
   }
-  assert.match(errorPayload({ code: 'UNSUPPORTED_MODEL', status: 400 }).error.message, /supported models are gemini-neon, gemini-carbon, gemini-helium, gemini-flash-lite \(alias: gemini-argon -> gemini-neon\)/);
+  assert.match(errorPayload({ code: 'UNSUPPORTED_MODEL', status: 400 }).error.message, /supported models are gemini-neon, gemini-carbon, gemini-helium, gemini-helium-low, gemini-flash-lite \(alias: gemini-argon -> gemini-neon\)/);
 });
 
 test('Chat rejects unsupported keys, invalid images/roles/types/settings and ambiguous tool results', () => {

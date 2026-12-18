@@ -389,7 +389,7 @@ test('ask_gemini, gemini_search, and gemini_quota work in direct mode and free-t
 
 test('MCP ask_gemini offers gemini-carbon in the direct schema, sends native mode 8 on Ultra, and still routes Free to gemini-auto', async () => {
   const direct = MCP_TOOL_DEFINITIONS.find((x) => x.name === 'ask_gemini').inputSchema.properties.model.enum;
-  assert.deepEqual(direct, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(direct, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto']);
   // The handlers expose the same direct enum (the standalone extension is direct native HTTP/2 only).
   const handlerEnum = createMcpToolHandlers({ authManager: {} }).tools.find((x) => x.name === 'ask_gemini').inputSchema.properties.model.enum;
   assert.deepEqual(handlerEnum, direct);
@@ -1033,7 +1033,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   assert.equal(completed.result.structuredContent.subscriptionTier, 'pro');
   assert.equal(completed.result.structuredContent.tierLabel, 'AI Pro');
   assert.match(completed.result.content[0].text, /alice\.test@example\.com/);
-  assert.deepEqual(completed.result.structuredContent.eligibleModels, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(completed.result.structuredContent.eligibleModels, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto']);
   assert.equal(completed.result.structuredContent.quotaRows.length, 1);
   assert.equal(completed.result.structuredContent.quotaRows[0].remainingPercent, 70);
   assert.equal(termsAccepted, 1);
@@ -1630,7 +1630,7 @@ test('MCP App post-login accept_terms requires explicit UI confirmation, persist
   assert.equal(st0.structuredContent.subscriptionTier, 'plus');
   assert.equal(st0.structuredContent.tierConfirmed, true);
   assert.equal(st0.structuredContent.termsAccepted, false);
-  assert.deepEqual(st0.structuredContent.eligibleModels, ['gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(st0.structuredContent.eligibleModels, ['gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto']);
   assert.equal(st0.structuredContent.eligibleModels.includes('gemini-neon'), false);
   assert.equal(st0.structuredContent.eligibleModels.includes('gemini-carbon'), false);
 
@@ -2916,4 +2916,63 @@ test('Quota ordering stays deterministic (Current usage -> Weekly limit) across 
   assert.equal(refreshCalls.length, 3);
   assert.equal(docListeners.get('visibilitychange')?.size || 0, 0);
   assert.equal(winListeners.get('focus')?.size || 0, 0);
+});
+
+test('ask_gemini defers thinking validation until the effective model is known: Helium Low default and Free-tier Auto fallback ignore hints', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-deferred-thinking-')));
+  const settingsPath = path.join(dir, 'settings.json');
+  const store = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+  store.resetFeatures();
+  let activeTier = 'pro';
+  const seen = [];
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      getValidCredential: async () => ({ access: 'tok-defer', subscriptionTier: activeTier, subscriptionRpc: 'GetUserStatus', accountEpoch: 1 }),
+      status: () => ({ signedIn: true, subscriptionTier: activeTier, subscriptionRpc: 'GetUserStatus', accountEpoch: 1 }),
+    },
+    featureSettings: store,
+    env: {},
+    openTurn: (_tok, opts) => {
+      seen.push({ modeCategory: opts.modeCategory, thinkingLevel: opts.thinkingLevel, smartModelSelection: opts.smartModelSelection });
+      return {
+        cancel() {},
+        getSafeStatus: () => ({ httpStatus: 200, grpcStatus: 0, ended: true }),
+        events: (async function* () {
+          yield {
+            type: 'frame',
+            bytes: m(1003, m(1, Buffer.concat([
+              m(1, Buffer.concat([m(1, Buffer.from('resp_defer')), m(2, m(1, Buffer.from('ok')))])),
+              m(30, Buffer.from(opts.modeCategory === null ? 'Used auto model selection' : 'Used 4 Hydrogen High model')),
+              v(9, 1), v(41, opts.modeCategory === null ? 6 : 1), v(42, opts.thinkingLevel ?? 0),
+            ]))),
+          };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  t.after(() => handlers.dispose());
+
+  // Invalid thinking_level: 3 used to be rejected against the default gemini-neon before the worker
+  // default model resolved to gemini-helium-low (fixed level 1 ignores caller hints).
+  const setRes = await handlers.callTool('gemini_account_ui_action', { action: 'set_default_model', model: 'gemini-helium-low' }, { clientSupportsMcpApps: true });
+  assert.equal(setRes.isError, undefined);
+  const low = await handlers.callTool('ask_gemini', { prompt: 'hi', thinking_level: 3 });
+  assert.equal(low.isError, undefined, low.content?.[0]?.text);
+  assert.equal(seen.at(-1).modeCategory, 1);
+  assert.equal(seen.at(-1).thinkingLevel, 1);
+
+  // Explicit gemini-neon on a Free account resolves to gemini-auto, which also ignores hints.
+  activeTier = 'free';
+  const free = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'gemini-neon', thinking_level: 3 });
+  assert.equal(free.isError, undefined, free.content?.[0]?.text);
+  assert.equal(seen.at(-1).modeCategory, null);
+  assert.equal(seen.at(-1).smartModelSelection, true);
+  assert.equal(seen.at(-1).thinkingLevel, null);
+
+  // A thinking-capable model still rejects the same invalid hint after resolution.
+  activeTier = 'pro';
+  const neon = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'gemini-neon', thinking_level: 3 });
+  assert.equal(neon.isError, true);
+  assert.match(neon.content?.[0]?.text ?? '', /Invalid `thinking_level`/);
 });

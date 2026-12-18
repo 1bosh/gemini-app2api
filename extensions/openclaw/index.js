@@ -1,3 +1,4 @@
+import { MODEL_MODES, temporaryChatForMode } from '../../src/openai-contract.mjs';
 import {
   PROVIDER_ID,
   OPENCLAW_MODELS,
@@ -99,9 +100,11 @@ export function buildGeminiAppOpenClawProvider(deps = {}) {
     normalizeModelId: ({ modelId }) => normalizeGeminiAppModelId(modelId),
     resolveDynamicModel: ({ modelId, providerConfig }) =>
       resolveDynamicGeminiAppModel(modelId, { baseUrl: providerConfig?.baseUrl }),
+    // "Modern" ref = an explicit persisted-mode model. Derived from the mode table so a newly
+    // published explicit-mode ID (e.g. gemini-helium-low) can never be forgotten here.
     isModernModelRef: ({ modelId }) => {
       const canonical = normalizeGeminiAppModelId(modelId);
-      return canonical === 'gemini-neon' || canonical === 'gemini-carbon' || canonical === 'gemini-helium';
+      return canonical !== null && !temporaryChatForMode(MODEL_MODES[canonical]);
     },
     formatApiKey: (cred) => {
       if (cred?.type === 'oauth' && typeof cred.access === 'string') return cred.access;

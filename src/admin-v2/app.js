@@ -1180,7 +1180,7 @@ function telemetryErrorChips(stats = {}) {
 }
 function overviewModelTelemetry() {
   const o = S.overview || {};
-  const models = o.models || ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite'];
+  const models = o.models || ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite'];
   const byModel = o.modelTelemetry?.byModel || {};
   return panel(
     L('Model Traffic & Reliability', '模型流量與穩定性分佈'),
@@ -1213,7 +1213,7 @@ function overviewModelTelemetry() {
   );
 }
 function accountModelTelemetryView(a) {
-  const models = S.overview?.models || Object.keys(a.modelTelemetry || {}) || ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite'];
+  const models = S.overview?.models || Object.keys(a.modelTelemetry || {}) || ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite'];
   const matrix = a.modelTelemetry || {};
   return el('section', { class: 'drawer-section drawer-model-telemetry', 'data-account-model-telemetry': a.id },
     el('h3', { class: 'drawer-section-title' },
@@ -1293,7 +1293,9 @@ const modelExcludedByPlan = (a, model) =>
 const planExcludedLabel = (a, model) =>
   model === 'gemini-carbon' && a.subscription?.promo === 'jio'
     ? L('Jio · not routed', 'Jio · 不使用此帳戶', 'Jio · 不使用此账户')
-    : L('Requires Pro / Ultra · not routed', '需 Pro / Ultra 方案 · 不路由', '需 Pro / Ultra 方案 · 不路由');
+    : model === 'gemini-helium' && a.subscription?.tier === 'free'
+      ? L('Free plan · not routed (use auto / helium-low)', 'Free 方案 · 不路由（改用 auto / helium-low）', 'Free 方案 · 不路由（改用 auto / helium-low）')
+      : L('Requires Pro / Ultra · not routed', '需 Pro / Ultra 方案 · 不路由', '需 Pro / Ultra 方案 · 不路由');
 function modelStateLabel(state) {
   return ({ unverified: L('Not verified', '未驗證'), verified: L('Last verified', '曾成功驗證'), rejected: L('Previous upstream rejection', '曾被上游拒絕'), blocked: L('Previous account rejection (historical)', '過往帳戶拒絕紀錄') })[state] || L('Not verified', '未驗證');
 }
@@ -1369,12 +1371,12 @@ function accountInitials(a) {
   return (parts.length >= 2 ? parts[0][0] + parts[1][0] : (parts[0] || '?').slice(0, 2)).toUpperCase();
 }
 function accountModelChips(a) {
-  const models = S.overview?.models || ['gemini-helium', 'gemini-neon', 'gemini-carbon', 'gemini-flash-lite'];
+  const models = S.overview?.models || ['gemini-helium', 'gemini-helium-low', 'gemini-neon', 'gemini-carbon', 'gemini-flash-lite'];
   const states = a.modelStates || {};
   return el('div', { class: 'model-chips', 'aria-label': L('Model verification summary', '模型驗證摘要') }, models.map(m => {
     const st = states[m]?.state || 'unverified';
     const planExcluded = modelExcludedByPlan(a, m);
-    const short = m === 'gemini-helium' ? 'helium' : m === 'gemini-neon' ? 'neon' : m === 'gemini-carbon' ? 'carbon' : m === 'gemini-flash-lite' ? 'lite' : m;
+    const short = m === 'gemini-helium' ? 'helium' : m === 'gemini-helium-low' ? 'helium-low' : m === 'gemini-neon' ? 'neon' : m === 'gemini-carbon' ? 'carbon' : m === 'gemini-flash-lite' ? 'lite' : m;
     const cls = planExcluded ? 'unavailable' : st === 'verified' ? 'ok' : ['rejected', 'blocked'].includes(st) ? 'rejected' : '';
     const title = planExcluded ? `${m}: ${planExcludedLabel(a, m)}` : `${m}: ${modelStateLabel(st)}`;
     return el('span', { class: `m-chip ${cls}`.trim(), title, 'data-model-chip': m, ...(planExcluded ? { 'data-plan-excluded': 'true' } : {}) }, el('i', { 'aria-hidden': true }), short);
@@ -1832,13 +1834,15 @@ function inspectRequest(raw) {
     btn([icon('download'), L('Export this request', '匯出此請求')], () => download('request', { schema: 'admin-request-metadata-v1', request: r }), { id: 'export-one-request' })), null);
 }
 function modelOptions() { return (S.overview.models || []).map(model => [model, model]); }
+// gemini-helium-low is pinned to thinking_level 1 (caller hints are ignored by the gateway).
+function playgroundThinkingLevel(model) { return model === 'gemini-helium-low' ? 1 : 2; }
 function snippet() {
   const base = location.protocol === 'file:' ? '<GATEWAY_ORIGIN>/v1' : `${location.origin}/v1`;
   const origin = location.protocol === 'file:' ? '<GATEWAY_ORIGIN>' : location.origin;
   const mcpUrl = `${origin}/mcp`;
   const model = S.clientModel || '<MODEL_ID>';
-  if (S.snippet === 'python') return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url=${JSON.stringify(base)},\n    api_key=os.environ["GEMINI_GATEWAY_KEY"],\n)\nresponse = client.chat.completions.create(\n    model=${JSON.stringify(model)},\n    messages=[{"role": "user", "content": "Hello"}],\n    extra_body={"thinking_level": 2},\n)\nprint(response.choices[0].message.content)`;
-  if (S.snippet === 'javascript') return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: ${JSON.stringify(base)},\n  apiKey: process.env.GEMINI_GATEWAY_KEY,\n});\nconst response = await client.chat.completions.create({\n  model: ${JSON.stringify(model)},\n  messages: [{ role: "user", content: "Hello" }],\n  thinking_level: 2,\n});\nconsole.log(response.choices[0].message.content);`;
+  if (S.snippet === 'python') return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url=${JSON.stringify(base)},\n    api_key=os.environ["GEMINI_GATEWAY_KEY"],\n)\nresponse = client.chat.completions.create(\n    model=${JSON.stringify(model)},\n    messages=[{"role": "user", "content": "Hello"}],\n    extra_body={"thinking_level": ${playgroundThinkingLevel(model)}},\n)\nprint(response.choices[0].message.content)`;
+  if (S.snippet === 'javascript') return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: ${JSON.stringify(base)},\n  apiKey: process.env.GEMINI_GATEWAY_KEY,\n});\nconst response = await client.chat.completions.create({\n  model: ${JSON.stringify(model)},\n  messages: [{ role: "user", content: "Hello" }],\n  thinking_level: ${playgroundThinkingLevel(model)},\n});\nconsole.log(response.choices[0].message.content);`;
   if (S.snippet === 'mcp-http') return JSON.stringify({
     mcpServers: {
       'gemini-app': {
@@ -1862,7 +1866,7 @@ function snippet() {
       },
     },
   }, null, 2);
-  return `curl ${JSON.stringify(`${base}/chat/completions`)} \\\n  -H "Authorization: Bearer $GEMINI_GATEWAY_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ model, messages: [{ role: 'user', content: 'Hello' }], thinking_level: 2 }, null, 2).replace(/'/g, "'\\''")}'`;
+  return `curl ${JSON.stringify(`${base}/chat/completions`)} \\\n  -H "Authorization: Bearer $GEMINI_GATEWAY_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ model, messages: [{ role: 'user', content: 'Hello' }], thinking_level: playgroundThinkingLevel(model) }, null, 2).replace(/'/g, "'\\''")}'`;
 }
 async function copyClientExample() {
   if (await copy(snippet(), L('Example copied. Run it in your client; no connection was tested.', '已複製範例。請在客戶端執行；尚未進行連線測試。'))) { S.configCopied = true; updateContent(); }
@@ -1910,10 +1914,10 @@ function playgroundPage() {
       el('label', {}, L('Message', '訊息'), el('textarea', { id: 'playground-prompt', rows: '7', value: S.prompt, disabled: S.testBusy, maxlength: '32000', placeholder: L('e.g. Reply with OK', '例如：請回覆 OK'), onInput: event => { S.prompt = event.target.value; const b = $('playground-review'); if (b) b.disabled = S.testBusy || !S.prompt.trim() || !S.testModel; } })),
       el('p', { class: 'help' }, DEMO ? L('Synthetic demo only; no provider request.', '只限合成示範，不會連接供應商。') : L('Uses the current routing policy and provider quota. Nothing is sent until you confirm.', '使用目前路由政策及供應商配額，確認前不會發送。')),
       el('div', { class: 'actions' }, el('button', { type: 'submit', id: 'playground-review', class: 'primary', disabled: S.testBusy || !S.prompt.trim() || !S.testModel }, icon('playground'), S.testBusy ? L('Sending…', '發送中…') : L('Send request', '發送請求')), S.testBusy && btn(L('Cancel', '取消'), () => S.testController?.abort(), { id: 'playground-cancel' })),
-      fold('test-request-details', L('Request details', '請求詳情'), el('p', { class: 'help' }, L('Admin-session request · thinking_level: 2 · non-streaming · no tools. Tests the gateway, not an external client API key. Content stays in this page memory, not exports or browser storage.', '管理員登入階段請求 · thinking_level: 2 · 非串流 · 不含工具。測試閘道，並非外部客戶端 API 金鑰。內容只留在頁面記憶體，不會加入匯出或瀏覽器儲存。')))))),
+      fold('test-request-details', L('Request details', '請求詳情'), el('p', { class: 'help' }, L(`Admin-session request · thinking_level: ${playgroundThinkingLevel(S.testModel)} · non-streaming · no tools. Tests the gateway, not an external client API key. Content stays in this page memory, not exports or browser storage.`, `管理員登入階段請求 · thinking_level: ${playgroundThinkingLevel(S.testModel)} · 非串流 · 不含工具。測試閘道，並非外部客戶端 API 金鑰。內容只留在頁面記憶體，不會加入匯出或瀏覽器儲存。`)))))),
     panel(L('Response', '回應'), null, body(el('div', { class: 'form-stack', 'aria-busy': String(S.testBusy) },
       el('p', { id: 'playground-state', role: 'status', class: 'help' }, S.testBusy ? L('Waiting for a response…', '正在等候回應…') : S.testError ? L('Request did not complete successfully.', '請求未成功完成。') : S.output ? L('Response received.', '已收到回應。') : L('No request sent yet.', '尚未發送請求。')),
-      result && el('div', { id: 'playground-result', class: 'test-result' }, badge(S.testError ? L('Failed / canceled', '失敗／已取消') : S.output ? L('Completed', '已完成') : L('Pending', '處理中'), S.testError ? 'rose' : S.output ? 'teal' : ''), mono(result.model), finite(result.status) && mono(`HTTP ${result.status}`), finite(result.durationMs) && mono(duration(result.durationMs)), fold('test-response-details', L('Response details', '回應詳情'), definition([[L('Requested thinking level', '請求 Thinking level'), '2'], [L('Resolved thinking level', '實際 Thinking level'), result.thinking ?? L('Not supplied', '未提供')], [L('Resolved native mode', '實際原生模式'), result.mode ?? L('Not supplied', '未提供')], [t('time'), date(result.at)]]))),
+      result && el('div', { id: 'playground-result', class: 'test-result' }, badge(S.testError ? L('Failed / canceled', '失敗／已取消') : S.output ? L('Completed', '已完成') : L('Pending', '處理中'), S.testError ? 'rose' : S.output ? 'teal' : ''), mono(result.model), finite(result.status) && mono(`HTTP ${result.status}`), finite(result.durationMs) && mono(duration(result.durationMs)), fold('test-response-details', L('Response details', '回應詳情'), definition([[L('Requested thinking level', '請求 Thinking level'), String(playgroundThinkingLevel(S.testModel))], [L('Resolved thinking level', '實際 Thinking level'), result.thinking ?? L('Not supplied', '未提供')], [L('Resolved native mode', '實際原生模式'), result.mode ?? L('Not supplied', '未提供')], [t('time'), date(result.at)]]))),
       S.testError && notice(S.testError, 'rose', { id: 'playground-error', role: 'alert' }),
       S.output && el('pre', { id: 'playground-output', tabindex: '0', 'aria-label': L('Test response', '測試回應') }, S.output),
       !S.testBusy && (S.output || S.testError) && el('div', { class: 'actions' }, S.output && btn([icon('copy'), L('Copy response', '複製回應')], () => copy(S.output), { id: 'copy-test-response' }), btn(L('Clear result', '清除結果'), () => { S.output = ''; S.testError = ''; S.testResult = null; updateContent(); }, { id: 'clear-test-result' }), link('requests', L('Request history →', '請求紀錄 →')))))))];
@@ -2398,14 +2402,14 @@ function revokeKey(key) {
 function reviewPlayground() {
   if (S.testBusy || !S.prompt.trim() || !S.testModel || !modelOptions().some(([m]) => m === S.testModel)) return;
   const model = S.testModel, prompt = S.prompt;
-  confirmDialog(L('Send a model request?', '發送模型請求？'), DEMO ? L('This demo returns a clearly labelled synthetic response. No network or provider request will occur.', '此示範會回傳有明確標示的合成回應，不會發送網絡或供應商請求。') : L('Your message will be sent to the selected model and may consume provider quota. This is a real non-streaming request. Canceling locally does not guarantee that usage is avoided.', '訊息將發送至所選模型，可能消耗供應商配額。這是真實非串流請求，在本地取消並不保證不會產生用量。'), el('div', {}, mono(model), el('p', { class: 'help' }, L(`${prompt.length} characters · thinking_level: 2 · no tools`, `${prompt.length} 個字元 · thinking_level: 2 · 不含工具`))), () => { closeDialog(); runPlayground(model, prompt); }, DEMO ? L('Run synthetic demo', '執行合成示範') : L('Confirm & send request', '確認並發送請求'));
+  confirmDialog(L('Send a model request?', '發送模型請求？'), DEMO ? L('This demo returns a clearly labelled synthetic response. No network or provider request will occur.', '此示範會回傳有明確標示的合成回應，不會發送網絡或供應商請求。') : L('Your message will be sent to the selected model and may consume provider quota. This is a real non-streaming request. Canceling locally does not guarantee that usage is avoided.', '訊息將發送至所選模型，可能消耗供應商配額。這是真實非串流請求，在本地取消並不保證不會產生用量。'), el('div', {}, mono(model), el('p', { class: 'help' }, L(`${prompt.length} characters · thinking_level: ${playgroundThinkingLevel(model)} · no tools`, `${prompt.length} 個字元 · thinking_level: ${playgroundThinkingLevel(model)} · 不含工具`))), () => { closeDialog(); runPlayground(model, prompt); }, DEMO ? L('Run synthetic demo', '執行合成示範') : L('Confirm & send request', '確認並發送請求'));
 }
 async function runPlayground(model, prompt) {
   if (S.testBusy) return; S.testBusy = true; S.output = ''; S.testError = ''; S.testResult = null; const epoch = S.epoch, started = Date.now();
   const metadata = { model, at: new Date().toISOString(), status: null, mode: null, thinking: null, durationMs: null };
   const controller = new AbortController(); S.testController = controller; updateContent();
   try {
-    const result = await api('/playground', { method: 'POST', data: { model, messages: [{ role: 'user', content: prompt }], thinking_level: 2 }, signal: controller.signal, onResponse: response => {
+    const result = await api('/playground', { method: 'POST', data: { model, messages: [{ role: 'user', content: prompt }], thinking_level: playgroundThinkingLevel(model) }, signal: controller.signal, onResponse: response => {
       metadata.status = response.status;
       const integerHeader = (name, max) => { const value = response.headers.get(name); return /^(?:0|[1-9][0-9]?)$/.test(value || '') && Number(value) <= max ? Number(value) : null; };
       metadata.mode = integerHeader('X-Native-Mode', 32); metadata.thinking = integerHeader('X-Thinking-Level', 4);
@@ -2433,10 +2437,10 @@ function emptyDemoTelemetryEntry() {
     lastUsedAt: null,
   };
 }
-function emptyDemoModelTelemetry(models = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite']) {
+function emptyDemoModelTelemetry(models = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite']) {
   return { zeroPromptLogging: true, models: [...models], byModel: Object.fromEntries(models.map(m => [m, emptyDemoTelemetryEntry()])) };
 }
-function summarizeDemoModelTelemetry(accounts = [], models = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite']) {
+function summarizeDemoModelTelemetry(accounts = [], models = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite']) {
   const byModel = Object.fromEntries(models.map(m => [m, emptyDemoTelemetryEntry()]));
   for (const a of accounts) {
     for (const m of models) {
@@ -2465,7 +2469,7 @@ function syncDemoState(target = demo) {
 }
 function makeDemo() {
   const now = Date.now(), ago = seconds => new Date(now - seconds * 1000).toISOString();
-  const models = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite'];
+  const models = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite'];
   const entry = (requests, successes, failures, inFlight, outputBytes, retries, softErrors, quotaErrors, errorCounts, lastUsedAt) => ({
     requests, successes, failures, inFlight, outputBytes, retries, softErrors, quotaErrors,
     errorCounts: { quota: 0, auth: 0, precondition: 0, transient: 0, soft_error: 0, protocol: 0, other: 0, ...errorCounts },
@@ -2478,6 +2482,7 @@ function makeDemo() {
       subscription: { source: 'official', status: 'ok', tier: 'pro', updatedAt: ago(600) },
       modelTelemetry: {
         'gemini-helium': entry(1120, 1114, 5, 1, 4820480, 4, 1, 2, { quota: 2, transient: 1, soft_error: 1, protocol: 1 }, ago(12)),
+        'gemini-helium-low': entry(212, 212, 0, 0, 921600, 0, 0, 0, {}, ago(30)),
         'gemini-neon': entry(540, 537, 2, 1, 2359296, 2, 1, 1, { quota: 1, soft_error: 1 }, ago(45)),
         'gemini-flash-lite': entry(182, 181, 1, 0, 421888, 1, 0, 0, { transient: 1 }, ago(140)),
       },

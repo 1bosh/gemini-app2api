@@ -117,7 +117,7 @@ See [Operations Guide](docs/OPERATIONS.md#docker--linux-loopback-publishing--lin
 | **Base URL** | `http://127.0.0.1:18989/v1` *(or `http://gateway:18989/v1` inside Compose / your HTTPS proxy URL)* |
 | **MCP Endpoint** | `http://127.0.0.1:18989/mcp` *(Streamable HTTP; toggleable in Admin **Settings**; stdio bridge via `bin/gemini-gateway mcp`)* |
 | **API Key** | Client key from **API keys** *(authenticates both `/v1/*` and `/mcp`)* |
-| **Models** | `gemini-neon` *(flagship Pro; `gemini-argon` aliases here)*, `gemini-carbon` *(Gemini 4 Carbon; eligible Google AI Pro / Ultra accounts)*, `gemini-helium` *(fast)*, `gemini-flash-lite` ([reference mapping](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)) |
+| **Models** | `gemini-neon` *(flagship Pro; `gemini-argon` aliases here)*, `gemini-carbon` *(Gemini 4 Carbon; eligible Google AI Pro / Ultra accounts)*, `gemini-helium` *(fast)*, `gemini-helium-low` *(fast, fixed low thinking — the Free-tier selectable explicit mode)*, `gemini-flash-lite` ([reference mapping](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)) |
 | **Endpoints** | `GET /v1/models` · `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/images/generations` · `POST /v1/music/generations` · `POST /v1/videos/generations` · `POST /mcp` ([full contract](docs/API_SUPPORT.md)) |
 
 ```sh
@@ -176,7 +176,10 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
 | **`gemini-neon`** | Gemini 4 Neon flagship Pro reasoning & coding (`gemini-argon` aliases here) | `PRO` (`3`) | `256,000` |
 | **`gemini-carbon`** | Gemini 4 Carbon (Gemini app mode 8); available on eligible Google AI Pro and Ultra accounts (excluded on Free and Plus; actual access is account-dependent). The `256,000` value is the same advisory value as Neon (same app path) and has not been needle-tested for Carbon | `ULTRA` (`8`) | `256,000` |
 | **`gemini-helium`** | FAST (legacy ID: `gemini-hydrogen`) | `FAST` (`1`) | `256,000` |
+| **`gemini-helium-low`** | Same FAST request as Helium pinned to thinking level `1`; **no thinking control** (caller `thinking_level` / `reasoning_effort` / `reasoning.effort` is ignored, not rejected). Selectable on Free-tier accounts together with `gemini-auto`. Persists turns in the Google account's Gemini history and is prefix-cache eligible, exactly like `gemini-helium`. `native_search` / `native_youtube` are not available on it | `FAST` (`1`) | `128,000` |
 | **`gemini-flash-lite`** | Mode 6 compatibility ID; Google may return Auto | `6` | — |
+
+**Free-tier accounts** may select only `gemini-auto` and `gemini-helium-low` in every extension (default stays `gemini-auto`). Pi and OpenClaw restrict their selectable model list to those two IDs; OpenCode, MCP, and the CLI additionally resolve any other explicit model request on a confirmed Free account to `gemini-auto`. The gateway pool also never routes the published `gemini-helium` chat model (thinking level `2`) to a confirmed Free account, and returns `400 MODEL_REQUIRES_PAID_PLAN` when the pool has no paid account. Thinking effort is not selectable for either Free-tier ID: `gemini-auto` (smart selection) sends no thinking level, `gemini-helium-low` always sends `1`.
 
 Empirical `GetUsageInfo` observations on Gemini AI Pro accounts (`neon_pro_policy`; not official Google SLA figures):
 

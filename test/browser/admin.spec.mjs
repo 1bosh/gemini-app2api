@@ -1803,9 +1803,12 @@ test("overview and account drawer render bilingual metadata-only model telemetry
   // Scroll drawer body and confirm re-render on in-drawer action preserves scrollTop and focus.
   const drawerTestBtn = drawer.locator('[data-action="test-model"][data-id="acc-0"][data-model="gemini-helium"]');
   await drawerTestBtn.focus();
+  // Scroll the models section into view (not to the very bottom): the focused Test button must
+  // stay visible, so the preserved scrollTop must come through unchanged.
   await page.evaluate(() => {
     const body = document.getElementById("drawer-body");
-    body.scrollTop = body.scrollHeight;
+    const button = document.querySelector('#account-drawer [data-action="test-model"][data-id="acc-0"][data-model="gemini-helium"]');
+    body.scrollTop += button.getBoundingClientRect().top - body.getBoundingClientRect().top - 40;
   });
   const scrollBefore = await page.evaluate(() => document.getElementById("drawer-body").scrollTop);
   expect(scrollBefore).toBeGreaterThan(60);

@@ -23,7 +23,7 @@ import {
 } from '../../src/gateway/native-video-generation.mjs';
 import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
-import { MODEL_SPECS, canonicalModel } from '../../src/openai-contract.mjs';
+import { FREE_TIER_MODELS, MODEL_SPECS, canonicalModel, freeTierEffectiveModel } from '../../src/openai-contract.mjs';
 import {
   createValidatedImageCache,
   decodeDocumentDataUrl,
@@ -48,6 +48,7 @@ import { extractSafeUpstreamMessage } from '../../src/gateway/native-evidence.mj
 import {
   buildMcpToolDefinitions,
   normalizeAskGeminiArgs,
+  applyAskGeminiThinking,
   normalizeGeminiSearchArgs,
   normalizeGeminiYoutubeArgs,
   normalizeGeminiGenerateImageArgs,
@@ -207,7 +208,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
 
 function eligibleModelsForTier(tier, subscriptionRpc) {
   const confirmed = subscriptionRpc === 'GetUserStatus' ? tier : 'unknown';
-  if (confirmed === 'free') return ['gemini-auto'];
+  if (confirmed === 'free') return FREE_TIER_MODELS.filter((model) => ALLOWED_DIRECT_MODELS.includes(model));
   if (confirmed === 'unknown') return [];
   return ALLOWED_DIRECT_MODELS.filter((model) => !isModelExcludedForTier(model, confirmed));
 }
@@ -215,7 +216,7 @@ function eligibleModelsForTier(tier, subscriptionRpc) {
 function autoResolvedModelForTier(tier, subscriptionRpc) {
   const confirmed = subscriptionRpc === 'GetUserStatus' ? tier : 'unknown';
   if (confirmed === 'unknown') return null;
-  if (confirmed === 'free') return 'gemini-auto';
+  if (confirmed === 'free') return FREE_TIER_MODELS[0];
   return isModelExcludedForTier('gemini-neon', confirmed) ? 'gemini-helium' : 'gemini-neon';
 }
 
@@ -976,8 +977,7 @@ export function createMcpToolHandlers({
           ? gw.defaultModel
           : resolveGatewayAutoModel(matchedProbe, payload.model)
         : payload.model;
-    const gwPayload = { ...payload, model: effectiveModel };
-    if (effectiveModel === 'gemini-auto') delete gwPayload.thinking_level;
+    const gwPayload = applyAskGeminiThinking({ ...payload, model: effectiveModel }, effectiveModel, { nativeTool: isNativeTool });
     return gatewayClient.runChatCompletion({
       url: gw.url,
       apiKey: gw.apiKey,
@@ -1014,16 +1014,16 @@ export function createMcpToolHandlers({
         : payload.model;
     const effectiveModel = !payload.native_search && !payload.native_youtube
       ? confirmedTier === 'free'
-        ? 'gemini-auto'
+        ? freeTierEffectiveModel(baseModel)
         : !modelExplicit && isModelExcludedForTier(baseModel, confirmedTier)
           ? 'gemini-helium'
           : baseModel
       : payload.model;
-    const effectivePayload = {
-      ...payload,
-      model: effectiveModel,
-    };
-    if (effectiveModel === 'gemini-auto') delete effectivePayload.thinking_level;
+    const effectivePayload = applyAskGeminiThinking(
+      { ...payload, model: effectiveModel },
+      effectiveModel,
+      { nativeTool: Boolean(payload.native_search || payload.native_youtube) },
+    );
     const effectiveTimeout = reqTimeoutMs ?? timeoutMs;
     const deadlineAt = effectiveTimeout > 0 ? Date.now() + effectiveTimeout : null;
     const remainingTimeoutMs = () => {
@@ -1203,6 +1203,7 @@ export function createMcpToolHandlers({
       allowedModels,
       loadImages: () => [],
       loadDocuments: () => [],
+      deferThinking: true,
     });
     let imageCache;
     let loadedAttachmentsAsync = false;
@@ -1229,6 +1230,7 @@ export function createMcpToolHandlers({
           allowedModels,
           loadImages: () => preloadedImages,
           loadDocuments: () => preloadedDocuments,
+          deferThinking: true,
         });
       }
     }

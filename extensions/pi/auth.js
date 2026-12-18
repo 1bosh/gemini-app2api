@@ -2,6 +2,7 @@ import { startLoopbackLogin as defaultStartLoopbackLogin, refreshNativeCredentia
 import { acceptGoogleMainTerms as defaultAcceptGoogleMainTerms } from '../../src/gateway/terms.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
 import { decodeSubscription as defaultDecodeSubscription } from '../../src/gateway/subscription.mjs';
+import { FREE_TIER_MODELS } from '../../src/openai-contract.mjs';
 import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.mjs';
 
 const FLEXIBLE_API_SCOPE = 'https://www.googleapis.com/auth/flexible-api';
@@ -172,7 +173,7 @@ export function createGeminiOAuthAuth({
         type: 'progress',
         message:
           subscriptionTier === 'free'
-            ? 'Detected Gemini Free account (gemini-auto enabled).'
+            ? `Detected Gemini Free account (${FREE_TIER_MODELS.join(' and ')} enabled).`
             : `Detected Gemini subscription tier: ${subscriptionTier}.`,
       });
     }

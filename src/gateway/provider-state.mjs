@@ -1,18 +1,17 @@
-import { MODEL_MODES, NATIVE_MODELS, hasFastAttribution } from "../openai-contract.mjs";
+import { ATTRIBUTION_TESTS, MODEL_MODES, NATIVE_MODELS, hasFastAttribution, requiresAttribution, hasExpectedAttribution, providerStateKey } from "../openai-contract.mjs";
 import { safeAccountError } from "./native-evidence.mjs";
 import {
   safeSubscription,
   isNeonExcludedTier,
   isCarbonExcludedTier,
+  isHeliumExcludedTier,
   isStandardImageTier,
   isHighResImageTier,
 } from "./subscription.mjs";
 export { NATIVE_MODELS as ACCOUNT_MODELS };
 export { hasFastAttribution };
-export const hasNeonAttribution = (value) =>
-  typeof value === "string" && /\bneon\b/i.test(value);
-export const hasCarbonAttribution = (value) =>
-  typeof value === "string" && /\bcarbon\b/i.test(value);
+export const hasNeonAttribution = (value) => ATTRIBUTION_TESTS.neon(value);
+export const hasCarbonAttribution = (value) => ATTRIBUTION_TESTS.carbon(value);
 function confirmedSubscription(account) {
   // safeSubscription normalizes untrusted sources and unknown tiers away from "ok".
   const sub = safeSubscription(account?.subscription);
@@ -38,6 +37,9 @@ export function isConfirmedFreeSubscription(account) {
 export function isConfirmedNeonExcludedSubscription(account) {
   return isNeonExcludedTier(confirmedSubscriptionTier(account));
 }
+export function isConfirmedHeliumExcludedSubscription(account) {
+  return isHeliumExcludedTier(confirmedSubscriptionTier(account));
+}
 export function isConfirmedCarbonExcludedSubscription(account) {
   return subscriptionPolicy(account).gatedCarbon;
 }
@@ -60,16 +62,15 @@ export function modelRoutingAllowed(account, model) {
   }
   return true;
 }
-const requiresAttribution = (model) =>
-  model === "gemini-helium" || model === "gemini-neon" || model === "gemini-carbon";
-const hasExpectedAttribution = (model, value) =>
-  model === "gemini-helium"
-    ? hasFastAttribution(value)
-    : model === "gemini-neon"
-      ? hasNeonAttribution(value)
-      : model === "gemini-carbon"
-        ? hasCarbonAttribution(value)
-        : true;
+// Published chat/Responses model eligibility. Confirmed Free accounts never route the published
+// gemini-helium ID (thinking level 2, 256k) even with a verified FAST record: Free Helium is
+// gemini-helium-low (fixed level 1). Media generation reuses the 'gemini-helium' routing key
+// purely as a tier-routing profile (Free is a valid media target), so media callers use
+// modelRoutingAllowed through the pool routing key and never pass a published model.
+export function publishedModelRoutingAllowed(account, model) {
+  if (model === 'gemini-helium' && isConfirmedHeliumExcludedSubscription(account)) return false;
+  return modelRoutingAllowed(account, model);
+}
 const time = (value) =>
   Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000;
 const unchecked = () => ({
@@ -89,8 +90,11 @@ export function isProviderRejection(error) {
   );
 }
 export function modelState(account, model) {
-  // Accept a legacy FAST snapshot only until the first canonical Helium result.
-  const value = account.providerStates?.[model] ?? (model === 'gemini-helium' ? account.providerStates?.['gemini-hydrogen'] : undefined);
+  // One verification record per wire identity: gemini-helium-low is the same mode-1 Helium request,
+  // so it shares gemini-helium's record. A legacy FAST snapshot stays accepted until the first
+  // canonical Helium result.
+  const key = providerStateKey(model);
+  const value = account.providerStates?.[key] ?? (key === 'gemini-helium' ? account.providerStates?.['gemini-hydrogen'] : undefined);
   const prior = safeAccountError(account.lastError);
   if (value?.state === "unverified") return unchecked();
   if (
@@ -101,7 +105,7 @@ export function modelState(account, model) {
   ) {
     if (
       prior?.code === "MODEL_DOWNGRADE_REJECTED" &&
-      prior.model === model &&
+      providerStateKey(prior.model) === key &&
       time(prior.at) &&
       prior.at >= value.checkedAt
     ) {
@@ -135,7 +139,7 @@ export function modelState(account, model) {
   // Migrate prior observed failures without requesting Google or pretending they succeeded.
   if (
     prior &&
-    (!prior.model || prior.model === model) &&
+    (!prior.model || providerStateKey(prior.model) === key) &&
     isProviderRejection(prior)
   )
     return {

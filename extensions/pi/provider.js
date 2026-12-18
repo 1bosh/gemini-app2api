@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createGeminiOAuthAuth } from './auth.js';
 import { createGeminiStreamHandler, resolvePiPrefixCache, resolvePiStreamThoughts } from './stream.js';
-import { MODEL_SPECS } from '../../src/openai-contract.mjs';
+import { FREE_TIER_MODELS, MODEL_SPECS } from '../../src/openai-contract.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
 import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
 import { decodeUsageInfo as defaultDecodeUsageInfo, sortQuotaUsageRows } from '../../src/gateway/quota.mjs';
@@ -26,7 +26,7 @@ export function filterGeminiModels(models, credential) {
       ? credential.subscriptionTier
       : undefined;
   if (tier === 'free') {
-    return models.filter((m) => m.provider !== PROVIDER_ID || m.id === 'gemini-auto');
+    return models.filter((m) => m.provider !== PROVIDER_ID || FREE_TIER_MODELS.includes(m.id));
   }
   return models.filter((m) => m.provider !== PROVIDER_ID || !isModelExcludedForTier(m.id, tier));
 }
@@ -61,7 +61,7 @@ export function formatQuotaDisplay(usageInfo, subscriptionInfo) {
   const label = tier && tier !== 'unknown' ? SUBSCRIPTION_LABELS[tier] || tier : null;
   const header = label
     ? tier === 'free'
-      ? `Gemini Subscription: ${label} (available model: gemini-auto)`
+      ? `Gemini Subscription: ${label} (available models: ${FREE_TIER_MODELS.join(', ')})`
       : `Gemini Subscription: ${label}`
     : null;
   if (!usageInfo?.usageRows?.length) {

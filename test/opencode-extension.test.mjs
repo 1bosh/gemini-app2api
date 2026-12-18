@@ -76,14 +76,14 @@ test('OpenCode config hook registers gemini-app provider from MODEL_SPECS and pr
   assert.equal(cfg.provider[PROVIDER_ID].models['gemini-neon'].name, 'Custom Neon');
   assert.equal(cfg.provider[PROVIDER_ID].models['gemini-helium'].limit.context, 256000);
 
-  // Free tier filter keeps only gemini-auto; Pro keeps all models; Plus hides gemini-neon and gemini-carbon
-  assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'free')), ['gemini-auto']);
+  // Free tier filter keeps only the free-tier IDs; Pro keeps all models; Plus hides gemini-neon and gemini-carbon
+  assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'free')), ['gemini-helium-low', 'gemini-auto']);
   assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'pro')), Object.keys(MODEL_SPECS));
   assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'plus')), MODEL_IDS_FOR_PLUS);
 });
 
 test('OpenCode registers gemini-carbon with Neon-equivalent metadata and lists it for Pro, Ultra, or unknown tiers (hidden on Free and Plus)', () => {
-  const expectedOrder = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto'];
+  const expectedOrder = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto'];
   assert.deepEqual(Object.keys(OPENCODE_MODELS), expectedOrder);
   const carbon = OPENCODE_MODELS['gemini-carbon'];
   assert.equal(carbon.id, 'gemini-carbon');
@@ -111,7 +111,7 @@ test('OpenCode registers gemini-carbon with Neon-equivalent metadata and lists i
     assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, tier)), expectedOrder, `tier ${tier} keeps Carbon`);
   }
   assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'plus')), MODEL_IDS_FOR_PLUS, 'tier plus hides Neon and Carbon');
-  assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'free')), ['gemini-auto']);
+  assert.deepEqual(Object.keys(filterOpenCodeModels(OPENCODE_MODELS, 'free')), ['gemini-helium-low', 'gemini-auto']);
   // The filter copies its input: hiding Carbon never mutates the shared model table.
   assert.deepEqual(Object.keys(OPENCODE_MODELS), expectedOrder);
   // Tier strings that look like prototype keys behave like an unknown tier.
@@ -966,7 +966,7 @@ test('OpenCode V2 plugin enforces free-tier model gating and reloads on credenti
   });
   const cleanup = await plugin.setup(mock.ctx);
   try {
-    assert.deepEqual(mock.evaluateEnabledModels(), ['gemini-auto']);
+    assert.deepEqual(mock.evaluateEnabledModels(), ['gemini-helium-low', 'gemini-auto']);
 
     // Switch active credential to Plus and emit credential.switched event: Carbon stays hidden
     mock.setActiveCred({
@@ -1062,7 +1062,7 @@ test('OpenCode V2: first-time Free OAuth login reloads models and secondary meth
     mock.emitEvent({ type: 'credential.switched', data: { integrationID: PROVIDER_ID } });
     await new Promise((r) => setTimeout(r, 30));
     assert.ok(mock.getModelReloadCount() >= 1, 'first-time Free login must trigger model.reload()');
-    assert.deepEqual(mock.evaluateEnabledModels(), ['gemini-auto']);
+    assert.deepEqual(mock.evaluateEnabledModels(), ['gemini-helium-low', 'gemini-auto']);
 
     // Switch to Pro active account, then refresh a secondary Free credential -> active Pro models MUST NOT be clobbered!
     mock.setActiveCred({
@@ -1413,7 +1413,7 @@ test('OpenCode V2: legacy metadata.tier without tierRpc triggers GetUserStatus r
     assert.equal(res.status, 200);
     assert.equal(subProbeCalls, 1, 'legacy metadata without tierRpc must trigger fresh GetUserStatus probe');
     assert.equal(seenSmart, true, 're-probed free account must route to gemini-auto');
-    assert.deepEqual(mock.evaluateEnabledModels(), ['gemini-auto']);
+    assert.deepEqual(mock.evaluateEnabledModels(), ['gemini-helium-low', 'gemini-auto']);
   } finally {
     await cleanup();
   }
@@ -2331,7 +2331,7 @@ test('OpenCode review regressions: decoupled shared refresh cancellation, post-p
   const tierClearHooks = await tierClearPlugin({});
   const freeUsage = await tierClearHooks.auth.usage(async () => tierLogoutAuth);
   assert.equal(freeUsage.plan, 'Free');
-  assert.deepEqual(Object.keys(await tierClearHooks.provider.models({ models: OPENCODE_MODELS })), ['gemini-auto']);
+  assert.deepEqual(Object.keys(await tierClearHooks.provider.models({ models: OPENCODE_MODELS })), ['gemini-helium-low', 'gemini-auto']);
   tierLogoutAuth = null;
   const afterLogoutUsage = await tierClearHooks.auth.usage(async () => tierLogoutAuth);
   assert.equal(afterLogoutUsage.error, 'not signed in');
@@ -2841,4 +2841,63 @@ test('OpenCode V1 & V2 configurable request/bridge timeout: bounded 10s-600s, de
   });
   assert.equal(slowJsonRes.status, 504);
   assert.equal((await slowJsonRes.json()).error.code, 'NATIVE_TURN_TIMEOUT');
+});
+
+test('OpenCode ignores conflicting or unknown thinking inputs for thinking-control-free models (Helium Low / Auto)', async () => {
+  // Helium Low (fixed level 1) must ignore, not reject, effort hints that a thinking-capable model rejects.
+  const heliumLowLevels = [];
+  const lowFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-low', subscriptionTier: 'pro' }),
+    openTurn: (_tok, opts) => {
+      heliumLowLevels.push(opts.thinkingLevel);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('low ok', { mode: 1, thinking: opts.thinkingLevel, attribution: 'Used Helium High model' }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const lowRes = await lowFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-effort': 'turbo' },
+    body: JSON.stringify({
+      model: 'gemini-helium-low',
+      reasoning_effort: 'high',
+      reasoningEffort: 'low',
+      thinking_level: 3,
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  assert.equal(lowRes.status, 200);
+  assert.deepEqual(heliumLowLevels, [1]);
+
+  // Free-tier requests resolve to gemini-auto, which also ignores caller thinking controls.
+  const autoLevels = [];
+  const freeFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => ({ accessToken: 'tok-free', subscriptionTier: 'free' }),
+    openTurn: (_tok, opts) => {
+      autoLevels.push(opts.thinkingLevel);
+      return {
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeFrame('auto ok', { mode: 4, thinking: 0, attribution: 'Used auto model selection' }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+  const autoRes = await freeFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-effort': 'turbo' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      reasoning_effort: 'high',
+      reasoningEffort: 'low',
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  assert.equal(autoRes.status, 200);
+  assert.deepEqual(autoLevels, [null]);
 });

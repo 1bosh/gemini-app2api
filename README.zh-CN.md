@@ -117,7 +117,7 @@ docker run -d --name gemini-app2api --init --restart unless-stopped \
 | **Base URL** | `http://127.0.0.1:18989/v1` *（或 Compose 内网 `http://gateway:18989/v1`／自定义 HTTPS 代理）* |
 | **MCP 端点** | `http://127.0.0.1:18989/mcp` *（Streamable HTTP；可在后台 **设置** 一键开关；stdio 桥接可用 `bin/gemini-gateway mcp`）* |
 | **API Key** | 在后台 **API 密钥** 中创建的客户端密钥 *（同时鉴权 `/v1/*` 与 `/mcp`）* |
-| **模型** | `gemini-neon` *（旗舰 Pro；`gemini-argon` 自动别名为此）*、`gemini-carbon` *（Gemini 4 Carbon；符合资格的 Google AI Pro / Ultra 账户）*、`gemini-helium` *（高速）*、`gemini-flash-lite`（[参考型号对照](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)） |
+| **模型** | `gemini-neon` *（旗舰 Pro；`gemini-argon` 自动别名为此）*、`gemini-carbon` *（Gemini 4 Carbon；符合资格的 Google AI Pro / Ultra 账户）*、`gemini-helium` *（高速）*、`gemini-helium-low` *（高速・固定低 thinking；Free 可选）*、`gemini-flash-lite`（[参考型号对照](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)） |
 | **端点** | `GET /v1/models` · `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/images/generations` · `POST /v1/music/generations` · `POST /v1/videos/generations` · `POST /mcp`（[完整规格](docs/API_SUPPORT.md)） |
 
 ```sh
@@ -176,7 +176,10 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
 | **`gemini-neon`** | Gemini 4 Neon 旗舰 Pro 深度推理与开发（`gemini-argon` 自动别名为此） | `PRO` (`3`) | `512,000` |
 | **`gemini-carbon`** | Gemini 4 Carbon（Gemini 应用模式 8）；适用于符合资格的 Google AI Pro / Ultra 账户（排除 Free 及 Plus；实际权限视账户而定）。`512,000` 与 Neon 为同一建议值（走同一应用路径），尚未对 Carbon 做过大海捞针测试 | `ULTRA` (`8`) | `512,000` |
 | **`gemini-helium`** | FAST 快速模式（旧名称：`gemini-hydrogen`） | `FAST` (`1`) | `256,000` |
+| **`gemini-helium-low`** | 与 Helium 相同的 FAST 请求，但固定送出 thinking level `1`；**没有 thinking 控制**（调用端传入的 `thinking_level` / `reasoning_effort` / `reasoning.effort` 会被忽略，而非拒绝）。Free 方案账户可与 `gemini-auto` 一并选用。与 `gemini-helium` 一样会写入 Google 账户的 Gemini 历史，并可用前缀复用。不支持 `native_search` / `native_youtube` | `FAST` (`1`) | `128,000` |
 | **`gemini-flash-lite`** | 模式 6 兼容名称，Google 可能使用 Auto | `6` | — |
+
+**Free 方案账户**在所有扩展中只可选 `gemini-auto` 与 `gemini-helium-low`（默认仍为 `gemini-auto`）。Pi 与 OpenClaw 只把可选型号清单限制于这两个 ID；OpenCode、MCP 与 CLI 另外会把已确认 Free 账户上的其他明确型号请求解析为 `gemini-auto`。网关账户池亦永不把已发布的 `gemini-helium` 聊天模型（thinking level `2`）路由到已确认 Free 账户，并在池中没有付费账户时返回 `400 MODEL_REQUIRES_PAID_PLAN`。两者皆没有 thinking effort 选项：`gemini-auto`（智能选择）不送 thinking level，`gemini-helium-low` 永远送 `1`。
 
 Gemini AI Pro 账户实测 `GetUsageInfo` 参考数据（`neon_pro_policy`，非官方 SLA 承诺）：
 

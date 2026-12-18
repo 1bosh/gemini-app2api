@@ -13,18 +13,25 @@ const TIERS = Object.freeze({ 1: 'free', 2: 'pro', 3: 'ultra', 4: 'plus', 5: 'ul
 // Pro and Ultra accounts are eligible (actual entitlement is still verified upstream per account).
 export const NEON_EXCLUDED_TIERS = Object.freeze(['free', 'plus']);
 export const CARBON_EXCLUDED_TIERS = Object.freeze(['free', 'plus']);
+// Confirmed Free accounts never route the published gemini-helium ID (advertised as 256k with
+// caller thinking level 2): the same FAST wire mode on Free is gemini-helium-low (fixed level 1,
+// 128k) or gemini-auto. Plus/Pro/Ultra/unknown tiers keep gemini-helium.
+export const HELIUM_EXCLUDED_TIERS = Object.freeze(['free']);
 // Tier routing defaults, not pixel guarantees. Promotions are evaluated separately.
 export const STANDARD_IMAGE_TIERS = Object.freeze(['free', 'plus']);
 export const HIGH_RES_IMAGE_TIERS = Object.freeze(['pro', 'ultra', 'ultra_neon']);
 const NEON_EXCLUDED_TIER_SET = new Set(NEON_EXCLUDED_TIERS);
 const CARBON_EXCLUDED_TIER_SET = new Set(CARBON_EXCLUDED_TIERS);
+const HELIUM_EXCLUDED_TIER_SET = new Set(HELIUM_EXCLUDED_TIERS);
 const STANDARD_IMAGE_TIER_SET = new Set(STANDARD_IMAGE_TIERS);
 const HIGH_RES_IMAGE_TIER_SET = new Set(HIGH_RES_IMAGE_TIERS);
 export const isNeonExcludedTier = (tier) => typeof tier === 'string' && NEON_EXCLUDED_TIER_SET.has(tier);
 export const isCarbonExcludedTier = (tier) => typeof tier === 'string' && CARBON_EXCLUDED_TIER_SET.has(tier);
+export const isHeliumExcludedTier = (tier) => typeof tier === 'string' && HELIUM_EXCLUDED_TIER_SET.has(tier);
 export const isStandardImageTier = (tier) => typeof tier === 'string' && STANDARD_IMAGE_TIER_SET.has(tier);
 export const isHighResImageTier = (tier) => typeof tier === 'string' && HIGH_RES_IMAGE_TIER_SET.has(tier);
 export const isModelExcludedForTier = (model, tier) =>
+  (model === 'gemini-helium' && isHeliumExcludedTier(tier)) ||
   (model === 'gemini-neon' && isNeonExcludedTier(tier)) ||
   (model === 'gemini-carbon' && isCarbonExcludedTier(tier));
 const NAMES = Object.freeze({ 0: 'TIER_UNSPECIFIED', 1: 'BASIC_USER', 2: 'TIER1', 3: 'TIER2', 4: 'LITE_USER', 5: 'TIER_NEON' });

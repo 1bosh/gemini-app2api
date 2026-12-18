@@ -173,7 +173,7 @@ test('unrecognized Google subscription enum remains unknown rather than guessed 
   } finally { await f.close(); }
 });
 
-test('confirmed Free subscription clears stale pre-Free Neon access badge on card and drawer while keeping Helium', async ({ page }) => {
+test('confirmed Free subscription clears stale pre-Free Neon access badge on card and drawer and excludes published Helium while keeping Helium Low', async ({ page }) => {
   const preFreeAt = Date.parse('2026-10-25T12:00:00.000Z');
   const f = await fixture({ adminPassword: '', subscriptionFetch: async () => ({ payload: snapshot(1), observedAt: '2026-10-28T12:00:00.000Z' }) });
   f.store.data.accounts[0].providerStates = {
@@ -197,12 +197,19 @@ test('confirmed Free subscription clears stale pre-Free Neon access badge on car
     await expect(carbonRow).toHaveAttribute('data-plan-excluded', 'true');
     await expect(carbonRow).toContainText('Requires Pro / Ultra · not routed');
     await expect(carbonRow).not.toContainText('Free plan');
-    await expect(page.locator('#account-drawer [data-provider-model="gemini-helium"]')).toHaveAttribute('data-provider-state', 'verified');
+    const heliumRow = page.locator('#account-drawer [data-provider-model="gemini-helium"]');
+    await expect(heliumRow).toHaveAttribute('data-provider-state', 'verified');
+    await expect(heliumRow).toHaveAttribute('data-plan-excluded', 'true');
+    await expect(heliumRow).toContainText('Free plan · not routed (use auto / helium-low)');
+    const lowRow = page.locator('#account-drawer [data-provider-model="gemini-helium-low"]');
+    await expect(lowRow).not.toHaveAttribute('data-plan-excluded', 'true');
     await page.keyboard.press('Escape');
     await expect(card.locator('[data-model-chip="gemini-neon"]')).toHaveClass(/unavailable/);
     await expect(card.locator('[data-model-chip="gemini-neon"]')).not.toHaveClass(/\bok\b/);
     await expect(card.locator('[data-model-chip="gemini-carbon"]')).toHaveClass(/unavailable/);
     await expect(card.locator('[data-model-chip="gemini-carbon"]')).toHaveText('carbon');
-    await expect(card.locator('[data-model-chip="gemini-helium"]')).toHaveClass(/ok/);
+    await expect(card.locator('[data-model-chip="gemini-helium"]')).toHaveClass(/unavailable/);
+    await expect(card.locator('[data-model-chip="gemini-helium"]')).toHaveAttribute('data-plan-excluded', 'true');
+    await expect(card.locator('[data-model-chip="gemini-helium-low"]')).not.toHaveClass(/unavailable/);
   } finally { await f.close(); }
 });

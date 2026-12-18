@@ -13,6 +13,7 @@ import {
 import { fault } from "./state.mjs";
 import { ensureConnectAttemptTimeout } from "./native-transport.mjs";
 import { identifyGoogleAccount, validateIdentity } from "./oauth-identity.mjs";
+import { providerStateKey } from "../openai-contract.mjs";
 import { safeAccountError } from "./native-evidence.mjs";
 import {
   ACCOUNT_MODELS,
@@ -201,20 +202,25 @@ export class Accounts {
         providerStates: account.providerStates,
       };
     account.lastError = error;
+    // Persist under the shared wire-identity key so gemini-helium and gemini-helium-low can never
+    // hold contradictory evidence for the same mode-1 Helium request.
+    const stateKey = providerStateKey(error.model);
+    // modelState() still reads a legacy `gemini-hydrogen` snapshot as the canonical Helium record;
+    // a downgrade must tombstone the canonical key whenever either record claims verification,
+    // otherwise the legacy verification revives once lastError is overwritten.
+    const verifiedUnderSharedIdentity =
+      account.providerStates?.[stateKey]?.state === "verified" ||
+      (stateKey === "gemini-helium" && account.providerStates?.["gemini-hydrogen"]?.state === "verified");
     const rejection = rejectedState(error);
     if (rejection && error.model)
       account.providerStates = {
         ...account.providerStates,
-        [error.model]: rejection,
+        [stateKey]: rejection,
       };
-    else if (
-      error.code === "MODEL_DOWNGRADE_REJECTED" &&
-      error.model &&
-      account.providerStates?.[error.model]?.state === "verified"
-    )
+    else if (error.code === "MODEL_DOWNGRADE_REJECTED" && error.model && verifiedUnderSharedIdentity)
       account.providerStates = {
         ...account.providerStates,
-        [error.model]: { state: "unverified" },
+        [stateKey]: { state: "unverified" },
       };
     try {
       this.store.save();
@@ -229,7 +235,7 @@ export class Accounts {
     const state = verifiedState(model, result);
     if (!state) return false;
     const account = this.record(id), previous = { providerStates: account.providerStates, quota: account.quota };
-    account.providerStates = { ...account.providerStates, [model]: state };
+    account.providerStates = { ...account.providerStates, [providerStateKey(model)]: state };
     const observation = result?.quotaObservation;
     if (observation && observation.source === "official" && observation.status === "ok") {
       const clean = safeQuota({ ...observation, observedModel: model });

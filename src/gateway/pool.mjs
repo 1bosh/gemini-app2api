@@ -12,8 +12,9 @@ import {
   isConfirmedHighResImageSubscription,
   isProviderRejection,
   modelRoutingAllowed,
+  publishedModelRoutingAllowed,
 } from "./provider-state.mjs";
-import { canonicalModel } from "../openai-contract.mjs";
+import { canonicalModel, FREE_TIER_MODELS } from "../openai-contract.mjs";
 
 import { ModelTelemetry } from "./model-telemetry.mjs";
 
@@ -25,7 +26,12 @@ const isRoutableModel = model => model === 'gemini-auto' || ACCOUNT_MODELS.inclu
 // for tier-gated capabilities (Veo on Plus+, Neon/Carbon & 2K images on Pro+).
 export function defaultPreferTierOrderForModel(model) {
   const canonical = canonicalModel(model);
-  if (canonical === "gemini-helium" || canonical === "gemini-flash-lite" || canonical === "gemini-auto") {
+  if (
+    canonical === "gemini-helium" ||
+    canonical === "gemini-helium-low" ||
+    canonical === "gemini-flash-lite" ||
+    canonical === "gemini-auto"
+  ) {
     return "lowest_first";
   }
   return null;
@@ -283,12 +289,13 @@ export class AccountPool {
     for (const entry of this.#pacing.values()) clearTimeout(entry.timer);
     this.#pacing.clear();
   }
-  #isStructurallyEligible(account, model, { excludeConfirmedFree = false, requireConfirmedHighResImageTier = false } = {}) {
+  #isStructurallyEligible(account, model, { excludeConfirmedFree = false, requireConfirmedHighResImageTier = false, publishedModel = null } = {}) {
     return (
       this.routingAllowed(account.id) &&
       account.enabled &&
       account.status === "ready" &&
       modelRoutingAllowed(account, model) &&
+      (!publishedModel || publishedModelRoutingAllowed(account, publishedModel)) &&
       (!excludeConfirmedFree || !isConfirmedFreeSubscription(account)) &&
       (!requireConfirmedHighResImageTier || isConfirmedHighResImageSubscription(account))
     );
@@ -313,6 +320,26 @@ export class AccountPool {
       return 2;
     }
     return 0;
+  }
+  // Published-model chat eligibility only: when the caller passed its published model
+  // (eligibility.publishedModel) and every ready, routable account is blocked for it while at
+  // least one of them is a confirmed Free account, the refusal is deterministic plan access
+  // (MODEL_REQUIRES_PAID_PLAN naming the Free-tier models), not a capacity failure. Media
+  // routing keys (no publishedModel) and all other capacity cases keep NO_AVAILABLE_ACCOUNTS.
+  planRequiredFault(model, eligibility = undefined) {
+    if (!eligibility || eligibility.publishedModel !== model) return null;
+    const ready = this.accounts.list().filter(a => this.routingAllowed(a.id) && a.enabled && a.status === "ready");
+    if (!ready.length || !ready.some(a => isConfirmedFreeSubscription(a))) return null;
+    if (ready.some(a => publishedModelRoutingAllowed(a, model))) return null;
+    const err = fault("MODEL_REQUIRES_PAID_PLAN", 400);
+    // Only gemini-helium-low is accepted by /v1/*; gemini-auto is a standalone extension option and
+    // native tool modes keep their own supported-model lists.
+    err.publicMessage = `${model} is not available on Free-tier accounts; use gemini-helium-low (standalone extensions also offer gemini-auto; native tool modes keep their own supported models), or add a paid Google AI account.`;
+    return err;
+  }
+  noAccountFault(model, eligibility = undefined) {
+    const canonical = canonicalModel(model);
+    return (isRoutableModel(canonical) ? this.planRequiredFault(canonical, eligibility) : null) ?? fault("NO_AVAILABLE_ACCOUNTS", 503);
   }
   hasEligibleAccount(model = "gemini-neon", eligibility = undefined) {
     model = canonicalModel(model);
@@ -409,8 +436,8 @@ export class AccountPool {
       // Historical provider rejections remain evidence, never an admission block.
       const states = Object.fromEntries(ACCOUNT_MODELS.map(model => [model, a.modelStates?.[model] ?? { state: "unverified", checkedAt: null, mode: null, errorCode: null }]));
       const baseEligible = this.routingAllowed(a.id) && a.enabled && a.status === "ready" && stat.inFlight < 2;
-      const byModel = Object.fromEntries(ACCOUNT_MODELS.map(model => [model, baseEligible && modelRoutingAllowed(a, model)]));
-      const planExcludedModels = ACCOUNT_MODELS.filter(model => !modelRoutingAllowed(a, model));
+      const byModel = Object.fromEntries(ACCOUNT_MODELS.map(model => [model, baseEligible && publishedModelRoutingAllowed(a, model)]));
+      const planExcludedModels = ACCOUNT_MODELS.filter(model => !publishedModelRoutingAllowed(a, model));
       const eligible = ACCOUNT_MODELS.some(model => byModel[model]);
       return {
         ...a, ...stat,
@@ -477,11 +504,12 @@ export class AccountPool {
       throw error;
     } finally { this.#releaseAccount(accountId, stat); }
   }
-  async run({ owner, sessionId, signal, model = "gemini-neon", reservation = null, deadlineAt = null, preferredAccountId = null, excludeConfirmedFree = false, requireConfirmedHighResImageTier = false, preferTierOrder = undefined }, execute) {
-    const eligibility = (excludeConfirmedFree || requireConfirmedHighResImageTier)
+  async run({ owner, sessionId, signal, model = "gemini-neon", reservation = null, deadlineAt = null, preferredAccountId = null, excludeConfirmedFree = false, requireConfirmedHighResImageTier = false, preferTierOrder = undefined, publishedModel = null }, execute) {
+    const eligibility = (excludeConfirmedFree || requireConfirmedHighResImageTier || typeof publishedModel === "string")
       ? {
           ...(excludeConfirmedFree ? { excludeConfirmedFree: true } : {}),
           ...(requireConfirmedHighResImageTier ? { requireConfirmedHighResImageTier: true } : {}),
+          ...(typeof publishedModel === "string" ? { publishedModel } : {}),
         }
       : undefined;
     model = canonicalModel(model);
@@ -623,7 +651,7 @@ export class AccountPool {
         }
         if (!account) {
           if (pendingDowngradeError) throw pendingDowngradeError;
-          throw fault("NO_AVAILABLE_ACCOUNTS", 503);
+          throw (tried.size === 0 ? this.noAccountFault(model, eligibility) : fault("NO_AVAILABLE_ACCOUNTS", 503));
         }
         stat ??= this.stats(account.id);
         tried.add(account.id);
