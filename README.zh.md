@@ -39,9 +39,9 @@
 
 使用 **Neon（預設）、Carbon 或 Helium** 聊天時，系統會建立一般對話，而非臨時對話。Google 可能會將提示詞、原始碼、工具執行結果和附件儲存在該帳戶的 Gemini 對話記錄中。即使你設定了 `store: false` 或關閉前綴快取，Google 的記錄設定也不會改變。
 
-如果你用 AI 寫程式，或與他人共用閘道，建議使用**專用 Google 帳戶**。如有多個帳戶，請逐一檢查，別漏了備用帳戶。以下設定也會影響你平日使用的 Gemini App。公司或學校帳戶的部分選項可能由管理員控制。
+建議使用**專用 Google 帳戶**，**不要使用你的主力私人帳戶**。同時建議**自建自用**：閘道管理員隨時可以重新開啟 **Gemini 記錄**（並檢視相關設定），因此請只將帳戶接入你自己掌控且完全信任的閘道實例。如有多個帳戶，請逐一檢查，別漏了備用帳戶。以下設定也會影響你平日使用的 Gemini App。公司或學校帳戶的部分選項可能由管理員控制。
 
-1. **不想保存新對話？** 到 [Gemini 記錄](https://myactivity.google.com/product/gemini) 確認目前登入的帳戶。如果記錄已開啟，請按一下目前的狀態，選擇「關閉」。要保留舊對話，請勿選「關閉並刪除記錄」。部分功能可能會停用。即使看不到新記錄，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
+1. **不想保存新對話？** 你可以在閘道 **Admin Panel → Accounts** 逐一或批次關閉 **Gemini 記錄**，亦可以手動到 [Gemini 記錄](https://myactivity.google.com/product/gemini) 確認目前登入的帳戶。如果記錄已開啟，請按一下目前的狀態，選擇「關閉」。要保留舊對話，請勿選「關閉並刪除記錄」。部分功能可能會停用。即使看不到新記錄，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
 2. **不想讓過往對話影響回覆？** 在 Gemini 的「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」關閉「記憶」。另請檢查「給 Gemini 的指令」，停用不適用於 API 的個人指令。
 3. **不想讓 Gemini 存取私人資料？** 在「自訂 → 連接工具」[移除不需要的連結](https://support.google.com/gemini/answer/13695044?hl=zh-HK)，尤其是 Gmail、雲端硬碟、日曆和相簿。只讓受信任的使用者分析 YouTube 影片或生成影片。即使閘道攔截了回覆，也無法撤銷 Google 已執行的操作。
 
