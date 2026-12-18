@@ -1856,6 +1856,12 @@ button.terms-help {
   margin: 10px 0 6px;
 }
 .account-quota > .account-disclosure { margin-top: 6px; }
+.privacy-memory, .privacy-comparison { display: grid; gap: 6px; min-width: 0; }
+.privacy-memory .help { margin: 0; }
+.privacy-comparison { margin-top: 8px; gap: 10px; }
+.privacy-comparison > button { justify-self: start; }
+.privacy-comparison .mono { overflow-wrap: anywhere; font-size: 12px; }
+[data-account-privacy] > .account-disclosure > summary,
 .account-quota > .account-disclosure > summary {
   cursor: pointer;
   color: var(--muted);

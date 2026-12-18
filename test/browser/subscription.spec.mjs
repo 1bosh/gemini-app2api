@@ -12,15 +12,16 @@ test('Memory is checked manually, off and unknown are distinct across accounts',
   const f = await fixture({ adminPassword: '', memoryFetch: async () => ++calls === 1 ? false : null });
   try {
     await page.goto(f.base + '/admin/#accounts');
-    for (const [index, result] of [[0, 'Off'], [1, 'Unknown']]) {
+    for (const [index, result] of [[0, 'false'], [1, 'Unknown']]) {
       await page.locator(`[data-account-card="acc-${index}"] [data-action="open-drawer"]`).click();
       const section = page.locator(`#account-drawer [data-memory="acc-${index}"]`);
-      await expect(section.locator('[data-memory-status]')).toHaveText('Unknown');
+      await page.locator('#account-drawer [data-privacy-details] summary').click();
+      await expect(section.locator('[data-memory-status]')).toHaveText('Not checked');
       expect(calls).toBe(index);
       await section.locator('[data-action="check-memory"]').click();
       await expect(section.locator('time')).toBeVisible();
       await expect(section.locator('[data-memory-status]')).toHaveText(result);
-      await expect(section.getByRole('status')).toContainText(index === 0 ? 'may differ from the app switch' : 'did not report');
+      await expect(section.getByRole('status')).toContainText(index === 0 ? 'Test only' : 'did not report');
       await page.locator('#drawer-close').click();
     }
     expect(calls).toBe(2);
@@ -43,13 +44,15 @@ test('Privacy comparison is manual; only History and Memory offer changes, with 
     const panel = page.locator('[data-account-privacy="acc-0"]');
     await expect(panel.locator('[data-action^="toggle-"]')).toHaveCount(0);
     expect(reads).toEqual([]);
+    await expect(panel.locator('[data-action="check-privacy"]')).not.toBeVisible();
+    await panel.locator('[data-privacy-details] summary').click();
     await panel.locator('[data-action="check-privacy"]').click();
     await expect(panel.locator('time')).toHaveCount(4);
     expect(reads.sort((a,b) => a-b)).toEqual([5, 77, 78, 200]);
     await expect(panel.locator('[data-action^="toggle-"]')).toHaveCount(2);
     await expect(panel.locator('[data-personal-context-status]')).toHaveText('Unknown');
-    await expect(panel.locator('[data-gemini-context-status]')).toHaveText('Off');
-    await expect(panel.locator('[data-memory-status]')).toHaveText('On');
+    await expect(panel.locator('[data-gemini-context-status]')).toHaveText('false');
+    await expect(panel.locator('[data-memory-status]')).toHaveText('true');
     await expect(panel.locator('[data-history-warning]')).toBeVisible();
     expect(await panel.evaluate(n => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
     const toggle = panel.locator('[data-action="toggle-history"]');
@@ -83,12 +86,13 @@ test('Memory toggles require confirmation and verified read-back independently o
     await panel.locator('[data-action="check-history"]').click();
     await expect(panel.locator('[data-history-status]')).toHaveText('Off');
     expect(historyReads).toBe(1); expect(reads).toBe(0);
+    await panel.locator('[data-privacy-details] summary').click();
     await panel.locator('[data-action="check-memory"]').click();
-    await expect(toggle).toHaveText('Turn off memory');
+    await expect(toggle).toHaveText('Set to false');
     await toggle.click();
     await expect(page.locator('#dialog-description')).toContainText('entire Google account');
     await page.locator('#dialog-cancel').click(); expect(writes).toEqual([]);
-    for (const result of ['Off', 'On', 'Unknown']) {
+    for (const result of ['false', 'true', 'Unknown']) {
       await toggle.click(); await page.locator('#dialog-confirm').click();
       await expect(page.locator('#action-dialog')).not.toBeVisible();
       await expect(panel.locator('[data-memory-status]')).toHaveText(result);
@@ -97,6 +101,32 @@ test('Memory toggles require confirmation and verified read-back independently o
     await expect(panel.locator('[data-memory]')).toContainText('Change not verified');
     await expect(toggle).toHaveCount(0);
     expect(writes).toEqual([false, true, false]); expect(reads).toBe(4); expect(historyReads).toBe(1);
+  } finally { await f.close(); }
+});
+
+for (const [lang, history, advanced, memory, warning] of [
+  ['zh-HK', 'Gemini 對話記錄', '進階：比對 Google 設定', 'Gemini App 的記憶功能', '不一定會改變 Gemini App'],
+  ['zh-CN', 'Gemini 对话历史记录', '高级：对比 Google 设置', 'Gemini 应用的记忆功能', '不一定会改变 Gemini 应用'],
+]) test(`Privacy settings distinguish app controls from diagnostic values in ${lang}`, async ({ page }) => {
+  const f = await fixture({ adminPassword: '', historyFetch: async () => false, memoryFetch: async () => true });
+  try {
+    await page.addInitScript(value => localStorage.setItem('gemini_lang', value), lang);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(f.base + '/admin/#accounts');
+    await page.locator('[data-account-card="acc-0"] [data-action="open-drawer"]').click();
+    const panel = page.locator('[data-account-privacy="acc-0"]');
+    await expect(panel.getByText(history, { exact: true })).toBeVisible();
+    await expect(panel.getByText(memory, { exact: true })).toBeVisible();
+    await expect(panel.locator('[data-memory]')).not.toBeVisible();
+    await panel.getByText(advanced, { exact: true }).click();
+    await panel.locator('[data-action="check-privacy"]').click();
+    await expect(panel.locator('time')).toHaveCount(4);
+    await expect(panel.locator('[data-memory-status]')).toHaveText('true');
+    await expect(panel.locator('[data-history-warning]')).toBeVisible();
+    expect(await panel.evaluate(n => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
+    await panel.locator('[data-action="toggle-memory"]').click();
+    await expect(page.locator('#dialog-description')).toContainText(warning);
+    await page.locator('#dialog-cancel').click();
   } finally { await f.close(); }
 });
 

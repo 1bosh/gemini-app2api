@@ -37,15 +37,15 @@
 <a id="account-privacy"></a>
 ### 登录前：保护你的 Google 账户
 
-使用 **Neon（默认）、Carbon 或 Hydrogen** 的普通对话并非临时对话。Gemini 可能将提示词、源代码、工具结果和附件存入所用账户的历史记录。设置 `store: false` 或关闭前缀缓存都不会改变 Google 的数据保留设置。
+使用 **Neon（默认）、Carbon 或 Hydrogen** 聊天时，系统会创建普通对话，而非临时对话。Google 可能会将提示词、源代码、工具执行结果和附件保存在该账户的 Gemini 历史记录中。即使你设置了 `store: false` 或关闭前缀缓存，Google 的历史记录设置也不会改变。
 
-使用编程代理或共享网关时，建议使用**专用 Google 账户**。请逐一检查账户池中的**所有账户**，包括故障转移时会用到的账户。以下设置适用于整个账户，实际选项因账户而异，部分可能由组织管理。
+如果你用 AI 写代码，或与他人共享网关，建议使用**专用 Google 账户**。如有多个账户，请逐一检查，包括备用账户。以下设置也会影响你平时使用的 Gemini 应用。公司或学校账户的部分选项可能由管理员控制。
 
-1. **减少对话留存。** 在 [gemini.google.com](https://gemini.google.com/) 确认登录的账户，前往“设置 → [Gemini 历史记录](https://myactivity.google.com/product/gemini) → 开启 → 关闭”。如需保留旧对话，请选**“关闭”**，不要选“关闭并删除历史记录”。部分集成功能可能无法使用。即使新对话不再显示在历史记录中，[Google 仍可能保留数据](https://support.google.com/gemini/answer/13278892?hl=zh-CN)。
-2. **减少个性化影响。** 在“设置 → [个性化智能服务](https://support.google.com/gemini/answer/16598625?hl=zh-CN)”中关闭“记忆功能”，并单独检查“你向 Gemini 提供的指令”。如不希望个人指令影响 API 回答，请一并停用。
-3. **限制应用访问。** 在“自定义 → 连接器”中[解除不必要的应用关联](https://support.google.com/gemini/answer/13695044?hl=zh-CN)，尤其是 Gmail、云端硬盘、日历和相册。只允许受信任的用户调用 YouTube 分析、视频生成等原生工具。即使网关拦截工具结果，也无法撤销 Google 已执行的操作。
+1. **不想保存新对话？** 前往 [Gemini 历史记录](https://myactivity.google.com/product/gemini)，确认当前登录的账户。如果历史记录已开启，请点击当前状态，选择“关闭”。要保留旧对话，请勿选择“关闭并删除历史记录”。部分功能可能会停用。即使看不到新记录，[Google 仍可能保留数据](https://support.google.com/gemini/answer/13278892?hl=zh-CN)。
+2. **不想让过去的对话影响回答？** 在 Gemini 的“设置 → [个性化智能服务](https://support.google.com/gemini/answer/16598625?hl=zh-CN)”中关闭“记忆功能”。另请检查“你向 Gemini 提供的指令”，停用不适用于 API 的个人指令。请以 Gemini 应用的记忆开关为准，不要依赖管理台的测试值。
+3. **不想让 Gemini 访问私人数据？** 在“自定义 → 连接器”中[解除不必要的应用关联](https://support.google.com/gemini/answer/13695044?hl=zh-CN)，尤其是 Gmail、云端硬盘、日历和相册。只允许受信任的用户分析 YouTube 视频或生成视频。即使网关拦截了回答，也无法撤销 Google 已执行的操作。
 
-避免在提示词、附件和工具输出中夹带密码或密钥。自托管网关时，请勿公开管理台，为每个受信任的客户端分配独立 API 密钥，并在不使用时停用 `/mcp`。不同密钥无法隔离同一 Google 账户内的数据。详见[安全策略](SECURITY.md)。
+发送前，请先移除提示词、附件和工具输出中的密码或密钥。自托管网关时，请勿公开管理台。不用 MCP 就停用 `/mcp`。每个受信任的客户端应使用独立的 API 密钥，但如果共用同一个 Google 账户，密钥不能隔离账户内的数据。详见[安全策略](SECURITY.md)。
 
 ### 路线 A — 独立原生插件与 CLI（无需启动网关服务器）
 
