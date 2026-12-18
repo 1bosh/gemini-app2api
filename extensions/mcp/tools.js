@@ -1611,14 +1611,14 @@ export function createMcpToolHandlers({
       if (isStandardImageTier(tier)) {
         throw Object.assign(
           new Error(
-            `Image quality "high" (2K) requires a confirmed Google AI Pro or Ultra account; current account is confirmed "${tier}" (1K max). Use quality="standard" or "auto" instead.`,
+            `Image quality "high" requires a confirmed Google AI Pro or Ultra account; current account is confirmed "${tier}". Use quality="standard" or "auto" instead.`,
           ),
           { code: 'IMAGE_QUALITY_REQUIRES_PRO', status: 403 },
         );
       }
       throw Object.assign(
         new Error(
-          'Image quality "high" (2K) requires a confirmed Google AI Pro or Ultra subscription; current account tier is unconfirmed. Refresh sign-in or use quality="auto".',
+          'Image quality "high" requires a confirmed Google AI Pro or Ultra subscription; current account tier is unconfirmed. Refresh sign-in or use quality="auto".',
         ),
         { code: 'IMAGE_QUALITY_TIER_UNCONFIRMED', status: 403 },
       );

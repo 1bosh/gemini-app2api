@@ -1,7 +1,7 @@
 import { acceptGoogleMainTerms, termsFailureCode, safeTerms, safeTermsEvidence } from "./terms.mjs";
 import { fetchGoogleUsageInfo } from "./quota-transport.mjs";
 import { decodeUsageInfo, safeQuota, quotaFailureCode, mergeQuotaObservation } from "./quota.mjs";
-import { fetchGoogleSubscription } from "./subscription-transport.mjs";
+import { fetchGoogleMemory, fetchGoogleSubscription } from "./subscription-transport.mjs";
 import { decodeSubscription, safeSubscription, subscriptionFailureCode } from "./subscription.mjs";
 import crypto from "node:crypto";
 import {
@@ -23,6 +23,7 @@ export class Accounts {
   #termsEntries = new Map();
   #quotaEntries = new Map();
   #subscriptionEntries = new Map();
+  #memoryChecks = new WeakMap();
   constructor(
     store,
     {
@@ -34,6 +35,7 @@ export class Accounts {
       onChange = () => {},
       quotaFetch = fetchGoogleUsageInfo,
       subscriptionFetch = fetchGoogleSubscription,
+      memoryFetch = fetchGoogleMemory,
       termsAccept = acceptGoogleMainTerms,
       termsTimeoutMs = 35000,
       refreshRetryDelayMs = 150,
@@ -50,6 +52,7 @@ export class Accounts {
     this.onChange = onChange;
     this.quotaFetch = quotaFetch;
     this.subscriptionFetch = subscriptionFetch;
+    this.memoryFetch = memoryFetch;
     this.subscriptionPending = new Map();
     this.subscriptionAttempts = new Map();
     this.subscriptionControllers = new Map();
@@ -671,6 +674,32 @@ export class Accounts {
     this.quotaPending.set(id, task);
     this.#trackBackground(task);
     return this.#awaitSingleFlight(entry, signal, 'QUOTA_CANCELLED');
+  }
+  // Manual, transient lookup only. Never copy Google preferences into account state.
+  async checkMemory(id, { signal } = {}) {
+    const account = this.record(id);
+    if (!account.enabled) throw fault('ACCOUNT_DISABLED', 409);
+    if (!account.refreshToken || account.status === 'auth_error') throw fault('ACCOUNT_LOGIN_REQUIRED', 401);
+    const deadline = AbortSignal.timeout(15000);
+    const stop = AbortSignal.any([this.shutdownController.signal, deadline, ...(signal ? [signal] : [])]);
+    const cancelled = () => deadline.aborted ? fault('MEMORY_CHECK_TIMEOUT', 504) : fault('MEMORY_CHECK_CANCELLED', 499);
+    const valid = () => !stop.aborted && account.enabled && this.store.data.accounts.includes(account);
+    if (!valid()) throw cancelled();
+    const now = this.now();
+    if (now - (this.#memoryChecks.get(account) ?? -Infinity) < 30000) throw fault('MEMORY_CHECK_THROTTLED', 429);
+    this.#memoryChecks.set(account, now);
+    const token = await this.#raceShutdown(this.getValidAccessToken(id), cancelled, stop);
+    if (!valid()) throw cancelled();
+    try {
+      const pending = this.memoryFetch(token, { signal: stop });
+      const enabled = await this.#raceShutdown(this.#trackBackground(pending), cancelled, stop);
+      if (!valid()) throw cancelled();
+      return { enabled: typeof enabled === 'boolean' ? enabled : null, checkedAt: new Date(this.now()).toISOString() };
+    } catch (error) {
+      if (!valid()) throw cancelled();
+      if (error?.status === 504) throw fault('MEMORY_CHECK_TIMEOUT', 504);
+      throw fault('MEMORY_CHECK_FAILED', error?.status === 429 ? 429 : 502);
+    }
   }
   async refreshSubscription(id, { signal } = {}) {
     if (this.closed || this.subscriptionClosed || signal?.aborted) throw fault("SUBSCRIPTION_CANCELLED", 499);

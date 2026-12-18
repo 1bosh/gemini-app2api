@@ -7,6 +7,25 @@ test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => localStorage.setItem('gemini_quota_auto', 'false'));
 });
 
+test('Memory is checked manually, off and unknown are distinct across accounts', async ({ page }) => {
+  let calls = 0;
+  const f = await fixture({ adminPassword: '', memoryFetch: async () => ++calls === 1 ? false : null });
+  try {
+    await page.goto(f.base + '/admin/#accounts');
+    for (const [index, result] of [[0, 'Off'], [1, 'Unknown']]) {
+      await page.locator(`[data-account-card="acc-${index}"] [data-action="open-drawer"]`).click();
+      const section = page.locator(`#account-drawer [data-memory="acc-${index}"]`);
+      await expect(section.locator('[data-memory-status]')).toHaveText('Unknown');
+      expect(calls).toBe(index);
+      await section.locator('[data-action="check-memory"]').click();
+      await expect(section.locator('time')).toBeVisible();
+      await expect(section.locator('[data-memory-status]')).toHaveText(result);
+      await page.locator('#drawer-close').click();
+    }
+    expect(calls).toBe(2);
+  } finally { await f.close(); }
+});
+
 test('subscription lookup is explicit, account scoped, bilingual and clear about failed cached data', async ({ page }) => {
   let calls = 0, release;
   const gate = new Promise(resolve => { release = resolve; });

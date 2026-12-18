@@ -305,7 +305,7 @@ async function api(path, { method = 'GET', data, signal, onResponse } = {}) {
 }
 function expireSession() {
   modelTests.clear(); revealedKeys.clear();
-  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); accountDisclosures.clear();
+  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); memoryChecks.clear(); accountDisclosures.clear();
   S.epoch++; S.routeEpoch++; S.authenticated = false; S.csrf = ''; S.overview = null; S.accounts = null; S.keys = null; S.settings = null; S.draft = null; S.diagnostics = null; S.configCopied = false; S.lastInspectedRequestId = ''; S.folds = {}; S.deepLink = {}; S.accountNotice = '';
   S.accountQuery = ''; S.accountStatus = ''; S.accountAttention = false; S.accountCategory = ''; S.accountQuickFilter = ''; S.selectedAccountId = ''; S.pendingAccountLookup = ''; closeAccountDrawer(false);
   S.loginAcceptTerms = false;
@@ -869,6 +869,40 @@ async function refreshAccountQuota(account) {
       const drawer = $('account-drawer');
       const target = [...document.querySelectorAll(`[data-action="refresh-quota"][data-id="${CSS.escape(account.id)}"]`)].find(n => inDrawer ? Boolean(drawer?.contains(n)) : !drawer?.contains(n));
       if (target && !target.disabled) { target.focus({ preventScroll: true }); if (inDrawer) ensureVisibleInDrawer(target); }
+    }
+  }
+}
+const memoryChecks = new Map();
+function accountMemoryView(a) {
+  const check = memoryChecks.get(a.id), blocked = quotaRefreshBlockReason(a);
+  const enabled = blocked ? null : check?.enabled;
+  const label = enabled === true ? L('On', '開啟', '开启') : enabled === false ? L('Off', '關閉', '关闭') : t('unknown');
+  const hint = check?.throttled ? L('Wait 30 seconds before checking again.', '請等待 30 秒再查詢。', '请等待 30 秒再查询。')
+    : check?.failed ? L('Memory check failed.', '記憶查詢失敗。', '记忆查询失败。')
+    : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 未回報此設定。', 'Google 未返回此设置。')
+    : L('Read only. Memory is separate from Gemini History.', '僅供查詢。記憶與 Gemini 記錄是不同設定。', '仅供查询。记忆与 Gemini 历史记录是不同设置。');
+  return el('section', { class: 'account-subscription', 'data-memory': a.id },
+    el('div', { class: 'subscription-summary' }, el('h3', { class: 'help' }, L('Gemini Memory', 'Gemini 記憶', 'Gemini 记忆')), badge(label, '', false, { 'data-memory-status': '' }),
+      btn(check?.pending ? L('Checking…', '查詢中…', '查询中…') : L('Check memory', '查詢記憶', '查询记忆'), () => checkAccountMemory(a.id), { class: 'compact quiet', 'data-action': 'check-memory', 'data-id': a.id, disabled: Boolean(blocked || check?.pending), title: blocked || hint })),
+    el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
+      !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢 ', '上次查询 ') + date(check.checkedAt))));
+}
+async function checkAccountMemory(id) {
+  if (DEMO) { toast(L('Synthetic preview only. No Google request sent.', '僅為合成預覽，沒有發送 Google 請求。')); return; }
+  if (memoryChecks.get(id)?.pending) return;
+  const epoch = S.epoch, check = { pending: true };
+  memoryChecks.set(id, check); render();
+  try {
+    const { memory } = await api(`/accounts/${encodeURIComponent(id)}/memory`, { method: 'POST', data: {} });
+    check.enabled = memory.enabled;
+    check.checkedAt = memory.checkedAt;
+  } catch (error) { check.failed = true; check.throttled = error?.code === 'MEMORY_CHECK_THROTTLED'; }
+  finally {
+    check.pending = false;
+    if (S.epoch === epoch && S.authenticated && S.selectedAccountId === id) {
+      const refocus = document.activeElement === $('account-drawer');
+      render();
+      if (refocus) $('account-drawer')?.querySelector('[data-action="check-memory"]')?.focus({ preventScroll: true });
     }
   }
 }
@@ -1451,6 +1485,7 @@ function renderAccountDrawer() {
       el('div', { id: `drawer-raw-paths-${a.id}` }, accountRawRowIdentities(a))),
     accountQuotaView(a),
     accountSubscriptionView(a),
+    accountMemoryView(a),
     el('section', { class: 'account-models', id: `account-models-${a.id}`, tabindex: '-1' }, el('h3', {}, L('Model Access & Verification', '模型存取與驗證')), accountModelStates(a)),
     accountModelTelemetryView(a),
     el('section', { class: 'drawer-section' },

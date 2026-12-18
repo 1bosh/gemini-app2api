@@ -89,7 +89,7 @@ Zero-dependency one-shot Google Gemini CLI over native HTTP/2
 Usage:
   gemini-app ask [options] [prompt...]     Ask Gemini (supports piped stdin and images)
   gemini-app search [options] [query...]   Google Search-grounded query with citations
-  gemini-app image [options] [prompt...]   Generate or edit images via Nano Banana (2K Pro / 1K Plus)
+  gemini-app image [options] [prompt...]   Generate or edit images via Nano Banana (resolution varies)
   gemini-app music [options] [prompt...]   Generate full music tracks (MP3/MP4 + cover art) via Lyria 3.5
   gemini-app video [options] [prompt...]   Generate MP4 videos or animated GIFs (16:9/9:16) via Veo (AI Plus / Pro / Ultra)
   gemini-app youtube [options] <url> [prompt...]  Watch & analyze a public YouTube video

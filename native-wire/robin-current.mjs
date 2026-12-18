@@ -262,6 +262,13 @@ function firstMessageFieldsStrict(fields, number) {
   return found ? parseMessageStrict(found.payload) : { fields: [], malformed: false };
 }
 
+/** Optional diagnostic metadata must never change URL selection or asset validity. */
+function generatedImageSize(fields, ...path) {
+  for (const n of path) fields = firstMessageFieldsStrict(fields, n).fields;
+  const width = optionalScalar(fields, 1), height = optionalScalar(fields, 2);
+  return width > 0 && height > 0 && width <= 65535 && height <= 65535 ? { width, height } : null;
+}
+
 /** Extract generated images from ClientGenerateResponse -> ModelResponse.message_tree (field 5)
  * -> MessageNode (field 1) -> ImageGenerationBlock (field 21) -> GeneratedImage (field 1).
  * Distinguishes absent fields from malformed nested protobuf payloads.
@@ -335,8 +342,17 @@ export function decodeGeneratedImagesDetailed(fields) {
             }
             if (!url || seenUrls.has(url)) continue;
             seenUrls.add(url);
+            // GeneratedImage: imageSize (14), fileAttachment (8), downloadFileAttachment (9).
+            // Keep these separate from the downloadRequestPayload dimensions (3) below.
+            const imageSize = generatedImageSize(img, 14);
+            const displaySize = generatedImageSize(fileMeta8.fields, 16);
+            const downloadSize = generatedImageSize(img, 9, 16);
             images.push({
               url,
+              ...(imageSize && { imageSize }),
+              ...(displaySize && { displaySize }),
+              ...(downloadSize && { downloadSize }),
+              ...(altDownloadUrl && altDownloadUrl !== url && { distinctDownloadUrl: true }),
               ...(mimeType ? { mimeType } : {}),
               ...(imageId ? { imageId } : {}),
               ...(generator ? { generator } : {}),

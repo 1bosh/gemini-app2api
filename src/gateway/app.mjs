@@ -1642,8 +1642,9 @@ export function createGateway({
           if (!protocol.NATIVE_MODELS.includes(model)) throw fault("UNSUPPORTED_MODEL");
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
-        const subscriptionRefresh = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/subscription$/);
-        if (subscriptionRefresh && req.method === "POST") {
+        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|memory|quota)$/);
+        if (accountLookup && req.method === "POST") {
+          const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
           only(body, []);
@@ -1652,26 +1653,12 @@ export function createGateway({
           req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
           if (req.aborted || res.destroyed) cancel();
           try {
-            const subscription = await accounts.refreshSubscription(subscriptionRefresh[1], { signal: controller.signal });
-            auditEvent("subscription.refresh", subscriptionRefresh[1]);
-            return json(res, { subscription });
-          } finally {
-            req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);
-          }
-        }
-        const quotaRefresh = p.match(new RegExp("^/admin/api/accounts/([a-zA-Z0-9_-]+)/quota$"));
-        if (quotaRefresh && req.method === "POST") {
-          const body = await readJson(req, 4096);
-          if (req.aborted || res.destroyed) return;
-          only(body, []);
-          const controller = new AbortController();
-          const cancel = () => { if (!res.writableEnded) controller.abort(); };
-          req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
-          if (req.aborted || res.destroyed) cancel();
-          try {
-            const quota = await accounts.refreshQuota(quotaRefresh[1], { signal: controller.signal });
-            auditEvent("quota.refresh", quotaRefresh[1]);
-            return json(res, { quota });
+            const options = { signal: controller.signal };
+            const result = kind === 'memory' ? await accounts.checkMemory(id, options)
+              : kind === 'subscription' ? await accounts.refreshSubscription(id, options)
+              : await accounts.refreshQuota(id, options);
+            auditEvent(kind === 'memory' ? 'memory.check' : `${kind}.refresh`, id);
+            return json(res, { [kind]: result });
           } finally {
             req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);
           }

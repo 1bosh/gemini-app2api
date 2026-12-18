@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { parse, lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import { decodeSubscription, safeSubscription, buildSubscriptionRequest, SUBSCRIPTION_CAPABILITY_USER_TIER } from '../src/gateway/subscription.mjs';
-import { fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
+import { fetchGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
 import { hasCarbonAttribution, isConfirmedNeonExcludedSubscription, isConfirmedCarbonExcludedSubscription, modelRoutingAllowed, modelState, verifiedState } from '../src/gateway/provider-state.mjs';
 import { fixture } from './gateway-fixture.mjs';
 const snapshot = (tier = 2) => v(21, tier);
@@ -73,6 +73,68 @@ test('subscription request uses GetUserStatus with RequestMetadata advertising E
   for (const byte of capList.payload) { val |= (byte & 127) << shift; shift += 7; if (!(byte & 128)) break; }
   assert.equal(val, SUBSCRIPTION_CAPABILITY_USER_TIER);
   assert.equal(val, 529);
+});
+
+test('Memory queries use only the enable_memory mask and return explicit booleans, never other preferences', async () => {
+  const read = payload => fetchGoogleMemory('synthetic', { connect: origin => {
+    assert.equal(origin, SUBSCRIPTION_ORIGIN);
+    const client = new EventEmitter(); client.destroy = () => {};
+    client.request = headers => {
+      assert.equal(headers[':path'], '/assistant.mobile.robin.RobinService/ReadUserPreferences');
+      const request = new EventEmitter();
+      request.end = frame => {
+        const fields = parse(frame.subarray(5));
+        assert.deepEqual(fields.map(f => f.number), [1, 2]);
+        assert.deepEqual(fields[0].payload, m(1, Buffer.from('enable_memory')));
+        assert.ok(parse(fields[1].payload).length);
+        request.emit('response', { ':status': 200 });
+        request.emit('data', frameGrpcMessage(payload));
+        request.emit('trailers', { 'grpc-status': '0' }); request.emit('end');
+      };
+      return request;
+    };
+    return client;
+  }});
+  assert.equal(await read(m(1, Buffer.concat([v(200, 0), m(300, Buffer.from('PRIVATE'))]))), false);
+  assert.equal(await read(m(1, v(200, 1))), true);
+  assert.equal(await read(m(1, v(77, 1))), null);
+  assert.equal(await read(Buffer.alloc(0)), null);
+  for (const bytes of [v(1, 0), m(1, v(200, 2)), m(1, m(200, Buffer.from('x'))), m(1, Buffer.concat([v(200, 1), v(200, 0)])), Buffer.concat([m(1, v(200, 1)), m(1, v(200, 0))])]) {
+    await assert.rejects(read(bytes), { code: 'INVALID_MEMORY_PREFERENCE' });
+  }
+});
+
+test('Memory check is explicit, scoped, throttled, CSRF protected, and not persisted', async t => {
+  let calls = 0;
+  const f = await fixture({ memoryFetch: async () => { calls++; return false; } }); t.after(f.close);
+  const path = 'accounts/acc-0/memory';
+  const post = { method: 'POST', body: {} };
+  await f.admin('overview'); await f.admin('accounts');
+  assert.ok((await f.api('/admin/api/' + path, post)).status >= 400);
+  assert.ok((await f.request('/admin/api/' + path, post)).status >= 400);
+  assert.equal((await f.admin(path, { ...post, body: { enabled: true } })).status, 400);
+  assert.equal(calls, 0);
+  const res = await f.admin(path, post);
+  assert.equal(res.status, 200);
+  const { memory } = await res.json();
+  assert.deepEqual(memory, { enabled: false, checkedAt: memory.checkedAt });
+  assert.ok(Number.isFinite(Date.parse(memory.checkedAt)));
+  assert.equal((await f.admin(path, post)).status, 429);
+  assert.equal(calls, 1);
+  assert.equal((await f.admin('accounts/acc-1/memory', post)).status, 200);
+  assert.equal(calls, 2);
+  assert.ok(f.store.data.accounts.every(a => !Object.hasOwn(a, 'memory')));
+  assert.ok(f.app.accounts.list().every(a => !Object.hasOwn(a, 'memory')));
+});
+
+test('Memory check never passes upstream errors through or reports a cancelled lookup as off', async t => {
+  const f = await fixture({ memoryFetch: async () => { throw Error('PRIVATE_UPSTREAM'); } }); t.after(f.close);
+  const res = await f.admin('accounts/acc-0/memory', { method: 'POST', body: {} });
+  assert.equal(res.status, 502);
+  assert.doesNotMatch(await res.text(), /PRIVATE_UPSTREAM/);
+  const abort = new AbortController();
+  f.app.accounts.memoryFetch = async () => { abort.abort(); return false; };
+  await assert.rejects(f.app.accounts.checkMemory('acc-1', { signal: abort.signal }), { code: 'MEMORY_CHECK_CANCELLED' });
 });
 
 function transport(emit, expectedUa = 'node') {

@@ -924,6 +924,7 @@ export async function runNativeImageGeneration(
       }
     }
 
+    diagnostics?.recordImageDimensions?.(selected, downloaded);
     return {
       created: generated.created,
       model: generated.model,

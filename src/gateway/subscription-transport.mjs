@@ -1,16 +1,40 @@
-// Read-only GetUserStatus tier lookup. No generation, quota mutation, terms acceptance or retry.
+// Bounded, read-only account RPCs. No generation, preference updates or retries.
 import http2 from 'node:http2';
-import { GrpcMessageReader, frameGrpcMessage } from '../../native-wire/robin-current.mjs';
+import { lengthDelimited as message, parse } from '../../native-wire/protobuf.mjs';
+import { GrpcMessageReader, frameGrpcMessage, buildRequestMetadata, NATIVE_VERSION } from '../../native-wire/robin-current.mjs';
 import { buildSubscriptionRequest } from './subscription.mjs';
 import { connectHttp2, resolveOutboundUserAgent } from './outbound-proxy.mjs';
 export const SUBSCRIPTION_ORIGIN = 'https://robinfrontend-pa.googleapis.com';
 export const SUBSCRIPTION_RPC = '/assistant.mobile.robin.RobinService/GetUserStatus';
 const failure = (code, status = 502) => Object.assign(new Error(code), { code, status });
-export async function fetchGoogleSubscription(accessToken, { signal, timeoutMs = 10000, connect = connectHttp2 } = {}) {
+export function fetchGoogleSubscription(accessToken, options) {
+  return readAccountRpc(accessToken, SUBSCRIPTION_RPC, buildSubscriptionRequest(), options);
+}
+
+// ReadUserPreferences: request field 1 = FieldMask, field 2 = metadata.
+// Neither the endpoint nor the mask is caller-controlled. Never return raw preferences.
+export async function fetchGoogleMemory(accessToken, options) {
+  const request = Buffer.concat([
+    message(1, message(1, Buffer.from('enable_memory'))),
+    message(2, buildRequestMetadata({ clientType: 21, clientVersion: NATIVE_VERSION, uiSource: 1, languageCode: 'en', interfaceLanguageCode: 'en' })),
+  ]);
+  const { payload } = await readAccountRpc(accessToken, '/assistant.mobile.robin.RobinService/ReadUserPreferences', request, options);
+  try {
+    const preferences = parse(payload).filter(f => f.number === 1);
+    if (!preferences.length) return null;
+    if (preferences.length !== 1 || preferences[0].wire !== 2) throw Error();
+    const memory = parse(preferences[0].payload).filter(f => f.number === 200);
+    if (!memory.length) return null; // Absence is not evidence of an explicit opt-out.
+    const [flag] = memory;
+    if (memory.length !== 1 || flag.wire !== 0 || flag.payload.length !== 1 || flag.payload[0] > 1) throw Error();
+    return flag.payload[0] === 1;
+  } catch { throw failure('INVALID_MEMORY_PREFERENCE'); }
+}
+
+async function readAccountRpc(accessToken, rpc, payload, { signal, timeoutMs = 10000, connect = connectHttp2 } = {}) {
   if (typeof accessToken !== 'string' || !accessToken || accessToken.length > 65536 || /\s/.test(accessToken)) throw failure('SUBSCRIPTION_CREDENTIAL_REQUIRED', 401);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) throw failure('INVALID_SUBSCRIPTION_TIMEOUT', 400);
   if (signal?.aborted) throw failure('SUBSCRIPTION_CANCELLED', 499);
-  const payload = buildSubscriptionRequest();
   return new Promise((resolve, reject) => {
     let client, request, timer, settled = false, httpStatus = null, grpcStatus = null, received = 0;
     const messages = [], reader = new GrpcMessageReader({ maxBytes: 512 * 1024 });
@@ -54,7 +78,7 @@ export async function fetchGoogleSubscription(accessToken, { signal, timeoutMs =
     timer = setTimeout(() => finish(failure('SUBSCRIPTION_TIMEOUT', 504)), timeoutMs);
     try {
       client = connect(SUBSCRIPTION_ORIGIN); client.on('error', () => finish(failure('SUBSCRIPTION_CONNECTION_FAILED')));
-      request = client.request({ ':method': 'POST', ':path': SUBSCRIPTION_RPC, authorization: 'Bearer ' + accessToken,
+      request = client.request({ ':method': 'POST', ':path': rpc, authorization: 'Bearer ' + accessToken,
         'content-type': 'application/grpc', te: 'trailers', 'grpc-timeout': timeoutMs + 'm', 'user-agent': resolveOutboundUserAgent() });
       request.on('response', status); request.on('trailers', status);
       request.on('data', chunk => {

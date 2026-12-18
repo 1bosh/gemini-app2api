@@ -61,6 +61,7 @@ function buildImageGenResponseFrame({
   fileSize = TINY_PNG.length,
   attribution = 'Used Nano Banana 3 model',
   displayName = 'Nano Banana 3',
+  sizeMetadata = Buffer.alloc(0),
   text = '\n\nhttp://googleusercontent.com/generated_image_content/0\n\n',
   includeImage = true,
 } = {}) {
@@ -80,6 +81,7 @@ function buildImageGenResponseFrame({
     m(3, m(1, content31)),
     m(8, m(12, Buffer.from(mimeType))),
     m(10, Buffer.from(imageId)),
+    sizeMetadata,
   ]);
   const msgTree = m(1, m(21, m(1, genImg)));
   const modelResp = Buffer.concat([
@@ -177,6 +179,27 @@ test('wire codec encodes pinned [1, 374, 579] capabilities, generate_message_tre
   assert.equal(decoded[0].generator, 'imagen_default.ultra');
   assert.equal(decoded[0].width, 2048);
   assert.equal(decoded[0].height, 2048);
+});
+
+test('image diagnostics distinguish advertised sizes from downloaded pixels without retaining asset URLs', async () => {
+  const diagnostics = createMediaDiagnostics();
+  const size = n => Buffer.concat([v(1, n), v(2, n)]);
+  const frame = buildImageGenResponseFrame({ sizeMetadata: Buffer.concat([
+    m(2, Buffer.from('https://example.invalid/PRIVATE')), m(9, m(16, size(2048))), m(14, size(1024)),
+  ]) });
+  const result = await runNativeImageGeneration('synthetic', normalizeImageGenerationRequest({ prompt: 'test', quality: 'high' }), {
+    diagnostics, openTurn: () => makeFakeTurn([frame]),
+    downloadImage: async url => {
+      assert.equal(url, SAMPLE_GG_DL_URL);
+      return { data: TINY_PNG, mimeType: 'image/png', width: 1024, height: 1024 };
+    },
+  });
+  assert.equal(result.images[0].width, 1024);
+  assert.deepEqual(diagnostics.snapshot().imageDimensions, {
+    reported: [1024, 1024], display: null, download: [2048, 2048], request: [2048, 2048],
+    delivered: [1024, 1024], distinctDownloadUrl: true,
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostics.snapshot()), /PRIVATE|https:|im_synthetic/);
 });
 
 test('normalizeImageGenerationRequest, classifyNativeTurnEnd, and validateGeneratedImageUrl enforce strict contracts', () => {

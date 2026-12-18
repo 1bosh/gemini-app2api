@@ -56,6 +56,7 @@ export function createMediaDiagnostics({ now = Date.now } = {}) {
   let wireEnded = false;
   let exitReason = null;
   let generationCommitted = false;
+  let imageDimensions = null;
 
   const elapsed = () => Math.max(0, Math.round(now() - startedAt));
 
@@ -86,6 +87,18 @@ export function createMediaDiagnostics({ now = Date.now } = {}) {
       if (phase !== 'post_complete' && phase !== 'download' && phase !== 'download_auth_refresh') {
         phase = 'post_asset';
       }
+    },
+    recordImageDimensions(asset, downloaded) {
+      // Copy numbers only, never an asset, image URL, prompt, or image ID.
+      const size = value => {
+        const w = value?.width, h = value?.height;
+        return [w, h].every(n => Number.isInteger(n) && n > 0 && n <= 65535) ? [w, h] : null;
+      };
+      imageDimensions = {
+        reported: size(asset.imageSize), display: size(asset.displaySize),
+        download: size(asset.downloadSize), request: size(asset), delivered: size(downloaded),
+        distinctDownloadUrl: asset.distinctDownloadUrl === true,
+      };
     },
     recordModelCompleted() {
       if (!modelCompleted) {
@@ -118,6 +131,7 @@ export function createMediaDiagnostics({ now = Date.now } = {}) {
         modelCompleted,
         wireEnded,
         ...(exitReason ? { exitReason } : {}),
+        ...(imageDimensions ? { imageDimensions } : {}),
         generationCommitted,
       };
     },
