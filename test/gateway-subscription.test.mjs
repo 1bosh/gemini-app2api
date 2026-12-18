@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { parse, lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import { decodeSubscription, safeSubscription, buildSubscriptionRequest, SUBSCRIPTION_CAPABILITY_USER_TIER } from '../src/gateway/subscription.mjs';
-import { fetchGoogleHistory, fetchGoogleMemory, updateGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory, fetchGoogleMemory, fetchPersonalContext, fetchGeminiContext, updateGoogleHistory, updateGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
 import { hasCarbonAttribution, isConfirmedNeonExcludedSubscription, isConfirmedCarbonExcludedSubscription, modelRoutingAllowed, modelState, verifiedState } from '../src/gateway/provider-state.mjs';
 import { fixture } from './gateway-fixture.mjs';
 const snapshot = (tier = 2) => v(21, tier);
@@ -104,7 +104,7 @@ test('Memory queries use only the enable_memory mask and return explicit boolean
   }
 });
 
-test('History reads only bard_activity_enabled; Memory writes mask just enable_memory, including explicit false', async () => {
+test('Account preferences use single-field masks, including explicit false; contexts never alias Memory', async () => {
   const sent = [];
   const reply = payload => ({ connect: () => {
     const client = new EventEmitter(); client.destroy = () => {};
@@ -133,7 +133,22 @@ test('History reads only bard_activity_enabled; Memory writes mask just enable_m
     assert.deepEqual(write.fields[0].payload, v(200, Number(enabled)));
     assert.deepEqual(write.fields[1].payload, m(1, Buffer.from('enable_memory')));
     assert.deepEqual(write.fields[2].payload, read.fields[1].payload);
+    await updateGoogleHistory('synthetic', enabled, reply(v(1, 1)));
+    const history = sent.pop();
+    assert.equal(history.path, write.path);
+    assert.deepEqual(history.fields.map(f => f.number), [1, 2, 3]);
+    assert.deepEqual(history.fields[0].payload, v(5, Number(enabled)));
+    assert.deepEqual(history.fields[1].payload, m(1, Buffer.from('bard_activity_enabled')));
+    assert.deepEqual(history.fields[2].payload, read.fields[1].payload);
   }
+  for (const [read, path, expected] of [[fetchPersonalContext, 'enable_personal_context', false], [fetchGeminiContext, 'enable_personal_context_gemini', true]]) {
+    assert.equal(await read('synthetic', reply(m(1, Buffer.concat([v(77, 0), v(78, 1)])))), expected);
+    const rpc = sent.pop();
+    assert.equal(rpc.path, '/assistant.mobile.robin.RobinService/ReadUserPreferences');
+    assert.deepEqual(rpc.fields[0].payload, m(1, Buffer.from(path)));
+    assert.equal(await read('synthetic', reply(m(1, v(200, 1)))), null);
+  }
+  await assert.rejects(updateGoogleHistory('synthetic', false, reply(v(1, 2))), { code: 'HISTORY_UPDATE_UNCONFIRMED' });
   assert.equal(await fetchGoogleHistory('synthetic', reply(m(1, v(200, 0)))), null);
   for (const payload of [Buffer.alloc(0), v(1, 0), v(1, 2), v(1, 3), m(1, Buffer.from([1])), Buffer.concat([v(1, 1), v(1, 1)])]) {
     const before = sent.length;
@@ -142,7 +157,7 @@ test('History reads only bard_activity_enabled; Memory writes mask just enable_m
   }
 });
 
-test('Only an authenticated confirmed PATCH writes Memory, never History, and always verifies by read-back', async t => {
+test('Only an authenticated confirmed PATCH writes Memory and always verifies by read-back', async t => {
   let value = true; const calls = [];
   const f = await fixture({
     memoryFetch: async () => { calls.push('read'); return value; },
@@ -156,7 +171,7 @@ test('Only an authenticated confirmed PATCH writes Memory, never History, and al
   for (const body of [{}, { enabled: true }, { confirmed: true }, { enabled: false, confirmed: 1 }, { enabled: 'false', confirmed: true }, { ...patch(false).body, fieldMask: 'bard_activity_enabled' }]) {
     assert.equal((await f.admin(path, { method: 'PATCH', body })).status, 400);
   }
-  assert.ok((await f.admin(history, patch(false))).status >= 400);
+  assert.equal((await f.admin(history, patch(false, false))).status, 400);
   assert.equal((await f.admin(history, { method: 'POST', body: patch(false).body })).status, 400);
   assert.deepEqual(calls, []);
   assert.equal((await (await f.admin(history, post)).json()).history.enabled, false);
@@ -170,6 +185,37 @@ test('Only an authenticated confirmed PATCH writes Memory, never History, and al
   assert.ok(f.store.data.accounts.every(a => !Object.hasOwn(a, 'memory') && !Object.hasOwn(a, 'history')));
 });
 
+test('History writes require explicit consent and read-back; both context routes stay read-only', async t => {
+  const calls = []; let value = false;
+  const f = await fixture({ historyFetch: async () => { calls.push('read'); return value; },
+    historyUpdate: async (_, enabled) => { value = enabled; calls.push(enabled); },
+    personalContextFetch: async () => true, geminiContextFetch: async () => false });
+  t.after(f.close);
+  const root = 'accounts/acc-0/';
+  const patch = body => ({ method: 'PATCH', body });
+  const valid = { enabled: true, confirmed: true };
+  const change = body => f.admin(root + 'history', patch(body));
+  for (const sender of [f.request, f.api]) assert.ok((await sender('/admin/api/' + root + 'history', patch(valid))).status >= 400);
+  for (const body of [{}, {enabled: false}, {...valid, confirmed: 'true'}, {...valid, enabled: 0}, {...valid, delete: true}, {...valid, fieldMask: 'enable_memory'}]) assert.equal((await change(body)).status, 400);
+  for (const [kind, expected] of [['personal-context', true], ['gemini-context', false]]) {
+    assert.ok((await f.admin(root + kind, patch(valid))).status >= 400);
+    await assert.rejects(f.app.accounts.updatePreference('acc-0', kind, valid), { code: 'INVALID_PREFERENCE' });
+    const res = await f.admin(root + kind, {method: 'POST', body: {}});
+    assert.equal((await res.json())[kind].enabled, expected);
+  }
+  assert.deepEqual(calls, []);
+  for (const enabled of [true, false]) {
+    const res = await change({ ...valid, enabled });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).history.enabled, enabled);
+  }
+  assert.deepEqual(calls, [true, 'read', false, 'read']);
+  f.app.accounts.historyFetch = async () => null;
+  const lost = await change(valid);
+  assert.equal(lost.status, 502); assert.equal((await lost.json()).error.code, 'HISTORY_UPDATE_UNCONFIRMED');
+  assert.equal(calls.length, 5);
+});
+
 test('Memory changes serialize per account; uncertain outcomes cannot silently succeed or retry', async t => {
   let entered, release, writes = 0;
   const started = new Promise(r => { entered = r; }); const gate = new Promise(r => { release = r; });
@@ -178,6 +224,7 @@ test('Memory changes serialize per account; uncertain outcomes cannot silently s
   const pending = change(); await started;
   try {
     assert.equal((await change()).status, 409);
+    assert.equal((await f.admin('accounts/acc-0/history', { method: 'PATCH', body: { enabled: true, confirmed: true } })).status, 409);
     assert.equal((await f.admin(path, { method: 'POST', body: {} })).status, 409);
   } finally { release(); }
   const failed = await pending;
@@ -220,7 +267,7 @@ test('Memory check never passes upstream errors through or reports a cancelled l
   assert.doesNotMatch(await res.text(), /PRIVATE_UPSTREAM/);
   const abort = new AbortController();
   f.app.accounts.memoryFetch = async () => { abort.abort(); return false; };
-  await assert.rejects(f.app.accounts.checkMemory('acc-1', { signal: abort.signal }), { code: 'MEMORY_CHECK_CANCELLED' });
+  await assert.rejects(f.app.accounts.checkPreference('acc-1', 'memory', { signal: abort.signal }), { code: 'MEMORY_CHECK_CANCELLED' });
 });
 
 function transport(emit, expectedUa = 'node') {

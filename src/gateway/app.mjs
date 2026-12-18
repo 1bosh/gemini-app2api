@@ -1642,41 +1642,40 @@ export function createGateway({
           if (!protocol.NATIVE_MODELS.includes(model)) throw fault("UNSUPPORTED_MODEL");
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
-        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|memory|history|quota)$/);
-        const updateMemory = accountLookup?.[2] === 'memory' && req.method === 'PATCH';
-        if (accountLookup && (req.method === 'POST' || updateMemory)) {
+        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|memory|history|personal-context|gemini-context|quota)$/);
+        const updatePreference = req.method === 'PATCH' && ['memory', 'history'].includes(accountLookup?.[2]);
+        if (accountLookup && (req.method === 'POST' || updatePreference)) {
           const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
-          only(body, updateMemory ? ['enabled', 'confirmed'] : []);
+          only(body, updatePreference ? ['enabled', 'confirmed'] : []);
           const controller = new AbortController();
           const cancel = () => { if (!res.writableEnded) controller.abort(); };
           req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
           if (req.aborted || res.destroyed) cancel();
           try {
             const options = { signal: controller.signal };
-            if (updateMemory) {
+            if (updatePreference) {
               let dispatched = false;
               try {
-                const memory = await accounts.updateMemory(id, {
+                const result = await accounts.updatePreference(id, kind, {
                   ...options, enabled: body.enabled, confirmed: body.confirmed,
                   onDispatch: () => { dispatched = true; },
                 });
-                auditEvent('memory.updated', id);
-                return json(res, { memory });
+                auditEvent(`${kind}.updated`, id);
+                return json(res, { [kind]: result });
               } catch (error) {
-                if (dispatched) auditEvent('memory.unconfirmed', id);
+                if (dispatched) auditEvent(`${kind}.unconfirmed`, id);
                 throw error;
               } finally {
                 // Don't reuse a prior personalization context, even after a lost acknowledgement.
                 if (dispatched) continuationCache.evictByAccount(id);
               }
             }
-            const result = kind === 'memory' ? await accounts.checkMemory(id, options)
-              : kind === 'history' ? await accounts.checkHistory(id, options)
-              : kind === 'subscription' ? await accounts.refreshSubscription(id, options)
-              : await accounts.refreshQuota(id, options);
-            auditEvent(kind === 'memory' || kind === 'history' ? `${kind}.check` : `${kind}.refresh`, id);
+            const result = kind === 'subscription' ? await accounts.refreshSubscription(id, options)
+              : kind === 'quota' ? await accounts.refreshQuota(id, options)
+              : await accounts.checkPreference(id, kind, options);
+            auditEvent(`${kind}.${kind === 'subscription' || kind === 'quota' ? 'refresh' : 'check'}`, id);
             return json(res, { [kind]: result });
           } finally {
             req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);

@@ -1,4 +1,4 @@
-// Bounded account RPCs. No generation or retries. Only the explicit Memory setter writes.
+// Bounded account RPCs. No generation or retries. Only explicit Memory and History setters write.
 import http2 from 'node:http2';
 import { lengthDelimited as message, varintField, parse } from '../../native-wire/protobuf.mjs';
 import { GrpcMessageReader, frameGrpcMessage, buildRequestMetadata, NATIVE_VERSION } from '../../native-wire/robin-current.mjs';
@@ -12,8 +12,10 @@ export function fetchGoogleSubscription(accessToken, options) {
 }
 
 // Robin UserPreferences. Neither masks nor RPC names come from the HTTP client.
-const MEMORY = { field: 200, path: 'enable_memory' };
-const HISTORY = { field: 5, path: 'bard_activity_enabled' };
+const MEMORY = { field: 200, path: 'enable_memory', code: 'MEMORY' };
+const HISTORY = { field: 5, path: 'bard_activity_enabled', code: 'HISTORY' };
+const PERSONAL = { field: 77, path: 'enable_personal_context', code: 'PERSONAL_CONTEXT' };
+const GEMINI = { field: 78, path: 'enable_personal_context_gemini', code: 'GEMINI_CONTEXT' };
 const preferenceMask = pref => message(1, Buffer.from(pref.path));
 const preferenceMetadata = () => buildRequestMetadata({ clientType: 21, clientVersion: NATIVE_VERSION, uiSource: 1, languageCode: 'en', interfaceLanguageCode: 'en' });
 
@@ -29,25 +31,31 @@ async function readPreference(accessToken, pref, options) {
     const [flag] = flags;
     if (flags.length !== 1 || flag.wire !== 0 || flag.payload.length !== 1 || flag.payload[0] > 1) throw Error();
     return flag.payload[0] === 1;
-  } catch { throw failure(pref === MEMORY ? 'INVALID_MEMORY_PREFERENCE' : 'INVALID_HISTORY_PREFERENCE'); }
+  } catch { throw failure(`INVALID_${pref.code}_PREFERENCE`); }
 }
 
 export const fetchGoogleMemory = (token, options) => readPreference(token, MEMORY, options);
 export const fetchGoogleHistory = (token, options) => readPreference(token, HISTORY, options);
 
-export async function updateGoogleMemory(accessToken, enabled, options) {
-  if (typeof enabled !== 'boolean') throw failure('INVALID_MEMORY_SETTING', 400);
+export const fetchPersonalContext = (token, options) => readPreference(token, PERSONAL, options);
+export const fetchGeminiContext = (token, options) => readPreference(token, GEMINI, options);
+
+export const updateGoogleMemory = (token, enabled, options) => updatePreference(token, MEMORY, enabled, options);
+export const updateGoogleHistory = (token, enabled, options) => updatePreference(token, HISTORY, enabled, options);
+
+async function updatePreference(accessToken, pref, enabled, options) {
+  if (typeof enabled !== 'boolean') throw failure(`INVALID_${pref.code}_SETTING`, 400);
   // Never send back a fetched preferences object. Explicitly encode false as 0.
   const request = Buffer.concat([
-    message(1, varintField(MEMORY.field, Number(enabled))),
-    message(2, preferenceMask(MEMORY)),
+    message(1, varintField(pref.field, Number(enabled))),
+    message(2, preferenceMask(pref)),
     message(3, preferenceMetadata()),
   ]);
   const { payload } = await accountRpc(accessToken, '/assistant.mobile.robin.RobinService/UpdateUserPreferences', request, options);
   // updateResult: UNKNOWN=0, SUCCESS=1, FAILURE=2. Never expose displayMessage.
   const results = parse(payload).filter(f => f.number === 1);
   if (results.length !== 1 || results[0].wire !== 0 || !results[0].payload.equals(Buffer.from([1]))) {
-    throw failure('MEMORY_UPDATE_UNCONFIRMED');
+    throw failure(`${pref.code}_UPDATE_UNCONFIRMED`);
   }
 }
 

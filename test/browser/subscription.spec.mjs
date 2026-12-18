@@ -27,7 +27,47 @@ test('Memory is checked manually, off and unknown are distinct across accounts',
   } finally { await f.close(); }
 });
 
-test('History is read-only and Memory toggles require confirmation and verified read-back', async ({ page }) => {
+test('Privacy comparison is manual; only History and Memory offer changes, with separate account warnings', async ({ page }) => {
+  let history = false; const writes = [], reads = [];
+  const f = await fixture({ adminPassword: '',
+    historyFetch: async () => { reads.push(5); return history; },
+    memoryFetch: async () => { reads.push(200); return true; },
+    personalContextFetch: async () => { reads.push(77); return null; },
+    geminiContextFetch: async () => { reads.push(78); return false; },
+    historyUpdate: async (_, enabled) => { writes.push(enabled); history = enabled; },
+  });
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(f.base + '/admin/#accounts');
+    await page.locator('[data-account-card="acc-0"] [data-action="open-drawer"]').click();
+    const panel = page.locator('[data-account-privacy="acc-0"]');
+    await expect(panel.locator('[data-action^="toggle-"]')).toHaveCount(0);
+    expect(reads).toEqual([]);
+    await panel.locator('[data-action="check-privacy"]').click();
+    await expect(panel.locator('time')).toHaveCount(4);
+    expect(reads.sort((a,b) => a-b)).toEqual([5, 77, 78, 200]);
+    await expect(panel.locator('[data-action^="toggle-"]')).toHaveCount(2);
+    await expect(panel.locator('[data-personal-context-status]')).toHaveText('Unknown');
+    await expect(panel.locator('[data-gemini-context-status]')).toHaveText('Off');
+    await expect(panel.locator('[data-memory-status]')).toHaveText('On');
+    await expect(panel.locator('[data-history-warning]')).toBeVisible();
+    expect(await panel.evaluate(n => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
+    const toggle = panel.locator('[data-action="toggle-history"]');
+    await toggle.click(); await expect(page.locator('#dialog-description')).toContainText('may be saved');
+    await page.locator('#dialog-cancel').click(); expect(writes).toEqual([]);
+    for (const result of ['On','Off']) {
+      await toggle.click();
+      if (result === 'Off') await expect(page.locator('#dialog-description')).toContainText('does not delete');
+      await page.locator('#dialog-confirm').click();
+      await expect(panel.locator('[data-history-status]')).toHaveText(result);
+      await expect(panel.locator('[data-history-warning]')).toHaveCount(result === 'On' ? 0 : 1);
+    }
+    expect(writes).toEqual([true,false]);
+    expect(reads.slice(4)).toEqual([5,5]);
+  } finally { await f.close(); }
+});
+
+test('Memory toggles require confirmation and verified read-back independently of History', async ({ page }) => {
   let enabled = true, reads = 0, historyReads = 0;
   const writes = [];
   const f = await fixture({ adminPassword: '', memoryFetch: async () => { reads++; return enabled; },
