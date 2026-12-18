@@ -341,6 +341,32 @@ test('gemini-carbon enforces mode 8 plus Carbon attribution across incremental a
   assert.equal(deltas.filter(d => d.content).map(d => d.content).join(''), 'hello world');
 });
 
+test('FAST accepts Helium only with mode 1 and rejects unverified native operations without salvage', async () => {
+  const good = frame('ok', {mode: 1, attribution: 'Used Helium High model'});
+  const fast = request({model:'gemini-hydrogen'});
+  assert.equal((await fixture([event(good), end()]).p.runTurn('a', fast)).resolvedModeCategory, 1);
+  for (const [mode, attribution] of [[6,'Used Helium High model'], [1,'Used auto model selection'], [1,'Used HeliumFake High model']]) {
+    await rejects(fixture([event(frame('x', {mode, attribution})),end()]).p.runTurn('a',fast), 'MODEL_DOWNGRADE_REJECTED');
+  }
+  for (const field of [6, 8]) {
+    const extra = m(1003,m(1,m(field,m(2,m(1,Buffer.from('gmail'))))));
+    const p = fixture([event(frame('partial', {complete:false})),event(extra),end()]).p;
+    await assert.rejects(p.runTurn('a',request(),()=>{},{incremental:true}), err =>
+      err.code === 'UNSUPPORTED_NATIVE_TOOL_REPORT' && err.unverifiedOutput && !err.partialResult);
+  }
+});
+
+test('all wire modes disable personal context independently of temporary chat, without selecting an Agent feature', async () => {
+  const {buildClientGenerate} = await import('../robin-current.mjs');
+  const {parse} = await import('../protobuf.mjs');
+  for (const flags of [{}, {temporaryChat:true,smartModelSelection:true}, {disableNativeTools:false}, {musicGeneration:true}, {videoGeneration:true}]) {
+    const f = parse(buildClientGenerate({userText:'test',...flags}));
+    assert.deepEqual(f.filter(x=>x.number===39).map(x=>x.payload[0]), [1]);
+    assert.deepEqual(f.filter(x=>x.number===26).map(x=>x.payload[0]), flags.musicGeneration ? [21] : []);
+    assert.equal(f.find(x=>x.number===55).payload[0], 0);
+  }
+});
+
 test('gemini-hydrogen enforces field 30 Hydrogen attribution across buffered, incremental and error paths', async () => {
   for (const attribution of ['Used 4 Hydrogen High model', 'Used 4 Hydrogen model']) {
     const deltas = [];

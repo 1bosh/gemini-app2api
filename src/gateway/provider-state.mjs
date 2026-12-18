@@ -1,4 +1,4 @@
-import { MODEL_MODES, NATIVE_MODELS } from "../openai-contract.mjs";
+import { MODEL_MODES, NATIVE_MODELS, hasHydrogenAttribution } from "../openai-contract.mjs";
 import { safeAccountError } from "./native-evidence.mjs";
 import {
   safeSubscription,
@@ -8,8 +8,7 @@ import {
   isHighResImageTier,
 } from "./subscription.mjs";
 export { NATIVE_MODELS as ACCOUNT_MODELS };
-export const hasHydrogenAttribution = (value) =>
-  typeof value === "string" && /\bhydrogen\b/i.test(value);
+export { hasHydrogenAttribution };
 export const hasNeonAttribution = (value) =>
   typeof value === "string" && /\bneon\b/i.test(value);
 export const hasCarbonAttribution = (value) =>

@@ -2,24 +2,11 @@
 
 ## Gemini privacy settings / Gemini 私隱設定
 
-In **Accounts → account details → Gemini privacy settings**, check or change chat history. For **Memory**, check **Settings → Personal Intelligence → Memory** in Gemini itself. Changing `enable_memory` can leave the app’s switch off. [History is required for personalization from past chats](https://support.google.com/gemini/answer/16598469), but enabling History does not guarantee Memory will turn on.
+In **Accounts → account details**, check or change **Gemini chat history**. The gateway reads one boolean, not chat content. A missing flag is unknown, not off. Turning History on can save future prompts, attachments and tool results and restore access for previously connected apps. Turning it off doesn't delete old chats or guarantee zero retention. Manage [Memory in Gemini itself](https://support.google.com/gemini/answer/16598469). The gateway requests that Google disable personal context on each generation; it does not change your account's Memory setting.
 
-| Setting | Admin route suffix | Google preference | Actions |
-|---|---|---|---|
-| Gemini History | `history` | 5 · `bard_activity_enabled` | Check, turn on/off |
-| Experimental Memory preference (not the app switch) | `memory` | 200 · `enable_memory` | Check, set test value |
-| Personal Context | `personal-context` | 77 · `enable_personal_context` | Check only |
-| Personal Context · Gemini | `gemini-context` | 78 · `enable_personal_context_gemini` | Check only |
+Admin session, same-origin and CSRF checks are required. `POST /admin/api/accounts/:id/history` takes `{}` and returns `history.enabled` (boolean or null) and `history.checkedAt`. Wait 30 seconds between reads. `PATCH` requires `{"confirmed":true,"enabled":false}` (or true to enable). Only the History setting is written, with explicit confirmation and read-back. After dispatch, the account's continuation cursors are discarded even if verification fails. Check [Google](https://myactivity.google.com/product/gemini) before retrying a failed update. No automatic writes, retries or preference storage on disk.
 
-**Changes affect the entire Google account.** Check the account before confirming. Turning History on may save future API prompts, attachments and tool results and restore access for previously connected apps. Turning it off can disable features, does not delete old chats and does not guarantee zero retention. The gateway writes only the selected flag, verifies it by reading it back and discards that account’s prefix-cache cursors after a write attempt. If verification fails, check again before retrying: Google may already have applied the change. Use [Gemini History](https://myactivity.google.com/product/gemini) if Google requires additional confirmation. The gateway never accepts consent on your behalf through these controls.
-
-Admin session, same-origin and CSRF checks are required. `POST /admin/api/accounts/:id/:suffix` takes `{}` and returns the named preference with `enabled` (boolean or null) and `checkedAt`. Wait 30 seconds between checks of the same flag. Only `memory` and `history` accept `PATCH` with `{"confirmed":true,"enabled":false}` (or `true` to enable). No automatic writes, retries or storage of preference values on disk.
-
-在「帳戶 → 帳戶詳情 → Gemini 私隱設定」查看或更改對話記錄。**變更會影響整個 Google 帳戶**。開啟後，Google 可能儲存日後經 API 提交的內容；關閉不會刪除舊對話。要確認「記憶」是否開啟，請直接到 Gemini 的「設定 → 個人化智能 → 記憶」查看。
-
-**Advanced: compare Google settings** reads the four flags above without reading chats or saved memories. `enable_memory` is a real account preference, not a simulation. A successful test only confirms that Google returned the requested value. Missing values are not treated as `false`.
-
-「進階：比對 Google 設定」只查詢以上四個欄位，不讀取對話或記憶內容。修改 `enable_memory` 會實際更改 Google 帳戶的設定值。核對成功只代表 Google 傳回了指定的值，並不代表 App 的「記憶」開關已改變。Google 未提供的值不會當作 `false`。
+在「帳戶 → 帳戶詳情」查看或更改 Gemini 對話記錄。這會影響整個 Google 帳戶。開啟後，Google 可能儲存經 API 提交的內容；關閉不會刪除舊對話。記憶功能請到 Gemini App 管理。閘道會在每次生成時要求 Google 停用個人化內容，但不會改動帳戶的記憶設定。
 
 ## Read-only subscription snapshots / 唯讀訂閱快照
 

@@ -1,14 +1,16 @@
 /** Single-source native Gemini App (Nano Banana) image generation & editing runner.
  * Used by both Gateway POST /v1/images/generations (+ /mcp) and standalone mcp-gemini-app.
- * Uses temporaryChat: true (zero leftover conversation history), strict origin allowlist,
+ * Uses temporaryChat: true (no visible chat history), strict origin allowlist,
  * redirect: 'error' (never leaks OAuth Bearer token), separated generation vs download
  * retry boundaries, and bounded magic-byte validation.
  */
-import { parse } from '../../native-wire/protobuf.mjs';
+import { parse, lengthDelimited as message, varintField } from '../../native-wire/protobuf.mjs';
+import { robinUnary } from './native-unary.mjs';
 import {
   decodeClientGenerateResponseFields,
-  decodeGeneratedImagesDetailed,
+  buildRequestMetadata, NATIVE_VERSION,
 } from '../../native-wire/robin-current.mjs';
+import { decodeGeneratedImagesDetailed, imageDownloadTicket } from '../../native-wire/robin-assets.mjs';
 import {
   decodeImageBytes,
   decodeImageDataUrl,
@@ -20,6 +22,7 @@ import { fault } from './oauth-client-defaults.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs';
 import { uploadNativeImages as defaultUploadNativeImages, resolveNativeImageAttachments } from './image-upload.mjs';
 import {
+  autoMediaModel, checkMediaTools,
   consumeNativeMediaTurn,
   DEFAULT_MEDIA_POST_COMPLETE_GRACE_MS,
   DEFAULT_MEDIA_POST_ASSET_IDLE_MS,
@@ -103,41 +106,11 @@ export function resolveImageQualityRouting(quality = 'auto') {
 }
 
 export const IMAGE_GEN_MODEL_SPECS = Object.freeze({
-  'nano-banana': Object.freeze({
-    id: 'nano-banana',
-    routingModel: 'gemini-hydrogen',
-    modeCategory: 1,
-    thinkingLevel: 0,
-    smartModelSelection: false,
-  }),
-  'nano-banana-3': Object.freeze({
-    id: 'nano-banana-3',
-    routingModel: 'gemini-hydrogen',
-    modeCategory: 1,
-    thinkingLevel: 0,
-    smartModelSelection: false,
-  }),
-  'gemini-hydrogen': Object.freeze({
-    id: 'gemini-hydrogen',
-    routingModel: 'gemini-hydrogen',
-    modeCategory: 1,
-    thinkingLevel: 0,
-    smartModelSelection: false,
-  }),
-  'gemini-neon': Object.freeze({
-    id: 'gemini-neon',
-    routingModel: 'gemini-neon',
-    modeCategory: 3,
-    thinkingLevel: 2,
-    smartModelSelection: false,
-  }),
-  'gemini-auto': Object.freeze({
-    id: 'gemini-auto',
-    routingModel: 'gemini-auto',
-    modeCategory: null,
-    thinkingLevel: null,
-    smartModelSelection: true,
-  }),
+  'nano-banana': autoMediaModel('nano-banana', 'gemini-hydrogen'),
+  'nano-banana-3': autoMediaModel('nano-banana-3', 'gemini-hydrogen'),
+  'gemini-hydrogen': autoMediaModel('gemini-hydrogen', 'gemini-hydrogen'),
+  'gemini-neon': autoMediaModel('gemini-neon', 'gemini-neon'),
+  'gemini-auto': autoMediaModel('gemini-auto', 'gemini-auto'),
 });
 
 export const SUPPORTED_IMAGE_GEN_MODELS = Object.freeze(Object.keys(IMAGE_GEN_MODEL_SPECS));
@@ -410,6 +383,34 @@ export function validateGeneratedImageUrl(rawUrl, { allowGgPath = false } = {}) 
   return `https://lh3.googleusercontent.com${fullPath}`;
 }
 
+// ProcessQuery can serve a 1K preview even on Pro. Redeem the same asset's
+// opaque ticket, never regenerate or use an unvalidated alternate URL.
+async function resolveImageDownload(token, ticket, { quality, signal, timeoutMs, connect }) {
+  const request = Buffer.concat([
+    message(1, ticket),
+    message(2, buildRequestMetadata({ clientType: 21, clientVersion: NATIVE_VERSION, uiSource: 1,
+      languageCode: 'en', interfaceLanguageCode: 'en', imageGenerationCapabilities: true })),
+    varintField(3, 1), // isTemporaryChat: match the original image turn
+  ]);
+  let response;
+  try {
+    response = await robinUnary(token, '/assistant.mobile.robin.RobinService/DownloadGeneratedImage', request,
+      { signal, timeoutMs: Math.min(15000, timeoutMs), connect });
+  } catch (err) {
+    if (signal.aborted) throw signal.reason;
+    if (err?.code === 'IMAGE_DOWNLOAD_AUTH_REJECTED') throw fault('GENERATED_IMAGE_DOWNLOAD_AUTH', 502);
+    if (quality === 'auto') return null; // keep the validated preview if the optional RPC is unavailable
+    throw fault('GENERATED_IMAGE_DOWNLOAD_FAILED', 502);
+  }
+  const fields = parse(response.payload);
+  const urls = fields.filter(f => f.number === 1), skipped = fields.filter(f => f.number === 3);
+  if (skipped.length > 1 || skipped.some(f => f.wire !== 0 || f.payload.length !== 1 || f.payload[0] > 1)) throw fault('GENERATED_IMAGE_DOWNLOAD_FAILED', 502);
+  if (skipped[0]?.payload[0] === 1 && quality === 'high') throw fault('IMAGE_UPSCALE_UNAVAILABLE', 502);
+  if (!urls.length && quality === 'auto') return null;
+  if (urls.length !== 1 || urls[0].wire !== 2 || urls[0].payload.length > 2048) throw fault('GENERATED_IMAGE_DOWNLOAD_FAILED', 502);
+  return validateGeneratedImageUrl(urls[0].payload.toString('utf8'));
+}
+
 export async function downloadGeneratedImage(
   rawUrl,
   accessToken,
@@ -418,13 +419,14 @@ export async function downloadGeneratedImage(
     timeoutMs = DEFAULT_GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS,
     maxBytes = MAX_GENERATED_IMAGE_BYTES,
     allowGgPath = false,
+    asset, quality = 'standard', connect,
     fetchImpl = fetch,
   } = {},
 ) {
   if (typeof accessToken !== 'string' || !accessToken || /\s/.test(accessToken)) {
     reject('NATIVE_CREDENTIAL_REQUIRED', 'Missing OAuth access token for generated image download.', 503);
   }
-  const targetUrl = validateGeneratedImageUrl(rawUrl, { allowGgPath });
+  let targetUrl = validateGeneratedImageUrl(rawUrl, { allowGgPath });
   if (signal?.aborted) {
     reject('REQUEST_CANCELLED', 'Image download was cancelled.', 499);
   }
@@ -444,6 +446,13 @@ export async function downloadGeneratedImage(
   let reader = null;
   let completed = false;
   try {
+    const ticket = imageDownloadTicket(asset);
+    if (ticket && !allowGgPath && quality !== 'standard' && Math.max(asset.width || 0, asset.height || 0) < 2048) {
+      const fullSize = await resolveImageDownload(accessToken, ticket, {
+        quality, signal: controller.signal, timeoutMs: boundedTimeoutMs, connect,
+      });
+      if (fullSize) targetUrl = fullSize;
+    }
     response = await fetchWithProxy(
       targetUrl,
       {
@@ -666,6 +675,7 @@ export async function generateNativeImageAsset(
   });
 
   let latestImages = [];
+  let requiresImage = false;
   let latestText = '';
   let attribution = null;
   let modelDisplayName = null;
@@ -736,6 +746,7 @@ export async function generateNativeImageAsset(
         const displayName = extractModelDisplayName(fields);
         if (displayName) modelDisplayName = displayName;
         const detailed = decodeGeneratedImagesDetailed(fields);
+        if (checkMediaTools(fields, 'image_generation', markCommitted, detailed.images.length > 0)) requiresImage = true;
         if (detailed.malformed) hadMalformedFrame = true;
         if (detailed.images.length > 0) {
           latestImages = detailed.images;
@@ -748,7 +759,7 @@ export async function generateNativeImageAsset(
           hasAsset: latestImages.length > 0,
           assetSignature,
           ...(sawTextField ? { hasTerminalText: cleanedText.length > 0 } : {}),
-          hasEvidence: detailed.hasGeneratedImageEvidence === true,
+          hasEvidence: requiresImage || detailed.hasGeneratedImageEvidence === true,
           modelCompleted,
           malformed: hadMalformedFrame,
         };
@@ -778,6 +789,7 @@ export async function generateNativeImageAsset(
   }
 
   if (!latestImages.length) {
+    if (requiresImage) throw ensureCommittedError(fault('UNSUPPORTED_NATIVE_TOOL_REPORT', 502));
     if (hadMalformedFrame) {
       reject(
         'NATIVE_IMAGE_RESPONSE_INVALID',
@@ -870,7 +882,7 @@ export async function runNativeImageGeneration(
     let downloaded;
     try {
       downloaded = await downloadImage(selected.url, accessToken, {
-        signal,
+        asset: selected, quality: normalizedRequest.quality, signal,
         timeoutMs: computeDownloadBudget(),
         maxBytes,
       });
@@ -897,7 +909,7 @@ export async function runNativeImageGeneration(
         diagnostics?.setPhase?.('download');
         try {
           downloaded = await downloadImage(selected.url, freshToken, {
-            signal,
+            asset: selected, quality: normalizedRequest.quality, signal,
             timeoutMs: computeDownloadBudget(),
             maxBytes,
           });

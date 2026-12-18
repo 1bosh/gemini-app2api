@@ -42,10 +42,12 @@ Ordinary chats using **Neon (the default), Carbon or Hydrogen** are not temporar
 Use a **dedicated Google account** for coding agents or a shared gateway. Check **every account** in the pool, including failover accounts. These settings affect the whole account. Available controls vary by account and may be managed by your organization.
 
 1. **Limit saved chats.** At [gemini.google.com](https://gemini.google.com/), check the signed-in account, then go to **Settings → [Gemini History](https://myactivity.google.com/product/gemini) → On → Turn off**. Choose **Turn off**, not **Turn off and delete history**, to keep existing chats. Some integrations may stop working. [Google may still retain data](https://support.google.com/gemini/answer/13278892?hl=en) even when new chats don’t appear in History.
-2. **Limit personalization.** Under **Settings → [Personal Intelligence](https://support.google.com/gemini/answer/16598625?hl=en)**, turn off **Memory** and review **Instructions for Gemini** separately. Disable personal instructions you don’t want applied to API calls. Check Memory in Gemini itself, not the admin panel’s experimental field.
+2. **Limit personalization.** Under **Settings → [Personal Intelligence](https://support.google.com/gemini/answer/16598625?hl=en)**, turn off **Memory** and review **Instructions for Gemini** separately. Disable personal instructions you don’t want applied to API calls.
 3. **Limit app access.** Under **Customize → Connectors**, [disconnect unused apps](https://support.google.com/gemini/answer/13695044?hl=en), especially Gmail, Drive, Calendar and Photos. Only allow trusted callers to use native tools such as YouTube analysis and video generation. Rejecting a tool result cannot undo an action Google already performed.
 
 Keep secrets out of prompts, attachments and tool output. For a gateway, keep Admin private, use a separate API key per trusted client and disable `/mcp` if unused. API keys do not isolate users within a Google account. See [Security](SECURITY.md).
+
+Generation requests ask Gemini to disable personal context without changing your account settings. This does not guarantee isolation. For web search, use `native_search: true` with `model: "gemini-auto"` or omit the model. Explicit model requests still reject an upstream Auto substitution.
 
 ### Path A — Standalone Native Plugins & CLI (No Server Required)
 
@@ -173,8 +175,8 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
 |---|---|---:|---|
 | **`gemini-neon`** | Gemini 4 Neon flagship Pro reasoning & coding (`gemini-argon` aliases here) | `PRO` (`3`) | `256,000` |
 | **`gemini-carbon`** | Gemini 4 Carbon (Gemini app mode 8); available on eligible Google AI Pro and Ultra accounts (excluded on Free and Plus; actual access is account-dependent). The `256,000` value is the same advisory value as Neon (same app path) and has not been needle-tested for Carbon | `ULTRA` (`8`) | `256,000` |
-| **`gemini-hydrogen`** | Gemini 4 Hydrogen low-latency reasoning (~1.7–2.6× faster, lighter quota) | `FAST` (`1`) | `256,000` |
-| **`gemini-flash-lite`** | High-throughput lightweight tasks | `6` | — |
+| **`gemini-hydrogen`** | FAST (Hydrogen or Helium attribution) | `FAST` (`1`) | `256,000` |
+| **`gemini-flash-lite`** | Mode 6 compatibility ID; Google may return Auto | `6` | — |
 
 Empirical `GetUsageInfo` observations on Gemini AI Pro accounts (`neon_pro_policy`; not official Google SLA figures):
 

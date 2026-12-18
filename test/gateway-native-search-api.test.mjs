@@ -238,6 +238,31 @@ for (const api of ["chat", "responses"])
       }
       assert.match(raw, /Final source https/);
     });
+test('Auto Search is explicit or the search default; ordinary model identity cannot silently change', async t => {
+  const f = await setup(t, [frame({ mode: 6, thinking: 1, attribution: 'Used auto model selection' }), end]);
+  for (const api of ['chat', 'responses']) for (const stream of [false,true]) {
+    const r = await f.request(api, body(api,stream,{model:stream?'gemini-auto':undefined, thinking_level:undefined}));
+    const raw = await r.text();
+    assert.equal(r.status,200,raw.slice(0,180));
+    assert.match(raw,/"model":"gemini-auto"/);
+    assert.match(raw,/"googleToolReported":true/);
+    const o=f.seen.at(-1);
+    assert.equal(o.modeCategory,null);assert.equal(o.thinkingLevel,null);
+    assert.equal(o.smartModelSelection,true);assert.equal(o.temporaryChat,true);
+  }
+  const account = f.store.data.accounts[0];
+  const verified = {state:'verified',mode:3,attributionVerified:true,checkedAt:Date.now()};
+  account.providerStates = {'gemini-neon':verified};
+  const mismatch=await f.request('chat',body('chat',false,{model:'gemini-neon'}));
+  assert.equal(mismatch.status,502);assert.equal((await mismatch.json()).error.code,'MODEL_DOWNGRADE_REJECTED');
+  assert.deepEqual(account.providerStates['gemini-neon'],verified);
+  for (const extra of [{tool:'gmail'}, {tool:null}, {mode:0}, {clientExtra:[v(11,1)]}]) {
+    const bad=await setup(t,[frame({mode:6,thinking:1,...extra}),end]);
+    const res=await bad.request('chat',body('chat',false,{model:'gemini-auto'}));
+    assert.equal(res.status,502);assert.doesNotMatch(await res.text(),/Final source/);
+  }
+});
+
 test("native opt-in rejects mixed tools/history, invalid modes/types and oversize before transport", async (t) => {
   const f = await setup(t);
   for (const extra of [

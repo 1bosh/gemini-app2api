@@ -42,10 +42,12 @@
 如果你用 AI 寫程式，或與他人共用閘道，建議使用**專用 Google 帳戶**。如有多個帳戶，請逐一檢查，別漏了備用帳戶。以下設定也會影響你平日使用的 Gemini App。公司或學校帳戶的部分選項可能由管理員控制。
 
 1. **不想保存新對話？** 到 [Gemini 記錄](https://myactivity.google.com/product/gemini) 確認目前登入的帳戶。如果記錄已開啟，請按一下目前的狀態，選擇「關閉」。要保留舊對話，請勿選「關閉並刪除記錄」。部分功能可能會停用。即使看不到新記錄，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
-2. **不想讓過往對話影響回覆？** 在 Gemini 的「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」關閉「記憶」。另請檢查「給 Gemini 的指令」，停用不適用於 API 的個人指令。請以 Gemini App 的「記憶」開關為準，不要依賴管理台的測試值。
+2. **不想讓過往對話影響回覆？** 在 Gemini 的「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」關閉「記憶」。另請檢查「給 Gemini 的指令」，停用不適用於 API 的個人指令。
 3. **不想讓 Gemini 存取私人資料？** 在「自訂 → 連接工具」[移除不需要的連結](https://support.google.com/gemini/answer/13695044?hl=zh-HK)，尤其是 Gmail、雲端硬碟、日曆和相簿。只讓受信任的使用者分析 YouTube 影片或生成影片。即使閘道攔截了回覆，也無法撤銷 Google 已執行的操作。
 
 送出前，請先移除提示詞、附件和工具輸出中的密碼或金鑰。自架閘道時，請勿公開管理台。不用 MCP 就停用 `/mcp`。每個受信任的客戶端應使用獨立的 API 金鑰，但如果共用同一個 Google 帳戶，金鑰不能隔離帳戶內的資料。詳見[安全政策](SECURITY.md)。
+
+每次生成都會要求 Gemini 停用個人化內容，但不會更改帳戶設定，亦不保證完全隔離。網頁搜尋請用 `native_search: true`，並指定 `model: "gemini-auto"` 或省略模型。若指定其他模型而 Google 改用 Auto，閘道仍會拒絕回覆。
 
 ### 路線 A — 獨立原生插件與 CLI（免啟動閘道伺服器）
 
@@ -173,8 +175,8 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
 |---|---|---:|---|
 | **`gemini-neon`** | Gemini 4 Neon 旗艦 Pro 深度推理與開發（`gemini-argon` 自動別名至此） | `PRO` (`3`) | `512,000` |
 | **`gemini-carbon`** | Gemini 4 Carbon（Gemini 應用模式 8）；適用於符合資格的 Google AI Pro / Ultra 帳戶（排除 Free 及 Plus；實際權限視帳戶而定）。`512,000` 與 Neon 為同一建議值（走同一應用路徑），尚未對 Carbon 做過大海撈針測試 | `ULTRA` (`8`) | `512,000` |
-| **`gemini-hydrogen`** | Gemini 4 Hydrogen 低延遲日常推理（快 ~1.7–2.6 倍、更省額度） | `FAST` (`1`) | `512,000` |
-| **`gemini-flash-lite`** | 高吞吐輕量任務 | `6` | — |
+| **`gemini-hydrogen`** | FAST 快速模式（Hydrogen 或 Helium） | `FAST` (`1`) | `256,000` |
+| **`gemini-flash-lite`** | 模式 6 相容名稱，Google 可能使用 Auto | `6` | — |
 
 Gemini AI Pro 帳戶實測 `GetUsageInfo` 參考數據（`neon_pro_policy`，非官方 SLA 承諾）：
 

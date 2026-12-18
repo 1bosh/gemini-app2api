@@ -57,8 +57,8 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
           ]),
         ),
         v(9, 1),
-        str(30, 'Used 4 Hydrogen model'),
-        v(41, 1),
+        str(30, 'Used auto model selection'),
+        v(41, 6),
         v(42, 1),
         m(8, m(2, Buffer.concat([str(1, 'google'), v(3, 4)]))),
       ]),
@@ -172,7 +172,7 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
   assert.equal(lfiBody.result.isError, true);
   assert.match(lfiBody.result.content[0].text, /LOCAL_IMAGE_PATH_DISABLED/);
 
-  // 5. gemini_search routes native_search through Gateway pool using gemini-hydrogen and formats verified Markdown sources
+  // 5. gemini_search routes native_search through Gateway pool using gemini-auto and formats verified Markdown sources
   let seenSearchOpts = null;
   f.app.provider.openTurn = (_token, opts) => {
     seenSearchOpts = opts;
@@ -196,8 +196,11 @@ test('Gateway POST /mcp enforces API key auth, Streamable HTTP lifecycle, LFI bl
   });
   const searchBody = await searchRes.json();
   assert.equal(searchBody.result.isError, undefined, searchBody.result.content?.[0]?.text);
-  assert.equal(seenSearchOpts.modeCategory, 1);
-  assert.equal(seenSearchOpts.thinkingLevel, 1);
+  assert.equal(seenSearchOpts.modeCategory, null);
+  assert.equal(seenSearchOpts.thinkingLevel, null);
+  assert.equal(seenSearchOpts.smartModelSelection, true);
+  assert.equal(seenSearchOpts.temporaryChat, true);
+  assert.equal(searchBody.result._meta.model, 'gemini-auto');
   assert.equal(seenSearchOpts.allowNativeTools, true);
   assert.match(searchBody.result.content[0].text, /Grounded gateway answer\./);
   assert.match(searchBody.result.content[0].text, /### Sources/);

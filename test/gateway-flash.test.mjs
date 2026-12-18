@@ -38,7 +38,8 @@ test('Neon=3/Carbon=8/Hydrogen=1/Lite=6 with temporary gemini-argon alias; retir
   assert.throws(() => normalizeResponsesRequest({ model: HYDROGEN, input: 'Synthetic', native_search: true, thinking_level: 4 }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
   assert.throws(() => normalizeChatRequest({ ...input, model: 'gemini-flash-lite', native_search: true }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
   assert.throws(() => normalizeResponsesRequest({ model: 'gemini-carbon', input: 'Synthetic', native_search: true }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
-  assert.throws(() => normalizeResponsesRequest({ model: 'gemini-auto', input: 'Synthetic', native_search: true }, { allowAutoModel: true }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
+  assert.equal(normalizeResponsesRequest({ model: 'gemini-auto', input: 'Synthetic', native_search: true }).body.model, 'gemini-auto');
+  assert.throws(() => normalizeResponsesRequest({ model: 'gemini-auto', input: 'Synthetic', native_search: false }), { code: 'UNSUPPORTED_MODEL', status: 400 });
   for (const thinking of [0, 1, 2, 3, 4]) {
     const initial = buildConsumerToolInitial({ userText: 'Synthetic', modeCategory: 1, thinkingLevel: thinking });
     const request = only(only(only(initial, 1000).payload, 1001).payload, 1).payload;

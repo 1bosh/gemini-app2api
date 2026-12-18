@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import { parse } from '../../native-wire/protobuf.mjs';
 import {
-  decodeClientGenerateResponseFields,
+  decodeClientGenerateResponseFields, inspectNativeToolReports,
   frameGrpcMessage,
   GrpcMessageReader,
   NATIVE_VERSION,
@@ -88,7 +88,6 @@ export const SUPPORTED_VIDEO_GEN_MODELS = Object.freeze(Object.keys(VIDEO_GEN_MO
 const GET_CONVERSATION_TURN_RPC = '/assistant.mobile.robin.RobinService/GetConversationTurn';
 const ROBIN_ORIGIN = 'https://robinfrontend-pa.googleapis.com';
 const SAFE_VIDEO_FILENAME_RE = /^[A-Za-z0-9._-]{1,120}$/;
-const ALLOWED_VIDEO_TOOL_IDS = new Set(['video_generation', 'veo', 'veo_tool', 'generate_video']);
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
 function isPlainObject(value) {
@@ -133,54 +132,6 @@ function decodeStrictUtf8(buf) {
   } catch {
     return null;
   }
-}
-
-function isThoughtSummaryStatus(statusFields) {
-  const thought = statusFields.find((f) => f.number === 1 && f.wire === 2);
-  if (!thought) return false;
-  const parsed = parseStrict(thought.payload);
-  return !parsed.malformed && parsed.fields.some((f) => f.number === 1 && f.wire === 2);
-}
-
-/** Inspect ClientGenerateResponse typed native-tool status fields (6 = statusUpdate,
- * 8 = finalToolInvocations) to fail closed if upstream invoked a foreign native tool
- * (e.g. Workspace / Gmail / Drive / Google Search / YouTube) during a Veo turn.
- */
-function inspectUnexpectedVideoTools(fields) {
-  let count = 0;
-  for (const status of fields) {
-    if (status.number !== 6 && status.number !== 8) continue;
-    if (status.wire !== 2 || ++count > 256) {
-      return { unexpected: true, malformed: true, toolId: null };
-    }
-    const parsed = parseStrict(status.payload);
-    if (parsed.malformed) {
-      return { unexpected: true, malformed: true, toolId: null };
-    }
-    const processing = parsed.fields.find((f) => f.number === 2);
-    if (!processing) {
-      if (status.number === 8 && !isThoughtSummaryStatus(parsed.fields)) {
-        return { unexpected: true, malformed: false, toolId: 'unknown' };
-      }
-      continue;
-    }
-    if (processing.wire !== 2) {
-      return { unexpected: true, malformed: true, toolId: null };
-    }
-    const toolParsed = parseStrict(processing.payload);
-    if (toolParsed.malformed) {
-      return { unexpected: true, malformed: true, toolId: null };
-    }
-    const idField = toolParsed.fields.find((f) => f.number === 1 && f.wire === 2);
-    if (!idField || idField.payload.length > 128) {
-      return { unexpected: true, malformed: true, toolId: null };
-    }
-    const toolId = decodeStrictUtf8(idField.payload);
-    if (!toolId || !ALLOWED_VIDEO_TOOL_IDS.has(toolId)) {
-      return { unexpected: true, malformed: false, toolId: toolId || 'unknown' };
-    }
-  }
-  return { unexpected: false, malformed: false, toolId: null };
 }
 
 /** Independently parse ClientGenerateResponse turn identifiers (field 2 -> 1: convId, 2: reqId)
@@ -913,11 +864,10 @@ export async function startNativeVideoGeneration(
         }
 
         // 2. Typed native-tool isolation: fail closed if upstream reported a foreign tool.
-        const toolCheck = inspectUnexpectedVideoTools(fields);
-        if (toolCheck.unexpected) {
-          unexpectedToolSeen = toolCheck;
-          hadMalformedFrame = hadMalformedFrame || toolCheck.malformed;
-        }
+        try {
+          if (fields.some(f => f.number === 7) || inspectNativeToolReports(fields, 'video_generation').unexpected) unexpectedToolSeen = true;
+        } catch { unexpectedToolSeen = true; }
+        if (unexpectedToolSeen) markCommitted();
 
         // 3. Best-effort attribution & model display metadata.
         try {
@@ -1211,6 +1161,9 @@ export async function runNativeVideoGeneration(
           throw ensureCommittedError(pollErr);
         }
 
+        if (polled.unexpectedTool) {
+          reject('NATIVE_VIDEO_UNEXPECTED_TOOL', 'Unexpected tool in video polling response.', 502, { generationCommitted: true });
+        }
         if (polled.attribution) attribution = polled.attribution;
         if (polled.modelDisplayName) modelDisplayName = polled.modelDisplayName;
 

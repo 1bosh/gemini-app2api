@@ -54,6 +54,7 @@ const fixed = [
   "src/admin-v2/styles.css",
   "src/admin-v2/logo.png",
   "native-wire/protobuf.mjs",
+  "native-wire/robin-assets.mjs",
   "native-wire/robin-current.mjs",
   "native-wire/robin-video.mjs",
   "native-wire/consumer-tool-codec.mjs",

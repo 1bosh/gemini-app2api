@@ -309,6 +309,17 @@ test('Veo wire codec emits verified mobile MediaGenContext, Auto model ID, compa
   assert.equal(pollDec.attribution, 'Generated with Veo');
 });
 
+test('Veo polling uses saved-response status fields 5 and 6 and withholds links on foreign tools', () => {
+  const status = (n,id) => m(n,m(2,s(1,id)));
+  for(const n of [5,6]) {
+    const response = m(1,m(4,Buffer.concat([status(n,'gmail'),s(17,'private')])));
+    const parsed = decodeConversationTurnVideosDetailed(response);
+    assert.equal(parsed.unexpectedTool,true);assert.doesNotMatch(JSON.stringify(parsed),/private|gmail/);
+  }
+  const valid = m(1,m(4,Buffer.concat([status(5,'veo'),status(5,'veo'),status(6,'veo')])));
+  assert.equal(decodeConversationTurnVideosDetailed(valid).unexpectedTool,undefined);
+});
+
 test('Veo request normalization, strict URL allowlists, thumbnail /gg/ opt-in, container validation, and download error wrapping', async () => {
   const norm = normalizeVideoGenerationRequest({ prompt: 'Drone shot over fjord', aspect_ratio: 'portrait', include_thumbnail: true });
   assert.equal(norm.model, 'veo');

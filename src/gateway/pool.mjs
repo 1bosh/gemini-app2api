@@ -13,7 +13,11 @@ import {
   modelRoutingAllowed,
 } from "./provider-state.mjs";
 import { canonicalModel } from "../openai-contract.mjs";
+
 import { ModelTelemetry } from "./model-telemetry.mjs";
+
+// Auto is an execution route for Search, not an entitlement or an account-test model.
+const isRoutableModel = model => model === 'gemini-auto' || ACCOUNT_MODELS.includes(model);
 
 // Default tier-conservation preference for models supported on lower tiers:
 // consume Free before Plus before Pro/Ultra so scarce paid quotas stay available
@@ -309,12 +313,12 @@ export class AccountPool {
   }
   hasEligibleAccount(model = "gemini-neon", eligibility = undefined) {
     model = canonicalModel(model);
-    if (!ACCOUNT_MODELS.includes(model)) return false;
+    if (!isRoutableModel(model)) return false;
     return this.accounts.list().some(a => this.#isStructurallyEligible(a, model, eligibility));
   }
   available(model = "gemini-neon", eligibility = undefined) {
     model = canonicalModel(model);
-    if (!ACCOUNT_MODELS.includes(model)) return [];
+    if (!isRoutableModel(model)) return [];
     const now = this.now();
     return this.accounts.list().filter(a => this.#isStructurallyEligible(a, model, eligibility) && this.stats(a.id).inFlight < 2 && !this.#isPaced(a.id, model, now));
   }
@@ -482,7 +486,7 @@ export class AccountPool {
       preferTierOrder !== undefined
         ? preferTierOrder
         : defaultPreferTierOrderForModel(model);
-    if (!ACCOUNT_MODELS.includes(model)) {
+    if (!isRoutableModel(model)) {
       reservation?.release();
       throw fault("UNSUPPORTED_MODEL");
     }

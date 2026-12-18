@@ -77,7 +77,7 @@ Optional environment overrides if using your own OAuth desktop client:
 | `gemini-neon` | Gemini Neon | 256,000 | 16,384 | Text, images (PNG/JPEG/WebP/GIF), tools, thinking (`minimal`–`xhigh`); `gemini-argon` temporarily aliases here |
 | `gemini-carbon` | Gemini Carbon | 256,000 | 16,384 | Gemini 4 Carbon (eligible AI Pro / Ultra accounts); text, images (PNG/JPEG/WebP/GIF), tools, thinking (`minimal`–`xhigh`); 256,000 is Neon's advisory value (not needle-tested for Carbon) |
 | `gemini-hydrogen` | Gemini Hydrogen | 256,000 | 16,384 | Text, images (PNG/JPEG/WebP/GIF), tools, thinking (`minimal`–`xhigh`) |
-| `gemini-flash-lite` | Gemini Flash Lite | 128,000 | 8,192 | Text, images (PNG/JPEG/WebP/GIF), tools, thinking (`minimal`–`xhigh`) |
+| `gemini-flash-lite` | Mode 6 (may resolve to Auto) | 128,000 | 8,192 | Text, images (PNG/JPEG/WebP/GIF), tools, thinking (`minimal`–`xhigh`) |
 | `gemini-auto` | Gemini Auto | 128,000 | 8,192 | Smart Model Selection for Free & paid Google accounts (text, images (PNG/JPEG/WebP/GIF), tools) |
 
 > **Image Input Note**: PNG, JPEG, WebP (static), and GIF (`GIF87a`/`GIF89a`) are supported. GIFs are passed through unchanged (animated GIFs rely on upstream first-frame handling; APNG and animated WebP remain unsupported).

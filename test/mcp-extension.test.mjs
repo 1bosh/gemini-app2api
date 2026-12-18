@@ -352,7 +352,7 @@ test('ask_gemini, gemini_search, and gemini_quota work in direct mode and free-t
   assert.equal(seenTurns.at(-1).opts.modeCategory, 3);
   subscriptionRpc = 'GetUserStatus';
 
-  // 4. gemini_search routes native_search=true through gemini-hydrogen (level 1) with allowNativeTools=true and renders verified Markdown sources
+  // 4. gemini_search routes native_search=true through gemini-auto with allowNativeTools=true and renders verified Markdown sources
   tier = 'plus';
   const searchRes = await handlers.callTool('gemini_search', { query: 'latest node lts' });
   assert.equal(searchRes.isError, undefined, searchRes.content?.[0]?.text);
@@ -361,8 +361,10 @@ test('ask_gemini, gemini_search, and gemini_quota work in direct mode and free-t
   assert.match(searchRes.content[0].text, /- \[Example A\]\(https:\/\/example\.com\/a\)/);
   assert.match(searchRes.content[0].text, /- \[Example B\]\(https:\/\/example\.com\/b\)/);
   assert.equal(seenTurns.at(-1).opts.allowNativeTools, true);
-  assert.equal(seenTurns.at(-1).opts.modeCategory, 1);
-  assert.equal(seenTurns.at(-1).opts.thinkingLevel, 1);
+  assert.equal(seenTurns.at(-1).opts.modeCategory, null);
+  assert.equal(seenTurns.at(-1).opts.thinkingLevel, null);
+  assert.equal(seenTurns.at(-1).opts.smartModelSelection, true);
+  assert.equal(seenTurns.at(-1).opts.temporaryChat, true);
 
   // 5. gemini_quota returns formatted subscription + usage rows
   const quotaRes = await handlers.callTool('gemini_quota', {});

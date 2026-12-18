@@ -129,7 +129,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
     },
     {
       name: 'gemini_search',
-      description: 'Google Search-grounded query via Gemini Hydrogen with verified source citations.',
+      description: 'Google Search via Gemini Auto in temporary chat. Requires a verified Google invocation; includes citations when available.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -432,8 +432,7 @@ export function normalizeGeminiSearchArgs(args) {
   if (system.trim()) messages.push({ role: 'system', content: system });
   messages.push({ role: 'user', content: query });
   return {
-    model: 'gemini-hydrogen',
-    thinking_level: 1,
+    model: 'gemini-auto',
     native_search: true,
     messages,
   };

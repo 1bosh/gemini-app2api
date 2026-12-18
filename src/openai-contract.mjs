@@ -19,8 +19,10 @@ const fail = (code, status = 400, param = null) => { throw protocolError(code, s
 export const NATIVE_MODELS = Object.freeze(['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite']);
 // Temporary compatibility alias while clients migrate from retired gemini-argon to gemini-neon (mode 3). Mode 8 is no longer Argon: it is Gemini 4 Carbon.
 export const MODEL_ALIASES = Object.freeze({ 'gemini-argon': 'gemini-neon' });
-// Native ModeCategory wire values: PRO=3 (Gemini 4 Neon), ULTRA=8 (Gemini 4 Carbon, eligible Google AI Pro / Ultra accounts), FAST=1 (Gemini 4 Hydrogen), FLASH_LITE=6. Never auto/Plus.
+// Native ModeCategory wire values: PRO=3 (Gemini 4 Neon), ULTRA=8 (Gemini 4 Carbon, eligible Google AI Pro / Ultra accounts), FAST=1 (Hydrogen/Helium), 6 is the legacy Flash Lite ID, currently also used for Auto.
 export const MODEL_MODES = Object.freeze({ 'gemini-neon': 3, 'gemini-carbon': 8, 'gemini-hydrogen': 1, 'gemini-flash-lite': 6 });
+// FAST (mode 1) has shipped under both identities. The compatibility ID stays stable.
+export const hasHydrogenAttribution = value => typeof value === 'string' && /\b(?:hydrogen|helium)\b/i.test(value);
 // Robin `ClientGenerateRequest` field 31 (`isTemporaryChat = 1`) makes upstream resolve every turn
 // as Auto (mode category 6) and ignore the requested mode, so temporary chat is only valid for
 // Auto-equivalent requests (omitted/smart-selected mode or mode 6). Explicit modes must persist.
@@ -29,6 +31,7 @@ export function temporaryChatForMode(modeCategory) {
   return modeCategory === null || modeCategory === undefined || TEMPORARY_CHAT_MODES.includes(modeCategory);
 }
 export const NATIVE_SEARCH_THINKING_LEVELS = Object.freeze({
+  'gemini-auto': Object.freeze([0, 1, 2]),
   'gemini-neon': Object.freeze([0, 1, 2]),
   'gemini-hydrogen': Object.freeze([0, 1, 2]),
 });
@@ -97,8 +100,8 @@ export const MODEL_SPECS = Object.freeze({
   'gemini-neon': Object.freeze({ name: 'Gemini Neon', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
   // Same advisory window as Neon (same app path); not measured with a needle test for Carbon.
   'gemini-carbon': Object.freeze({ name: 'Gemini Carbon', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
-  'gemini-hydrogen': Object.freeze({ name: 'Gemini Hydrogen', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
-  'gemini-flash-lite': Object.freeze({ name: 'Gemini Flash Lite', contextWindow: 128000, maxTokens: 8192, reasoning: true, advertiseContextWindow: false }),
+  'gemini-hydrogen': Object.freeze({ name: 'Gemini FAST (Hydrogen / Helium)', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
+  'gemini-flash-lite': Object.freeze({ name: 'Gemini Mode 6 (Auto-compatible)', contextWindow: 128000, maxTokens: 8192, reasoning: true, advertiseContextWindow: false }),
   'gemini-auto': Object.freeze({ name: 'Gemini Auto', contextWindow: 128000, maxTokens: 8192, reasoning: false, advertiseContextWindow: false }),
 });
 export function canonicalModel(model) {
@@ -387,10 +390,11 @@ function content(value, { assistant = false, responses = false, user = false, to
   return parts.some(part => part.type === 'image_url' || part.type === 'input_audio' || part.type === 'video_url' || part.type === 'file') ? parts : parts.map(part => part.text).join('');
 }
 function settings(body, { allowAutoModel = false } = {}) {
-  const model = body.model === undefined ? 'gemini-neon' : body.model;
+  const search = body.native_search === true || body.native_search === 'auto';
+  const model = body.model === undefined ? (search ? 'gemini-auto' : 'gemini-neon') : body.model;
   if (typeof model !== 'string') fail('UNSUPPORTED_MODEL', 400, 'model');
   const alias = canonicalModel(model);
-  const allowedModels = allowAutoModel ? [...NATIVE_MODELS, 'gemini-auto'] : NATIVE_MODELS;
+  const allowedModels = allowAutoModel || search ? [...NATIVE_MODELS, 'gemini-auto'] : NATIVE_MODELS;
   if (!allowedModels.includes(alias)) fail('UNSUPPORTED_MODEL', 400, 'model');
   const thinking = thinkingSettings(body);
   if (body.stream !== undefined && typeof body.stream !== 'boolean') fail('INVALID_STREAM', 400, 'stream');

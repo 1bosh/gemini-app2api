@@ -71,12 +71,8 @@ export async function fixture({
   adminPassword = PASSWORD,
   quotaFetch,
   subscriptionFetch,
-  memoryFetch = async () => null,
   historyFetch = async () => null,
-  memoryUpdate = async () => { throw Error('Unexpected preference change in fixture'); },
   historyUpdate = async () => { throw Error('Unexpected history change in fixture'); },
-  personalContextFetch = async () => null,
-  geminiContextFetch = async () => null,
   downloadImages,
   termsAccept = async () => ({ status: "accepted", version: 1, legacyVersion: null, acceptedAt: new Date().toISOString() }),
   routingAccountIds = null,
@@ -130,7 +126,7 @@ export async function fixture({
     // explicitly supply a quota fixture. An empty snapshot means unknown, not0%.
     quotaFetch: quotaFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
     ...(subscriptionFetch ? { subscriptionFetch } : {}),
-    memoryFetch, historyFetch, memoryUpdate, historyUpdate, personalContextFetch, geminiContextFetch,
+    historyFetch, historyUpdate,
     termsAccept,
   });
   const seen = [];

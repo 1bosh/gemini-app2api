@@ -305,7 +305,7 @@ async function api(path, { method = 'GET', data, signal, onResponse } = {}) {
 }
 function expireSession() {
   modelTests.clear(); revealedKeys.clear();
-  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); preferenceChecks.clear(); accountDisclosures.clear();
+  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); historyChecks.clear(); accountDisclosures.clear();
   S.epoch++; S.routeEpoch++; S.authenticated = false; S.csrf = ''; S.overview = null; S.accounts = null; S.keys = null; S.settings = null; S.draft = null; S.diagnostics = null; S.configCopied = false; S.lastInspectedRequestId = ''; S.folds = {}; S.deepLink = {}; S.accountNotice = '';
   S.accountQuery = ''; S.accountStatus = ''; S.accountAttention = false; S.accountCategory = ''; S.accountQuickFilter = ''; S.selectedAccountId = ''; S.pendingAccountLookup = ''; closeAccountDrawer(false);
   S.loginAcceptTerms = false;
@@ -872,88 +872,47 @@ async function refreshAccountQuota(account) {
     }
   }
 }
-const preferenceChecks = new Map();
-const preferenceKinds = ['history', 'memory', 'personal-context', 'gemini-context'];
-const preferenceState = (id, kind) => preferenceChecks.get(kind + ':' + id);
+const historyChecks = new Map();
 function accountPrivacyView(a) {
-  const blocked = quotaRefreshBlockReason(a);
-  const pending = preferenceKinds.some(kind => preferenceState(a.id, kind)?.pending);
-  const historyOff = !blocked && preferenceState(a.id, 'history')?.enabled === false;
-  const checkAll = () => Promise.all(preferenceKinds.map(kind => requestPreference(a.id, kind)));
-  return el('section', { class: 'drawer-section', 'data-account-privacy': a.id },
-    el('h3', { class: 'drawer-section-title' }, L('Gemini privacy settings', 'Gemini 私隱設定', 'Gemini 隐私设置')),
-    el('p', { class: 'help' }, blocked || L('Checks read settings only, not your conversations.', '只會查看設定，不會讀取對話內容。', '只查看设置，不读取对话内容。')),
-    accountPreferenceView(a, 'history', blocked, pending),
-    el('div', { class: 'privacy-memory' },
-      el('strong', {}, L('Memory in the Gemini app', 'Gemini App 的記憶功能', 'Gemini 应用的记忆功能')),
-      el('p', { class: 'help' }, L('This panel cannot tell whether Memory is on in the app. Check Settings → Personal Intelligence → Memory in Gemini.', '這裡無法確認記憶功能是否已開啟。請在 Gemini 的「設定 → 個人化智能 → 記憶」查看。', '这里无法确认记忆功能是否已开启。请在 Gemini 的“设置 → 个性化智能服务 → 记忆”中查看。')),
-      historyOff && el('p', { class: 'help', 'data-history-warning': '' }, L('History is off. Turning it on alone may not enable Memory.', '你已關閉對話記錄。即使重新開啟，記憶功能也不一定會啟用。', '对话历史记录已关闭。即使重新开启，记忆功能也不一定会启用。'))),
-    accountDisclosure('privacy', a.id, L('Advanced: compare Google settings', '進階：比對 Google 設定', '高级：对比 Google 设置'),
-      el('div', { class: 'privacy-comparison' },
-        el('p', { class: 'help' }, L('These are values returned by Google, not the app’s switch positions. Compare them before and after a change in Gemini.', '以下是 Google 傳回的設定值，不代表 App 開關的實際狀態。你可以在 Gemini 更改設定前後，比較這些數值。', '以下是 Google 返回的设置值，不代表应用中开关的实际状态。你可以在 Gemini 中更改设置前后，对比这些数值。')),
-        btn(L('Check all settings, including History', '查詢全部設定（包括對話記錄）', '查询全部设置（包括对话历史记录）'), checkAll, { class: 'compact quiet', 'data-action': 'check-privacy', 'data-id': a.id, disabled: Boolean(blocked || pending) }),
-        preferenceKinds.filter(kind => kind !== 'history').map(kind => accountPreferenceView(a, kind, blocked, pending)))));
-}
-const preferenceFields = {
-  memory: '200 · enable_memory',
-  'personal-context': '77 · enable_personal_context',
-  'gemini-context': '78 · enable_personal_context_gemini',
-};
-function accountPreferenceView(a, kind, blocked, pending) {
-  const memory = kind === 'memory', history = kind === 'history';
-  const check = preferenceState(a.id, kind);
+  const blocked = quotaRefreshBlockReason(a), check = historyChecks.get(a.id);
   const enabled = blocked ? null : check?.enabled;
-  const known = typeof enabled === 'boolean';
   const label = check?.pending ? L('Checking…', '查詢中…', '查询中…')
     : !check || blocked ? L('Not checked', '尚未查詢', '尚未查询')
-    : !known ? t('unknown') : !history ? String(enabled)
-    : enabled ? L('On', '已開啟', '已开启') : L('Off', '已關閉', '已关闭');
-  const title = history ? L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录') : preferenceFields[kind];
-  const action = history ? L('Check history setting', '查看記錄設定', '查看历史记录设置') : L('Check value', '查詢', '查询');
-  const toggle = memory ? (enabled ? L('Set to false', '設為 false', '设为 false') : L('Set to true', '設為 true', '设为 true'))
-    : enabled ? L('Turn off history', '關閉對話記錄', '关闭历史记录') : L('Turn on history', '開啟對話記錄', '开启历史记录');
-  const hint = check?.throttled ? L('Wait 30 seconds between checks. The displayed value has not been refreshed.', '每隔 30 秒可查詢一次。目前顯示的值尚未更新。', '每隔 30 秒可查询一次。当前显示的值尚未更新。')
-    : check?.unconfirmed ? L('Change not verified. Check again before retrying.', '無法確認 Google 是否已儲存變更。請先重新查詢，再決定是否重試。', '无法确认 Google 是否已保存更改。请先重新查询，再决定是否重试。')
-    : check?.failed ? L('Could not check this setting.', '暫時無法取得設定，請稍後再試。', '暂时无法获取设置，请稍后重试。')
-    : check?.checkedAt && !known ? L('Google did not report this setting.', 'Google 沒有提供這項設定的狀態。', 'Google 未提供这项设置的状态。')
-    : memory ? L('Test only. Changing this value may leave Memory off in the app.', '只供測試。即使設為 true，App 的記憶功能仍可能關閉。', '仅供测试。即使设为 true，应用的记忆功能仍可能关闭。')
-    : history ? L('Controls whether new chats appear in this Google account’s history.', '決定新對話會否出現在這個 Google 帳戶的記錄中。', '决定新对话是否出现在该 Google 账户的历史记录中。')
-    : L('Read only', '只供查看', '仅供查看');
-  return el('section', { class: 'account-subscription', ['data-' + kind]: a.id },
-    el('div', { class: 'subscription-summary' }, history ? el('strong', {}, title) : mono(title), badge(label, '', false, { ['data-' + kind + '-status']: '' }),
-      btn(action, () => requestPreference(a.id, kind), { class: 'compact quiet', 'data-action': 'check-' + kind, 'data-id': a.id, disabled: Boolean(blocked || pending), 'aria-label': history ? action : action + ' · ' + title }),
-      (memory || history) && known && btn(toggle, () => confirmPreferenceChange(a, kind, !enabled), { class: 'compact', 'data-action': 'toggle-' + kind, 'data-id': a.id, disabled: pending })),
-    el('div', { class: 'subscription-meta help', role: 'status' },
-      hint, history && el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage history on Google', '到 Google 管理對話記錄', '前往 Google 管理历史记录')),
+    : enabled == null ? t('unknown') : enabled ? L('On', '已開啟', '已开启') : L('Off', '已關閉', '已关闭');
+  const hint = check?.throttled ? L('Wait 30 seconds between checks.', '每隔 30 秒可查詢一次。', '每隔 30 秒可查询一次。')
+    : check?.unconfirmed ? L('Change not verified. Check again before retrying.', '未能確認變更，請先重新查詢。', '未能确认更改，请先重新查询。')
+    : check?.failed ? L('Could not check this setting.', '暫時無法取得設定。', '暂时无法获取设置。')
+    : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 沒有提供這項設定的狀態。', 'Google 未提供这项设置的状态。')
+    : L('Controls whether new chats appear in your Google account. Manage Memory separately in Gemini.', '決定新對話會否在 Google 帳戶中顯示。記憶功能請到 Gemini App 管理。', '决定新对话是否显示在 Google 账户中。请在 Gemini 应用中单独管理记忆功能。');
+  return el('section', { class: 'account-subscription', 'data-history': a.id },
+    el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录')), badge(label, '', false, { 'data-history-status': '' }),
+      btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending) }),
+      typeof enabled === 'boolean' && btn(enabled ? L('Turn off history', '關閉對話記錄', '关闭历史记录') : L('Turn on history', '開啟對話記錄', '开启历史记录'), () => confirmHistoryChange(a, !enabled), { class: 'compact', 'data-action': 'toggle-history', 'data-id': a.id })),
+    el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
+      el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage on Google', '到 Google 管理對話記錄', '前往 Google 管理历史记录')),
       !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(check.checkedAt))));
 }
-function confirmPreferenceChange(a, kind, enabled) {
-  const history = kind === 'history';
-  const title = history ? (enabled ? L('Turn on Gemini chat history?', '開啟 Gemini 對話記錄？', '开启 Gemini 对话历史记录？') : L('Turn off Gemini chat history?', '關閉 Gemini 對話記錄？', '关闭 Gemini 对话历史记录？'))
-    : L('Set enable_memory to ' + enabled + '?', '將 enable_memory 設為 ' + enabled + '？', '将 enable_memory 设为 ' + enabled + '？');
-  const description = history ? (enabled
-    ? L('This affects the entire Google account. New chats, API prompts, attachments and tool results may be saved. Previously connected apps may regain access.', '這會影響整個 Google 帳戶。Google 可能儲存新對話、經 API 提交的內容、附件和工具結果。曾經連結的應用程式也可能重新取得存取權。', '这会影响整个 Google 账户。Google 可能保存新对话、通过 API 提交的内容、附件和工具结果。之前关联的应用也可能重新获得访问权限。')
-    : L('This affects the entire Google account. It does not delete existing chats. Some connected apps may stop working. Google may still retain data.', '這會影響整個 Google 帳戶，不會刪除舊對話。部分已連結的應用程式可能無法使用，Google 仍可能保留資料。', '这会影响整个 Google 账户，不会删除已有对话。部分已关联的应用可能无法使用，Google 仍可能保留数据。'))
-    : L('This changes a setting for the entire Google account. It may not change the Memory switch in Gemini. It does not delete chats or saved memories.', '這會更改整個 Google 帳戶的設定，但不一定會改變 Gemini App 的「記憶」開關。此操作不會刪除對話或已儲存的記憶。', '这会更改整个 Google 账户的设置，但不一定会改变 Gemini 应用的“记忆”开关。此操作不会删除对话或已保存的记忆。');
-  const submit = history ? (enabled ? L('Turn on history', '開啟對話記錄', '开启历史记录') : L('Turn off history', '關閉對話記錄', '关闭历史记录')) : L('Save test value', '儲存測試值', '保存测试值');
-  confirmDialog(title, description, accountDisplayName(a) + ' · ' + a.id, () => requestPreference(a.id, kind, enabled), submit, true);
+function confirmHistoryChange(a, enabled) {
+  const title = enabled ? L('Turn on Gemini chat history?', '開啟 Gemini 對話記錄？', '开启 Gemini 对话历史记录？') : L('Turn off Gemini chat history?', '關閉 Gemini 對話記錄？', '关闭 Gemini 对话历史记录？');
+  const description = enabled
+    ? L('This affects the entire Google account. New chats, API prompts, attachments and tool results may be saved. Previously connected apps may regain access.', '這會影響整個 Google 帳戶。Google 可能儲存新對話、API 內容、附件和工具結果。曾經連結的應用程式也可能重新取得存取權。', '这会影响整个 Google 账户。Google 可能保存新对话、API 内容、附件和工具结果。之前关联的应用也可能重新获得访问权限。')
+    : L('This affects the entire Google account. It does not delete existing chats. Some connected apps may stop working. Google may still retain data.', '這會影響整個 Google 帳戶，不會刪除舊對話。部分已連結的應用程式可能無法使用，Google 仍可能保留資料。', '这会影响整个 Google 账户，不会删除已有对话。部分已关联的应用可能无法使用，Google 仍可能保留数据。');
+  confirmDialog(title, description, accountDisplayName(a) + ' · ' + a.id, () => requestHistory(a.id, enabled), enabled ? L('Turn on history', '開啟對話記錄', '开启历史记录') : L('Turn off history', '關閉對話記錄', '关闭历史记录'), true);
 }
-async function requestPreference(id, kind, enabled) {
+async function requestHistory(id, enabled) {
   if (DEMO) { toast(L('Synthetic preview only. No Google request sent.', '僅為合成預覽，沒有發送 Google 請求。')); return; }
-  const key = kind + ':' + id, previous = preferenceChecks.get(key);
+  const previous = historyChecks.get(id);
   if (previous?.pending) return;
-  const write = (kind === 'memory' || kind === 'history') && typeof enabled === 'boolean';
+  const write = typeof enabled === 'boolean';
   const epoch = S.epoch, check = { pending: true };
-  preferenceChecks.set(key, check); render();
+  historyChecks.set(id, check); render();
   try {
     const options = write ? { method: 'PATCH', data: { enabled, confirmed: true } } : { method: 'POST', data: {} };
-    const result = (await api('/accounts/' + encodeURIComponent(id) + '/' + kind, options))[kind];
+    const { history: result } = await api('/accounts/' + encodeURIComponent(id) + '/history', options);
     if (write && result?.enabled !== enabled) throw { code: 'INVALID_RESPONSE' };
     check.enabled = result.enabled;
     check.checkedAt = result.checkedAt;
-    if (write && S.epoch === epoch) toast(kind === 'memory'
-      ? L('Google returned enable_memory = ', 'Google 傳回 enable_memory = ', 'Google 返回 enable_memory = ') + enabled
-      : L('Chat history setting updated.', '已更新對話記錄設定。', '已更新对话历史记录设置。'));
+    if (write && S.epoch === epoch) toast(L('Chat history setting updated.', '已更新對話記錄設定。', '已更新对话历史记录设置。'));
   } catch (error) {
     check.throttled = !write && error?.code?.endsWith('_CHECK_THROTTLED');
     if (check.throttled && previous) Object.assign(check, { enabled: previous.enabled, checkedAt: previous.checkedAt });
@@ -964,7 +923,7 @@ async function requestPreference(id, kind, enabled) {
     if (S.epoch === epoch && S.authenticated && S.selectedAccountId === id) {
       const refocus = document.activeElement === $('account-drawer');
       render();
-      if (refocus) $('account-drawer')?.querySelector('[data-action="check-' + kind + '"]')?.focus({ preventScroll: true });
+      if (refocus) $('account-drawer')?.querySelector('[data-action="check-history"]')?.focus({ preventScroll: true });
     }
   }
 }

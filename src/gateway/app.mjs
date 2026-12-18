@@ -846,7 +846,9 @@ export function createGateway({
           const failure = { accountId: acc, status: Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 502,
             code: errorPayload(error).error.code, ...(evidence ? { nativeEvidence: evidence } : {}) };
           providerFailures.push(failure);
-          if (evidence) try {
+          // Temporary Search can resolve to Auto even when ordinary explicit chat
+          // works. Keep its evidence on the request, not as an entitlement failure.
+          if (evidence && !(canonical.native_search && failure.code === 'MODEL_DOWNGRADE_REJECTED')) try {
             accounts.recordUpstreamError(acc, { at: Date.now(), status: failure.status, code: failure.code,
               model: canonical.model, nativeEvidence: evidence });
           } catch { /* Diagnostic persistence must not replace the provider error. */ }
@@ -1642,8 +1644,8 @@ export function createGateway({
           if (!protocol.NATIVE_MODELS.includes(model)) throw fault("UNSUPPORTED_MODEL");
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
-        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|memory|history|personal-context|gemini-context|quota)$/);
-        const updatePreference = req.method === 'PATCH' && ['memory', 'history'].includes(accountLookup?.[2]);
+        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|history|quota)$/);
+        const updatePreference = req.method === 'PATCH' && accountLookup?.[2] === 'history';
         if (accountLookup && (req.method === 'POST' || updatePreference)) {
           const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
@@ -1658,7 +1660,7 @@ export function createGateway({
             if (updatePreference) {
               let dispatched = false;
               try {
-                const result = await accounts.updatePreference(id, kind, {
+                const result = await accounts.updateHistory(id, {
                   ...options, enabled: body.enabled, confirmed: body.confirmed,
                   onDispatch: () => { dispatched = true; },
                 });
@@ -1674,7 +1676,7 @@ export function createGateway({
             }
             const result = kind === 'subscription' ? await accounts.refreshSubscription(id, options)
               : kind === 'quota' ? await accounts.refreshQuota(id, options)
-              : await accounts.checkPreference(id, kind, options);
+              : await accounts.checkHistory(id, options);
             auditEvent(`${kind}.${kind === 'subscription' || kind === 'quota' ? 'refresh' : 'check'}`, id);
             return json(res, { [kind]: result });
           } finally {

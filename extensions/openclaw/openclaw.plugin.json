@@ -57,7 +57,7 @@
           },
           {
             "id": "gemini-hydrogen",
-            "name": "Gemini Hydrogen",
+            "name": "Gemini FAST (Hydrogen / Helium)",
             "reasoning": true,
             "input": ["text", "image"],
             "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
@@ -66,7 +66,7 @@
           },
           {
             "id": "gemini-flash-lite",
-            "name": "Gemini Flash Lite",
+            "name": "Gemini Mode 6 (Auto-compatible)",
             "reasoning": true,
             "input": ["text", "image"],
             "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
