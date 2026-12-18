@@ -16,13 +16,13 @@ import { toResponsesUsage } from './openai-usage.mjs';
 
 export const CANONICAL_BUILT = Symbol('canonicalBuilt');
 const fail = (code, status = 400, param = null) => { throw protocolError(code, status, param); };
-export const NATIVE_MODELS = Object.freeze(['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite']);
-// Temporary compatibility alias while clients migrate from retired gemini-argon to gemini-neon (mode 3). Mode 8 is no longer Argon: it is Gemini 4 Carbon.
-export const MODEL_ALIASES = Object.freeze({ 'gemini-argon': 'gemini-neon' });
+export const NATIVE_MODELS = Object.freeze(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite']);
+// Resolve retired IDs before routing, caching and verification. Publish one ID per mode.
+export const MODEL_ALIASES = Object.freeze({ 'gemini-argon': 'gemini-neon', 'gemini-hydrogen': 'gemini-helium' });
 // Native ModeCategory wire values: PRO=3 (Gemini 4 Neon), ULTRA=8 (Gemini 4 Carbon, eligible Google AI Pro / Ultra accounts), FAST=1 (Hydrogen/Helium), 6 is the legacy Flash Lite ID, currently also used for Auto.
-export const MODEL_MODES = Object.freeze({ 'gemini-neon': 3, 'gemini-carbon': 8, 'gemini-hydrogen': 1, 'gemini-flash-lite': 6 });
-// FAST (mode 1) has shipped under both identities. The compatibility ID stays stable.
-export const hasHydrogenAttribution = value => typeof value === 'string' && /\b(?:hydrogen|helium)\b/i.test(value);
+export const MODEL_MODES = Object.freeze({ 'gemini-neon': 3, 'gemini-carbon': 8, 'gemini-helium': 1, 'gemini-flash-lite': 6 });
+// FAST (mode 1) has shipped under both identities during the Helium rollout.
+export const hasFastAttribution = value => typeof value === 'string' && /\b(?:hydrogen|helium)\b/i.test(value);
 // Robin `ClientGenerateRequest` field 31 (`isTemporaryChat = 1`) makes upstream resolve every turn
 // as Auto (mode category 6) and ignore the requested mode, so temporary chat is only valid for
 // Auto-equivalent requests (omitted/smart-selected mode or mode 6). Explicit modes must persist.
@@ -33,11 +33,11 @@ export function temporaryChatForMode(modeCategory) {
 export const NATIVE_SEARCH_THINKING_LEVELS = Object.freeze({
   'gemini-auto': Object.freeze([0, 1, 2]),
   'gemini-neon': Object.freeze([0, 1, 2]),
-  'gemini-hydrogen': Object.freeze([0, 1, 2]),
+  'gemini-helium': Object.freeze([0, 1, 2]),
 });
 export const NATIVE_YOUTUBE_THINKING_LEVELS = Object.freeze({
   'gemini-neon': Object.freeze([2]),
-  'gemini-hydrogen': Object.freeze([0, 1, 2]),
+  'gemini-helium': Object.freeze([0, 1, 2]),
 });
 export function isNativeSearchModeAllowed(model, thinkingLevel) {
   return typeof model === 'string' && Object.hasOwn(NATIVE_SEARCH_THINKING_LEVELS, model) && NATIVE_SEARCH_THINKING_LEVELS[model].includes(thinkingLevel);
@@ -47,8 +47,8 @@ export function isNativeYoutubeModeAllowed(model, thinkingLevel) {
 }
 export function isNativeToolThinkingPromotionAllowed(toolMode, model, thinkingLevel) {
   if (thinkingLevel !== 0) return false;
-  if (toolMode === 'youtube_tool') return model === 'gemini-hydrogen';
-  if (toolMode === 'google') return model === 'gemini-hydrogen' || model === 'gemini-neon';
+  if (toolMode === 'youtube_tool') return model === 'gemini-helium';
+  if (toolMode === 'google') return model === 'gemini-helium' || model === 'gemini-neon';
   return false;
 }
 const PUBLIC_YOUTUBE_HOSTS = new Set([
@@ -100,7 +100,7 @@ export const MODEL_SPECS = Object.freeze({
   'gemini-neon': Object.freeze({ name: 'Gemini Neon', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
   // Same advisory window as Neon (same app path); not measured with a needle test for Carbon.
   'gemini-carbon': Object.freeze({ name: 'Gemini Carbon', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
-  'gemini-hydrogen': Object.freeze({ name: 'Gemini FAST (Hydrogen / Helium)', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
+  'gemini-helium': Object.freeze({ name: 'Gemini Helium', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
   'gemini-flash-lite': Object.freeze({ name: 'Gemini Mode 6 (Auto-compatible)', contextWindow: 128000, maxTokens: 8192, reasoning: true, advertiseContextWindow: false }),
   'gemini-auto': Object.freeze({ name: 'Gemini Auto', contextWindow: 128000, maxTokens: 8192, reasoning: false, advertiseContextWindow: false }),
 });

@@ -949,6 +949,36 @@ button.terms-help {
 .form-grid label { min-width: 0; }
 .help { display: block; color: var(--muted); font-weight: 400; margin-top: 0; }
 
+/* Account-wide privacy controls stay outside the filtered list. */
+.privacy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 15px 18px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--teal) 32%, var(--border));
+  background: color-mix(in srgb, var(--teal) 5%, var(--surface));
+}
+.privacy-copy { display: grid; gap: 5px; flex: 1 1 340px; min-width: 0; }
+.privacy-title, .privacy-actions, .account-status-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.privacy-title { font-size: 14px; }
+.privacy-copy .help, .privacy-progress { margin: 0; font-size: 12px; }
+.privacy-progress { color: var(--text); font-variant-numeric: tabular-nums; }
+.privacy-actions .primary { min-height: 42px; padding: 10px 18px; font-weight: 640; }
+.history-targets { max-height: 34vh; overflow: auto; margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.account-status-strip { gap: 4px; }
+button.history-chip { min-height: 22px; padding: 2px 6px; font-size: 11px; border-radius: 6px; font-weight: 600; }
+button.history-chip[data-history-state=on] { color: var(--amber); background: var(--amber-bg); }
+button.history-chip[data-history-state=off] { color: var(--teal); background: var(--teal-bg); }
+@media (max-width: 740px) {
+  .privacy-bar { padding: 12px; }
+  .privacy-actions { width: 100%; }
+  .privacy-actions .primary { flex: 1 1 auto; min-height: 44px; }
+  button.history-chip { min-height: 28px; }
+}
+
 /* Accounts Command Bar — Unified Status + Quick Filter Pills + Filter Deck */
 .accounts-command {
   background: var(--surface);
@@ -2672,6 +2702,12 @@ dialog details > summary { cursor: pointer; min-height: 36px; display: list-item
 
 @media (max-width: 480px) {
   .pulse-grid { grid-template-columns: minmax(0,1fr); }
+  [data-page=accounts] .pulse-grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+  [data-page=accounts] .pulse-card { min-height: 0; padding: 10px; gap: 4px; }
+  [data-page=accounts] .pulse-head > :nth-child(2), [data-page=accounts] .pulse-card .spark-bars { display: none; }
+  [data-page=accounts] .pulse-main { flex-wrap: wrap; gap: 4px; }
+  [data-page=accounts] .pulse-value { font-size: 19px; }
+  [data-page=accounts] .pulse-sub { white-space: normal; font-size: 11px; }
   .telemetry-stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
 }
 

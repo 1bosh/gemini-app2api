@@ -273,14 +273,14 @@ test("ModelTelemetry measures outputBytes, classifies errors, bounds accounts, a
     Buffer.byteLength(JSON.stringify(sampleResult.calls[0]));
   assert.equal(measureOutputBytes(sampleResult), expectedBytes);
 
-  telemetry.start("acc-1", "gemini-hydrogen", { isRetry: false });
-  assert.equal(telemetry.account("acc-1")["gemini-hydrogen"].inFlight, 1);
-  telemetry.succeed("acc-1", "gemini-hydrogen", sampleResult);
+  telemetry.start("acc-1", "gemini-helium", { isRetry: false });
+  assert.equal(telemetry.account("acc-1")["gemini-helium"].inFlight, 1);
+  telemetry.succeed("acc-1", "gemini-helium", sampleResult);
 
-  telemetry.start("acc-1", "gemini-hydrogen", { isRetry: true });
+  telemetry.start("acc-1", "gemini-helium", { isRetry: true });
   telemetry.fail(
     "acc-1",
-    "gemini-hydrogen",
+    "gemini-helium",
     Object.assign(new Error("DO_NOT_RETAIN_THIS_SECRET_TEXT"), {
       code: "NATIVE_SOFT_ERROR_RESPONSE",
       status: 502,
@@ -290,7 +290,7 @@ test("ModelTelemetry measures outputBytes, classifies errors, bounds accounts, a
 
   const partialBytes =
     Buffer.byteLength("partial") + Buffer.byteLength(JSON.stringify({ name: "c" }));
-  const acc1 = telemetry.account("acc-1")["gemini-hydrogen"];
+  const acc1 = telemetry.account("acc-1")["gemini-helium"];
   assert.equal(acc1.requests, 2);
   assert.equal(acc1.successes, 1);
   assert.equal(acc1.failures, 1);
@@ -357,7 +357,7 @@ test("AccountPool tracks run(), retry failovers, runTest(), and forgetAccount cl
     allowAutomaticRecovery: true,
   });
 
-  await pool.run({ owner: "tester", model: "gemini-hydrogen" }, async (accountId) => {
+  await pool.run({ owner: "tester", model: "gemini-helium" }, async (accountId) => {
     if (accountId === "acc-a") {
       throw Object.assign(new Error("transient fail"), {
         code: "UPSTREAM_UNAVAILABLE",
@@ -385,12 +385,12 @@ test("AccountPool tracks run(), retry failovers, runTest(), and forgetAccount cl
   const beforeForget = pool.snapshotAccounts();
   const accA = beforeForget.find((a) => a.id === "acc-a");
   const accB = beforeForget.find((a) => a.id === "acc-b");
-  assert.equal(accA.modelTelemetry["gemini-hydrogen"].failures, 1);
-  assert.equal(accA.modelTelemetry["gemini-hydrogen"].errorCounts.transient, 1);
+  assert.equal(accA.modelTelemetry["gemini-helium"].failures, 1);
+  assert.equal(accA.modelTelemetry["gemini-helium"].errorCounts.transient, 1);
   assert.equal(accA.modelTelemetry["gemini-flash-lite"].successes, 1);
-  assert.equal(accB.modelTelemetry["gemini-hydrogen"].retries, 1);
-  assert.equal(accB.modelTelemetry["gemini-hydrogen"].successes, 1);
-  assert.equal(accB.modelTelemetry["gemini-hydrogen"].outputBytes, Buffer.byteLength("recovered"));
+  assert.equal(accB.modelTelemetry["gemini-helium"].retries, 1);
+  assert.equal(accB.modelTelemetry["gemini-helium"].successes, 1);
+  assert.equal(accB.modelTelemetry["gemini-helium"].outputBytes, Buffer.byteLength("recovered"));
   assert.equal(pool.modelTelemetry().byModel["gemini-neon"].softErrors, 1);
 
   list = list.filter((a) => a.id !== "acc-b");
@@ -398,8 +398,8 @@ test("AccountPool tracks run(), retry failovers, runTest(), and forgetAccount cl
   // Re-adding the same ID observes clean per-account telemetry while gateway-wide totals remain intact.
   list.push({ id: "acc-b", enabled: true, status: "ready", authenticationStatus: "signed_in" });
   const accBAgain = pool.snapshotAccounts().find((a) => a.id === "acc-b");
-  assert.equal(accBAgain.modelTelemetry["gemini-hydrogen"].requests, 0);
-  const globalHydrogen = pool.modelTelemetry().byModel["gemini-hydrogen"];
+  assert.equal(accBAgain.modelTelemetry["gemini-helium"].requests, 0);
+  const globalHydrogen = pool.modelTelemetry().byModel["gemini-helium"];
   assert.equal(globalHydrogen.requests, 2);
   assert.equal(globalHydrogen.successes, 1);
   assert.equal(globalHydrogen.failures, 1);
@@ -435,7 +435,7 @@ test("gateway overview and diagnostics expose zero-text modelTelemetry across re
   const res = await f.api("/v1/chat/completions", {
     method: "POST",
     body: {
-      model: "gemini-hydrogen",
+      model: "gemini-helium",
       messages: [{ role: "user", content: "SYNTHETIC_PRIVATE_USER_PROMPT" }],
     },
   });
@@ -445,7 +445,7 @@ test("gateway overview and diagnostics expose zero-text modelTelemetry across re
   const softRes = await f.api("/v1/chat/completions", {
     method: "POST",
     body: {
-      model: "gemini-hydrogen",
+      model: "gemini-helium",
       messages: [{ role: "user", content: "SYNTHETIC_PRIVATE_USER_PROMPT_2" }],
     },
   });
@@ -459,7 +459,7 @@ test("gateway overview and diagnostics expose zero-text modelTelemetry across re
     const serialized = JSON.stringify(payload.modelTelemetry);
     assert.doesNotMatch(serialized, /SYNTHETIC_PRIVATE_USER_PROMPT|SECRET_SYNTHETIC_ASSISTANT_TEXT|SECRET_ARG|SYNTHETIC_SOFT_ERROR_BODY/);
     assert.equal(payload.modelTelemetry.zeroPromptLogging, true);
-    const hydrogen = payload.modelTelemetry.byModel["gemini-hydrogen"];
+    const hydrogen = payload.modelTelemetry.byModel["gemini-helium"];
     assert.equal(hydrogen.requests, 3);
     assert.equal(hydrogen.successes, 1);
     assert.equal(hydrogen.failures, 2);
@@ -475,7 +475,7 @@ test("gateway overview and diagnostics expose zero-text modelTelemetry across re
     assert.equal(hydrogen.outputBytes, expectedBytes);
   }
   const perAccountSum = overview.accounts.reduce(
-    (sum, a) => sum + (a.modelTelemetry?.["gemini-hydrogen"]?.requests || 0),
+    (sum, a) => sum + (a.modelTelemetry?.["gemini-helium"]?.requests || 0),
     0,
   );
   assert.equal(perAccountSum, 3);

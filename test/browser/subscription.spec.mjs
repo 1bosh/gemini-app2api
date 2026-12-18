@@ -37,6 +37,57 @@ for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History is confirmed and veri
   } finally { await f.close(); }
 });
 
+test('Accounts checks status automatically; bulk History changes require explicit per-list confirmation', async ({ page }) => {
+  const writes = [], reads = [], plans = [];
+  const values = new Map([['acc-0', true], ['acc-1', true], ['acc-2', false], ['acc-3', null]]);
+  let inFlight = 0, peak = 0;
+  const f = await fixture({ adminPassword: '', accountCount: 6,
+    routingAccountIds: ['acc-0','acc-1','acc-2','acc-3','acc-4'],
+    subscriptionFetch: async id => { plans.push(id); return { payload: snapshot() }; },
+    historyFetch: async id => {
+      inFlight++; peak = Math.max(inFlight, peak); reads.push(id);
+      await new Promise(resolve => setTimeout(resolve, 15)); inFlight--; return values.get(id);
+    },
+    historyUpdate: async (id, enabled) => {
+      writes.push([id, enabled]);
+      if (id === 'acc-1') throw Error('synthetic');
+      values.set(id, enabled);
+    },
+  });
+  f.app.accounts.getValidAccessToken = async id => id;
+  f.store.data.accounts[4].enabled = false;
+  try {
+    await page.goto(f.base + '/admin/#accounts');
+    await expect(page.locator('#auto-refresh')).not.toBeChecked();
+    expect(reads).toEqual([]);
+    await page.locator('#auto-refresh').check();
+    const button = page.locator('#disable-all-history');
+    await expect(button).toBeEnabled();
+    await expect(button).toContainText('(2)');
+    expect(reads.slice().sort()).toEqual([...values.keys()]);
+    expect(plans.slice().sort()).toEqual([...values.keys()]);
+    expect(peak).toBeLessThanOrEqual(2);
+    await expect(page.locator('[data-status-strip="acc-0"]')).toContainText('Google AI Pro');
+    await expect(page.locator('[data-status-strip="acc-2"]')).toContainText('History: Off');
+    expect(writes).toEqual([]);
+    await page.locator('#account-search').fill('Fixture 0');
+    await button.click();
+    await expect(page.locator('.history-targets li')).toHaveCount(2);
+    await expect(page.locator('.history-targets')).toContainText('acc-1');
+    await page.locator('#dialog-cancel').click();
+    expect(writes).toEqual([]);
+    await button.click(); await page.locator('#dialog-confirm').click();
+    await expect(page.locator('#action-dialog')).not.toBeVisible();
+    await expect(page.locator('#history-progress')).toContainText('Confirmed off: 1/2');
+    await expect(page.locator('#history-progress')).toContainText('Not verified: 1');
+    await expect(page.locator('[data-status-strip="acc-0"]')).toContainText('History: Off');
+    await page.locator('#account-search').fill('');
+    await expect(page.locator('[data-status-strip="acc-1"]')).toContainText('Not verified');
+    expect(writes.sort()).toEqual([['acc-0',false],['acc-1',false]]);
+    expect(f.seen).toHaveLength(0);
+  } finally { await f.close(); }
+});
+
 test('subscription lookup is explicit, account scoped, bilingual and clear about failed cached data', async ({ page }) => {
   let calls = 0, release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -122,12 +173,12 @@ test('unrecognized Google subscription enum remains unknown rather than guessed 
   } finally { await f.close(); }
 });
 
-test('confirmed Free subscription clears stale pre-Free Neon access badge on card and drawer while keeping Hydrogen', async ({ page }) => {
+test('confirmed Free subscription clears stale pre-Free Neon access badge on card and drawer while keeping Helium', async ({ page }) => {
   const preFreeAt = Date.parse('2026-10-25T12:00:00.000Z');
   const f = await fixture({ adminPassword: '', subscriptionFetch: async () => ({ payload: snapshot(1), observedAt: '2026-10-28T12:00:00.000Z' }) });
   f.store.data.accounts[0].providerStates = {
     'gemini-neon': { state: 'verified', checkedAt: preFreeAt, mode: 3, attributionVerified: true },
-    'gemini-hydrogen': { state: 'verified', checkedAt: preFreeAt, mode: 1, attributionVerified: true },
+    'gemini-helium': { state: 'verified', checkedAt: preFreeAt, mode: 1, attributionVerified: true },
   };
   f.store.save();
   try {
@@ -146,12 +197,12 @@ test('confirmed Free subscription clears stale pre-Free Neon access badge on car
     await expect(carbonRow).toHaveAttribute('data-plan-excluded', 'true');
     await expect(carbonRow).toContainText('Requires Pro / Ultra · not routed');
     await expect(carbonRow).not.toContainText('Free plan');
-    await expect(page.locator('#account-drawer [data-provider-model="gemini-hydrogen"]')).toHaveAttribute('data-provider-state', 'verified');
+    await expect(page.locator('#account-drawer [data-provider-model="gemini-helium"]')).toHaveAttribute('data-provider-state', 'verified');
     await page.keyboard.press('Escape');
     await expect(card.locator('[data-model-chip="gemini-neon"]')).toHaveClass(/unavailable/);
     await expect(card.locator('[data-model-chip="gemini-neon"]')).not.toHaveClass(/\bok\b/);
     await expect(card.locator('[data-model-chip="gemini-carbon"]')).toHaveClass(/unavailable/);
     await expect(card.locator('[data-model-chip="gemini-carbon"]')).toHaveText('carbon');
-    await expect(card.locator('[data-model-chip="gemini-hydrogen"]')).toHaveClass(/ok/);
+    await expect(card.locator('[data-model-chip="gemini-helium"]')).toHaveClass(/ok/);
   } finally { await f.close(); }
 });

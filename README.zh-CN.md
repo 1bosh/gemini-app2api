@@ -37,7 +37,7 @@
 <a id="account-privacy"></a>
 ### 登录前：保护你的 Google 账户
 
-使用 **Neon（默认）、Carbon 或 Hydrogen** 聊天时，系统会创建普通对话，而非临时对话。Google 可能会将提示词、源代码、工具执行结果和附件保存在该账户的 Gemini 历史记录中。即使你设置了 `store: false` 或关闭前缀缓存，Google 的历史记录设置也不会改变。
+使用 **Neon（默认）、Carbon 或 Helium** 聊天时，系统会创建普通对话，而非临时对话。Google 可能会将提示词、源代码、工具执行结果和附件保存在该账户的 Gemini 历史记录中。即使你设置了 `store: false` 或关闭前缀缓存，Google 的历史记录设置也不会改变。
 
 如果你用 AI 写代码，或与他人共享网关，建议使用**专用 Google 账户**。如有多个账户，请逐一检查，包括备用账户。以下设置也会影响你平时使用的 Gemini 应用。公司或学校账户的部分选项可能由管理员控制。
 
@@ -117,7 +117,7 @@ docker run -d --name gemini-app2api --init --restart unless-stopped \
 | **Base URL** | `http://127.0.0.1:18989/v1` *（或 Compose 内网 `http://gateway:18989/v1`／自定义 HTTPS 代理）* |
 | **MCP 端点** | `http://127.0.0.1:18989/mcp` *（Streamable HTTP；可在后台 **设置** 一键开关；stdio 桥接可用 `bin/gemini-gateway mcp`）* |
 | **API Key** | 在后台 **API 密钥** 中创建的客户端密钥 *（同时鉴权 `/v1/*` 与 `/mcp`）* |
-| **模型** | `gemini-neon` *（旗舰 Pro；`gemini-argon` 自动别名为此）*、`gemini-carbon` *（Gemini 4 Carbon；符合资格的 Google AI Pro / Ultra 账户）*、`gemini-hydrogen` *（高速）*、`gemini-flash-lite`（[参考型号对照](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)） |
+| **模型** | `gemini-neon` *（旗舰 Pro；`gemini-argon` 自动别名为此）*、`gemini-carbon` *（Gemini 4 Carbon；符合资格的 Google AI Pro / Ultra 账户）*、`gemini-helium` *（高速）*、`gemini-flash-lite`（[参考型号对照](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)） |
 | **端点** | `GET /v1/models` · `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/images/generations` · `POST /v1/music/generations` · `POST /v1/videos/generations` · `POST /mcp`（[完整规格](docs/API_SUPPORT.md)） |
 
 ```sh
@@ -149,7 +149,7 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
   - **纯 stdio MCP 客户端（如 Claude Desktop）：** 运行本地部署路径 `node /path/to/gemini-app2api/bin/gemini-gateway mcp`（配置 `GEMINI_GATEWAY_URL` + `GEMINI_GATEWAY_API_KEY`），或使用独立版 [`extensions/mcp`](extensions/mcp/README.md)。
 - **OpenAI Codex CLI（`~/.codex/config.toml`）** —— 原生 `/v1/responses` 与 `namespace` 工具：
   ```toml
-  model = "gemini-hydrogen" # 或 "gemini-neon"
+  model = "gemini-helium" # 或 "gemini-neon"
   model_provider = "gemini_app2api"
   model_reasoning_summary = "none"
   web_search = "disabled"
@@ -160,8 +160,8 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
   env_key = "GEMINI_GATEWAY_KEY"
   wire_api = "responses"
   ```
-- **Cline / Roo Code：** 选择 `OpenAI Compatible`，Base URL 填 `http://127.0.0.1:18989/v1`，模型填 `gemini-hydrogen` 或 `gemini-neon`。
-- **Cursor：** Settings → Models 新增 `gemini-neon` / `gemini-hydrogen` → 开启 Override OpenAI Base URL（若经过 Cursor 云端中继需配置 HTTPS 隧道）。
+- **Cline / Roo Code：** 选择 `OpenAI Compatible`，Base URL 填 `http://127.0.0.1:18989/v1`，模型填 `gemini-helium` 或 `gemini-neon`。
+- **Cursor：** Settings → Models 新增 `gemini-neon` / `gemini-helium` → 开启 Override OpenAI Base URL（若经过 Cursor 云端中继需配置 HTTPS 隧道）。
 - **Cherry Studio / Open WebUI / SDK：** 新增 OpenAI Provider 指向 `http://127.0.0.1:18989/v1`；完整示例见 [`examples/client.mjs`](examples/client.mjs) 与 [`examples/client.py`](examples/client.py)。
 
 </details>
@@ -175,12 +175,12 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
 |---|---|---:|---|
 | **`gemini-neon`** | Gemini 4 Neon 旗舰 Pro 深度推理与开发（`gemini-argon` 自动别名为此） | `PRO` (`3`) | `512,000` |
 | **`gemini-carbon`** | Gemini 4 Carbon（Gemini 应用模式 8）；适用于符合资格的 Google AI Pro / Ultra 账户（排除 Free 及 Plus；实际权限视账户而定）。`512,000` 与 Neon 为同一建议值（走同一应用路径），尚未对 Carbon 做过大海捞针测试 | `ULTRA` (`8`) | `512,000` |
-| **`gemini-hydrogen`** | FAST 快速模式（Hydrogen 或 Helium） | `FAST` (`1`) | `256,000` |
+| **`gemini-helium`** | FAST 快速模式（旧名称：`gemini-hydrogen`） | `FAST` (`1`) | `256,000` |
 | **`gemini-flash-lite`** | 模式 6 兼容名称，Google 可能使用 Auto | `6` | — |
 
 Gemini AI Pro 账户实测 `GetUsageInfo` 参考数据（`neon_pro_policy`，非官方 SLA 承诺）：
 
-| 工程负载 | `gemini-hydrogen` | `gemini-neon` | Neon 倍率 |
+| 工程负载 | `gemini-helium` | `gemini-neon` | Neon 倍率 |
 |---|---|---|---:|
 | 大型 Code Review＋全文件重写（`thinking=2`） | 每周 `~0.12%`（`~76s`） | 每周 `~0.25%`（`~198s`） | `~2.0×` |
 | 多工具 Agent 调用步骤（`thinking=2`） | 每周 `~0.024%`（`~8s`） | 每周 `~0.037%`（`~14s`） | `~1.56×` |

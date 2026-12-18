@@ -237,6 +237,7 @@ test('normalizeImageGenerationRequest, classifyNativeTurnEnd, and validateGenera
     size: '1792x1024',
   });
   assert.equal(req1.model, 'nano-banana');
+  assert.equal(normalizeImageGenerationRequest({prompt:'legacy',model:'gemini-hydrogen'}).model,'gemini-helium');
   assert.equal(req1.aspectRatio, '16:9');
   assert.equal(req1.responseFormat, 'b64_json');
   assert.match(req1.effectivePrompt, /Aspect ratio: 16:9/);

@@ -17,7 +17,7 @@ import {
   MAX_TOTAL_IMAGE_BYTES,
   SUPPORTED_IMAGE_MIMES,
 } from '../image-input.mjs';
-import { PROMPT_MAX_BYTES } from '../openai-contract.mjs';
+import { PROMPT_MAX_BYTES, canonicalModel } from '../openai-contract.mjs';
 import { fault } from './oauth-client-defaults.mjs';
 import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs';
 import { uploadNativeImages as defaultUploadNativeImages, resolveNativeImageAttachments } from './image-upload.mjs';
@@ -106,9 +106,9 @@ export function resolveImageQualityRouting(quality = 'auto') {
 }
 
 export const IMAGE_GEN_MODEL_SPECS = Object.freeze({
-  'nano-banana': autoMediaModel('nano-banana', 'gemini-hydrogen'),
-  'nano-banana-3': autoMediaModel('nano-banana-3', 'gemini-hydrogen'),
-  'gemini-hydrogen': autoMediaModel('gemini-hydrogen', 'gemini-hydrogen'),
+  'nano-banana': autoMediaModel('nano-banana', 'gemini-helium'),
+  'nano-banana-3': autoMediaModel('nano-banana-3', 'gemini-helium'),
+  'gemini-helium': autoMediaModel('gemini-helium', 'gemini-helium'),
   'gemini-neon': autoMediaModel('gemini-neon', 'gemini-neon'),
   'gemini-auto': autoMediaModel('gemini-auto', 'gemini-auto'),
 });
@@ -161,7 +161,7 @@ export function resolveImageGenModelSpec(rawModel = 'nano-banana', { allowAutoMo
   if (typeof rawModel !== 'string' || !rawModel.trim()) {
     reject('UNSUPPORTED_MODEL', `Unsupported image generation model. Supported: ${supported.join(', ')}`);
   }
-  const key = rawModel.trim().toLowerCase();
+  const key = canonicalModel(rawModel.trim().toLowerCase());
   if (!Object.hasOwn(IMAGE_GEN_MODEL_SPECS, key) || (key === 'gemini-auto' && !allowAutoModel)) {
     reject('UNSUPPORTED_MODEL', `Unsupported image generation model "${rawModel}". Supported: ${supported.join(', ')}`);
   }

@@ -269,7 +269,7 @@ test("native opt-in rejects mixed tools/history, invalid modes/types and oversiz
     { native_search: "true" },
     { model: "gemini-flash-lite" },
     { model: "gemini-carbon" },
-    { model: "gemini-hydrogen", thinking_level: 4 },
+    { model: "gemini-helium", thinking_level: 4 },
     { thinking_level: 4 },
     { tool_choice: "none" },
     { parallel_tool_calls: false },
@@ -785,7 +785,7 @@ test("decoder-through-HTTP deny-wins blocks citation when forceAccount webSource
   }
 });
 
-test("gemini-hydrogen native_search works across Chat and Responses (JSON + SSE) for thinking levels 0/1/2, 0->1 promotion, and citations", async (t) => {
+test("gemini-helium native_search works across Chat and Responses (JSON + SSE) for thinking levels 0/1/2, 0->1 promotion, and citations", async (t) => {
   const answer = "Hydrogen docs answer";
   const citeMeta = [
     citationMsg({ url: "https://docs.example.org/hydrogen", start: 0, end: 13, title: "Hydrogen Docs" }),
@@ -804,8 +804,8 @@ test("gemini-hydrogen native_search works across Chat and Responses (JSON + SSE)
           end,
         ]);
         const payload = kind === "chat"
-          ? { model: "gemini-hydrogen", native_search: true, stream, reasoning_effort: effort, messages: [{ role: "user", content: "Latest release?" }] }
-          : { model: "gemini-hydrogen", native_search: true, stream, reasoning: { effort }, input: "Latest release?" };
+          ? { model: "gemini-helium", native_search: true, stream, reasoning_effort: effort, messages: [{ role: "user", content: "Latest release?" }] }
+          : { model: "gemini-helium", native_search: true, stream, reasoning: { effort }, input: "Latest release?" };
         const res = await f.request(kind, payload);
         assert.equal(res.status, 200);
         assert.equal(res.headers.get("x-native-mode"), "1");
@@ -816,7 +816,7 @@ test("gemini-hydrogen native_search works across Chat and Responses (JSON + SSE)
           const raw = await res.text();
           assert.doesNotMatch(raw, /Used 4 Hydrogen model|"attribution"/);
           const data = JSON.parse(raw);
-          assert.equal(data.model, "gemini-hydrogen");
+          assert.equal(data.model, "gemini-helium");
           assert.equal(data.native_search.googleToolReported, true);
           assert.equal(data.native_search.mappedAnnotationCount, 1);
           const annotations = kind === "chat"
@@ -833,13 +833,13 @@ test("gemini-hydrogen native_search works across Chat and Responses (JSON + SSE)
             assert.ok(annotatedDelta, "Chat SSE must emit delta.annotations");
             assert.equal(annotatedDelta.choices[0].delta.annotations[0].url_citation.url, "https://docs.example.org/hydrogen");
             const finishChunk = chunks.find((x) => x.choices[0]?.finish_reason === "stop");
-            assert.equal(finishChunk.model, "gemini-hydrogen");
+            assert.equal(finishChunk.model, "gemini-helium");
             assert.equal(finishChunk.native_search.googleToolReported, true);
           } else {
             const eventsOut = raw.split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)));
             assert.ok(eventsOut.some((ev) => ev.type === "response.output_text.annotation.added" && ev.annotation?.url === "https://docs.example.org/hydrogen"));
             const completed = eventsOut.at(-1);
-            assert.equal(completed.response.model, "gemini-hydrogen");
+            assert.equal(completed.response.model, "gemini-helium");
             assert.equal(completed.response.native_search.googleToolReported, true);
           }
         }
@@ -933,7 +933,7 @@ test("gemini-neon (and gemini-argon alias) native_search works across Chat and R
   }
 });
 
-test("gemini-hydrogen native_search fails closed on wrong mode, wrong attribution, or missing attribution across JSON and SSE", async (t) => {
+test("gemini-helium native_search fails closed on wrong mode, wrong attribution, or missing attribution across JSON and SSE", async (t) => {
   const cases = [
     { label: "wrong mode 3", frameOpts: { mode: 3, thinking: 2, attribution: "Used 4 Neon High model" } },
     { label: "mode 1 with Neon attribution", frameOpts: { mode: 1, thinking: 2, attribution: "Used 4 Neon High model" } },
@@ -954,8 +954,8 @@ test("gemini-hydrogen native_search fails closed on wrong mode, wrong attributio
           end,
         ]);
         const payload = kind === "chat"
-          ? { model: "gemini-hydrogen", native_search: true, stream, messages: [{ role: "user", content: "Check attribution" }] }
-          : { model: "gemini-hydrogen", native_search: true, stream, input: "Check attribution" };
+          ? { model: "gemini-helium", native_search: true, stream, messages: [{ role: "user", content: "Check attribution" }] }
+          : { model: "gemini-helium", native_search: true, stream, input: "Check attribution" };
         const res = await f.request(kind, payload);
         assert.equal(res.status, 502, `${label} (${kind}, stream=${stream})`);
         const raw = await res.text();
@@ -972,7 +972,7 @@ test("native_search propagates internal attribution and passive quota without ex
 
   for (const [model, mode, attr] of [
     ["gemini-neon", 3, "Used 4 Neon High model"],
-    ["gemini-hydrogen", 1, "Used 4 Hydrogen model"],
+    ["gemini-helium", 1, "Used 4 Hydrogen model"],
   ]) {
     const f = await setup(t, [
       frame({ text: `Verified ${model} answer`, mode, thinking: 2, attribution: attr, clientExtra: [passiveQuotaField] }),
@@ -999,7 +999,7 @@ test("native_search propagates internal attribution and passive quota without ex
     end,
   ]);
   const rQuota = await fQuota.request("chat", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     native_search: true,
     messages: [{ role: "user", content: "Quota test" }],
   });
@@ -1015,7 +1015,7 @@ test("native_search propagates internal attribution and passive quota without ex
     end,
   ]);
   const rRefusal = await fRefusal.request("chat", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     native_search: true,
     messages: [{ role: "user", content: "Refusal test" }],
   });
@@ -1028,7 +1028,7 @@ test("native_search propagates internal attribution and passive quota without ex
     end,
   ]);
   const rNotText = await fNotText.request("chat", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     native_search: true,
     messages: [{ role: "user", content: "Non-text test" }],
   });
@@ -1047,7 +1047,7 @@ test("native_search propagates internal attribution and passive quota without ex
     end,
   ]);
   const rDraftRefusal = await fDraftRefusal.request("chat", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     native_search: true,
     messages: [{ role: "user", content: "Draft refusal test" }],
   });
@@ -1055,7 +1055,7 @@ test("native_search propagates internal attribution and passive quota without ex
   const draftRaw = await rDraftRefusal.text();
   assert.equal(JSON.parse(draftRaw).error.code, "NATIVE_RESPONSE_REFUSED");
   assert.doesNotMatch(draftRaw, /Draft answer/);
-  assert.equal(fDraftRefusal.store.data.accounts[0].providerStates?.["gemini-hydrogen"], undefined);
+  assert.equal(fDraftRefusal.store.data.accounts[0].providerStates?.["gemini-helium"], undefined);
 
   // Two-account pool with allowQuotaFailover: 429 NATIVE_QUOTA_INSUFFICIENT rotates, 422 NATIVE_RESPONSE_REFUSED stops
   for (const [firstFrame, expectStatus, expectAttempts] of [
@@ -1089,7 +1089,7 @@ test("native_search propagates internal attribution and passive quota without ex
     const res = await fetch(base + "/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: "Bearer " + key.key, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "gemini-hydrogen", native_search: true, messages: [{ role: "user", content: "Pool test" }] }),
+      body: JSON.stringify({ model: "gemini-helium", native_search: true, messages: [{ role: "user", content: "Pool test" }] }),
     });
     assert.equal(res.status, expectStatus);
     assert.equal(attempts, expectAttempts);
@@ -1212,7 +1212,7 @@ test("native_search supports static user images across Chat/Responses JSON/SSE w
 
   // 2. Responses SSE with same PNG reuses provider's per-account blobCache (0 new uploads!).
   const r2 = await callApi("responses", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     reasoning: { effort: "low" },
     native_search: true,
     stream: true,
@@ -1477,7 +1477,7 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
           })(),
         };
       }
-      // scenario === "hydrogen_span_markers"
+      // scenario === "helium_span_markers"
       return {
         cancel() {},
         events: (async function* () {
@@ -1548,13 +1548,13 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
   assert.equal(badRes.status, 502);
   assert.equal((await badRes.json()).error.code, "UNSUPPORTED_NATIVE_TOOL_REPORT");
 
-  // #29: Hydrogen level 1 strips [span_N] markers cleanly and aligns url_citation offsets across Chat & Responses (JSON & SSE)
+  // #29: Helium level 1 strips [span_N] markers cleanly and aligns url_citation offsets across Chat & Responses (JSON & SSE)
   scenario = "hydrogen_span_markers";
   const expectedCiteStart = expectedCleanText.indexOf("updated API.");
   const expectedCiteEnd = expectedCleanText.length;
 
   const chatJsonRes = await callApi("chat", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     thinking_level: 1,
     native_search: true,
     messages: [{ role: "user", content: "Summarize release notes" }],
@@ -1574,7 +1574,7 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
   assert.equal(chatJson.choices[0].message.content.slice(expectedCiteStart, expectedCiteEnd), "updated API.");
 
   const respJsonRes = await callApi("responses", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     thinking_level: 1,
     native_search: true,
     input: "Summarize release notes",
@@ -1592,7 +1592,7 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
   }]);
 
   const chatSseRes = await callApi("chat", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     thinking_level: 1,
     native_search: true,
     stream: true,
@@ -1606,7 +1606,7 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
   assert.match(chatSseText, new RegExp(`"start_index":${expectedCiteStart},"end_index":${expectedCiteEnd}`));
 
   const respSseRes = await callApi("responses", {
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     thinking_level: 1,
     native_search: true,
     stream: true,
@@ -1658,7 +1658,7 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
   const structRes = await structProvider.runTurn(
     "acc-json",
     {
-      model: "gemini-hydrogen",
+      model: "gemini-helium",
       thinking_level: 1,
       response_format: { type: "json_object" },
       messages: [{ role: "user", content: "Return JSON" }],
@@ -1701,7 +1701,7 @@ test("Issues #29 & #30 HTTP integration: field-8 thought summary, [span_N] strip
   const deltas = [];
   const incResult = await provider.runTurn(
     "acc-inc",
-    { model: "gemini-hydrogen", thinking_level: 1, messages: [{ role: "user", content: "hi" }] },
+    { model: "gemini-helium", thinking_level: 1, messages: [{ role: "user", content: "hi" }] },
     (delta) => { if (typeof delta?.content === "string" && delta.content) deltas.push(delta.content); },
     { incrementalOutput: true },
   );
@@ -1915,7 +1915,7 @@ test("Issue #42: GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES is strictly validated, r
   assert.throws(
     () => normalizeChatRequest(
       {
-        model: "gemini-hydrogen",
+        model: "gemini-helium",
         thinking_level: 1,
         native_youtube: true,
         messages: [{ role: "user", content: `https://youtu.be/dQw4w9WgXcQ ${cjk18KiB}` }],
@@ -1939,7 +1939,7 @@ test("Issue #42: GATEWAY_NATIVE_SEARCH_MAX_PROMPT_BYTES is strictly validated, r
     getAccessToken: async () => "tok",
     openTurn: () => { throw new Error("must not connect"); },
     query: "https://youtu.be/dQw4w9WgXcQ",
-    model: "gemini-hydrogen",
+    model: "gemini-helium",
     thinkingLevel: 1,
     toolMode: "youtube_tool",
     maxPromptBytes: 32 * 1024,

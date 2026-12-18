@@ -125,7 +125,7 @@ export async function fixture({
     // Automatic UI quota refresh must remain offline even when a test does not
     // explicitly supply a quota fixture. An empty snapshot means unknown, not0%.
     quotaFetch: quotaFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
-    ...(subscriptionFetch ? { subscriptionFetch } : {}),
+    subscriptionFetch: subscriptionFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
     historyFetch, historyUpdate,
     termsAccept,
   });

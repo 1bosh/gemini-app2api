@@ -25,7 +25,7 @@ const isRoutableModel = model => model === 'gemini-auto' || ACCOUNT_MODELS.inclu
 // for tier-gated capabilities (Veo on Plus+, Neon/Carbon & 2K images on Pro+).
 export function defaultPreferTierOrderForModel(model) {
   const canonical = canonicalModel(model);
-  if (canonical === "gemini-hydrogen" || canonical === "gemini-flash-lite" || canonical === "gemini-auto") {
+  if (canonical === "gemini-helium" || canonical === "gemini-flash-lite" || canonical === "gemini-auto") {
     return "lowest_first";
   }
   return null;

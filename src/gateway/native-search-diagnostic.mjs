@@ -4,7 +4,7 @@ import { parse } from "../../native-wire/protobuf.mjs";
 import { NativeDirectProvider, EXECUTE_NATIVE_TURN, INSPECTED_TOOL_REPORTS } from "../native-provider.mjs";
 import {
   CANONICAL_BUILT,
-  MODEL_MODES,
+  MODEL_MODES, canonicalModel,
   PROMPT_MAX_BYTES,
   DEFAULT_NATIVE_SEARCH_PROMPT_MAX_BYTES,
   NATIVE_YOUTUBE_PROMPT_MAX_BYTES,
@@ -90,6 +90,7 @@ export async function runNativeSearchDiagnostic({
   timing,
   executeTurn,
 } = {}) {
+  model = canonicalModel(model);
   const isYoutubeMode = toolMode === "youtube_tool";
   const effectiveMaxPromptBytes =
     maxPromptBytes === undefined
@@ -315,7 +316,7 @@ export async function runNativeSearchDiagnostic({
         );
     const expectedMode = Object.hasOwn(MODEL_MODES, model) ? MODEL_MODES[model] : null;
     // Upstream may promote thinking_level 0 to 1 on allowed native tool modes
-    // (Hydrogen for Google/YouTube; Neon for Google Search).
+    // (Helium for Google/YouTube; Neon for Google Search).
     const thinkingOk =
       allowNativeTools && isNativeToolThinkingPromotionAllowed(toolMode, model, thinkingLevel)
         ? (result.thinkingLevel === 0 || result.thinkingLevel === 1)

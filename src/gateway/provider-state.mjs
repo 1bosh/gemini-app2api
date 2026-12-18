@@ -1,4 +1,4 @@
-import { MODEL_MODES, NATIVE_MODELS, hasHydrogenAttribution } from "../openai-contract.mjs";
+import { MODEL_MODES, NATIVE_MODELS, hasFastAttribution } from "../openai-contract.mjs";
 import { safeAccountError } from "./native-evidence.mjs";
 import {
   safeSubscription,
@@ -8,7 +8,7 @@ import {
   isHighResImageTier,
 } from "./subscription.mjs";
 export { NATIVE_MODELS as ACCOUNT_MODELS };
-export { hasHydrogenAttribution };
+export { hasFastAttribution };
 export const hasNeonAttribution = (value) =>
   typeof value === "string" && /\bneon\b/i.test(value);
 export const hasCarbonAttribution = (value) =>
@@ -61,10 +61,10 @@ export function modelRoutingAllowed(account, model) {
   return true;
 }
 const requiresAttribution = (model) =>
-  model === "gemini-hydrogen" || model === "gemini-neon" || model === "gemini-carbon";
+  model === "gemini-helium" || model === "gemini-neon" || model === "gemini-carbon";
 const hasExpectedAttribution = (model, value) =>
-  model === "gemini-hydrogen"
-    ? hasHydrogenAttribution(value)
+  model === "gemini-helium"
+    ? hasFastAttribution(value)
     : model === "gemini-neon"
       ? hasNeonAttribution(value)
       : model === "gemini-carbon"
@@ -89,7 +89,8 @@ export function isProviderRejection(error) {
   );
 }
 export function modelState(account, model) {
-  const value = account.providerStates?.[model];
+  // Accept a legacy FAST snapshot only until the first canonical Helium result.
+  const value = account.providerStates?.[model] ?? (model === 'gemini-helium' ? account.providerStates?.['gemini-hydrogen'] : undefined);
   const prior = safeAccountError(account.lastError);
   if (value?.state === "unverified") return unchecked();
   if (

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { MODEL_SPECS } from '../../src/openai-contract.mjs';
+import { MODEL_SPECS, canonicalModel } from '../../src/openai-contract.mjs';
 import { DEFAULT_MCP_HOME_DIRNAME } from './auth.js';
 
 export const DEFAULT_SETTINGS_FILENAME = 'settings.json';
@@ -105,7 +105,7 @@ export function normalizeWorkerDefaultModel(raw) {
   if (typeof raw !== 'string') {
     throw Object.assign(new Error('`model` must be a string.'), { code: 'INVALID_MODEL' });
   }
-  const trimmed = raw.trim();
+  const trimmed = canonicalModel(raw.trim());
   if (!ALLOWED_WORKER_DEFAULT_MODEL_SET.has(trimmed)) {
     throw Object.assign(
       new Error(`Unsupported default model "${trimmed}". Allowed: ${ALLOWED_WORKER_DEFAULT_MODELS.join(', ')}`),
@@ -121,6 +121,7 @@ export function normalizeGatewayDefaultModel(raw) {
     throw Object.assign(new Error('`model` must be a string.'), { code: 'INVALID_MODEL' });
   }
   const trimmed = raw.trim();
+  if (trimmed === 'gemini-hydrogen') return canonicalModel(trimmed);
   if (!trimmed || trimmed === DEFAULT_WORKER_MODEL_AUTO) return DEFAULT_WORKER_MODEL_AUTO;
   if (!SAFE_GATEWAY_MODEL_RE.test(trimmed)) {
     throw Object.assign(
@@ -598,10 +599,10 @@ function deriveStateFromFileResult(res, normalizedProfile, youtubeDefault) {
   }
   let defaultModel = DEFAULT_WORKER_MODEL_AUTO;
   if (Object.hasOwn(profileEntry, 'defaultModel') && profileEntry.defaultModel !== undefined) {
-    if (typeof profileEntry.defaultModel !== 'string' || !ALLOWED_WORKER_DEFAULT_MODEL_SET.has(profileEntry.defaultModel)) {
+    if (typeof profileEntry.defaultModel !== 'string' || !ALLOWED_WORKER_DEFAULT_MODEL_SET.has(canonicalModel(profileEntry.defaultModel))) {
       return corruptState('corrupt_profile', 'Invalid defaultModel in settings; optional features are paused until you reset settings.');
     }
-    defaultModel = profileEntry.defaultModel;
+    defaultModel = canonicalModel(profileEntry.defaultModel);
   }
   let connectionMode = CONNECTION_MODE_DIRECT;
   if (Object.hasOwn(profileEntry, 'connectionMode') && profileEntry.connectionMode !== undefined) {

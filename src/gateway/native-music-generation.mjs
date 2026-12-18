@@ -50,8 +50,8 @@ export const MUSIC_GEN_FORMAT_TO_MIME = Object.freeze({
 });
 
 export const MUSIC_GEN_MODEL_SPECS = Object.freeze({
-  lyria: autoMediaModel('lyria', 'gemini-hydrogen'),
-  'lyria-3.5': autoMediaModel('lyria-3.5', 'gemini-hydrogen'),
+  lyria: autoMediaModel('lyria', 'gemini-helium'),
+  'lyria-3.5': autoMediaModel('lyria-3.5', 'gemini-helium'),
   'gemini-auto': autoMediaModel('gemini-auto', 'gemini-auto'),
 });
 
