@@ -22,7 +22,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-64748B)](LICENSE)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ShawTim)
 
-[English](README.md) · [繁體中文](README.zh.md) · **简体中文** · [快速开始](#quick-start) · [连接客户端](#connect-your-client) · [模型与配额](#quota-consumption) · [API 参考](docs/API_SUPPORT.md) · [运维指南](docs/OPERATIONS.md)
+[English](README.md) · [繁體中文](README.zh.md) · **简体中文** · [快速开始](#quick-start) · [账户隐私](#account-privacy) · [连接客户端](#connect-your-client) · [模型与配额](#quota-consumption) · [API 参考](docs/API_SUPPORT.md) · [运维指南](docs/OPERATIONS.md)
 
 </div>
 
@@ -33,6 +33,19 @@
 
 <a id="quick-start"></a>
 ## 快速开始
+
+<a id="account-privacy"></a>
+### 登录前：保护你的 Google 账户
+
+使用 **Neon（默认）、Carbon 或 Hydrogen** 的普通对话并非临时对话。Gemini 可能将提示词、源代码、工具结果和附件存入所用账户的历史记录。设置 `store: false` 或关闭前缀缓存都不会改变 Google 的数据保留设置。
+
+使用编程代理或共享网关时，建议使用**专用 Google 账户**。请逐一检查账户池中的**所有账户**，包括故障转移时会用到的账户。以下设置适用于整个账户，实际选项因账户而异，部分可能由组织管理。
+
+1. **减少对话留存。** 在 [gemini.google.com](https://gemini.google.com/) 确认登录的账户，前往“设置 → [Gemini 历史记录](https://myactivity.google.com/product/gemini) → 开启 → 关闭”。如需保留旧对话，请选**“关闭”**，不要选“关闭并删除历史记录”。部分集成功能可能无法使用。即使新对话不再显示在历史记录中，[Google 仍可能保留数据](https://support.google.com/gemini/answer/13278892?hl=zh-CN)。
+2. **减少个性化影响。** 在“设置 → [个性化智能服务](https://support.google.com/gemini/answer/16598625?hl=zh-CN)”中关闭“记忆功能”，并单独检查“你向 Gemini 提供的指令”。如不希望个人指令影响 API 回答，请一并停用。
+3. **限制应用访问。** 在“自定义 → 连接器”中[解除不必要的应用关联](https://support.google.com/gemini/answer/13695044?hl=zh-CN)，尤其是 Gmail、云端硬盘、日历和相册。只允许受信任的用户调用 YouTube 分析、视频生成等原生工具。即使网关拦截工具结果，也无法撤销 Google 已执行的操作。
+
+避免在提示词、附件和工具输出中夹带密码或密钥。自托管网关时，请勿公开管理台，为每个受信任的客户端分配独立 API 密钥，并在不使用时停用 `/mcp`。不同密钥无法隔离同一 Google 账户内的数据。详见[安全策略](SECURITY.md)。
 
 ### 路线 A — 独立原生插件与 CLI（无需启动网关服务器）
 

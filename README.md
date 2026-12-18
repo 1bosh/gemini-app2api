@@ -22,7 +22,7 @@ Use your eligible Google Gemini accounts in **Antigravity**, **Pi**, **OpenClaw*
 [![License: MIT](https://img.shields.io/badge/license-MIT-64748B)](LICENSE)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ShawTim)
 
-**English** · [繁體中文](README.zh.md) · [简体中文](README.zh-CN.md) · [Quick Start](#quick-start) · [Connect Client](#connect-your-client) · [Models & Quota](#quota-consumption) · [API Reference](docs/API_SUPPORT.md) · [Operations](docs/OPERATIONS.md)
+**English** · [繁體中文](README.zh.md) · [简体中文](README.zh-CN.md) · [Quick Start](#quick-start) · [Account privacy](#account-privacy) · [Connect Client](#connect-your-client) · [Models & Quota](#quota-consumption) · [API Reference](docs/API_SUPPORT.md) · [Operations](docs/OPERATIONS.md)
 
 </div>
 
@@ -33,6 +33,19 @@ Use your eligible Google Gemini accounts in **Antigravity**, **Pi**, **OpenClaw*
 
 <a id="quick-start"></a>
 ## Quick Start
+
+<a id="account-privacy"></a>
+### Before signing in: protect your Google account
+
+Ordinary chats using **Neon (the default), Carbon or Hydrogen** are not temporary. Gemini may save prompts, code, tool results and attachments in the selected account’s history. Neither `store: false` nor disabling the prefix cache changes Google’s retention settings.
+
+Use a **dedicated Google account** for coding agents or a shared gateway. Check **every account** in the pool, including failover accounts. These settings affect the whole account. Available controls vary by account and may be managed by your organization.
+
+1. **Limit saved chats.** At [gemini.google.com](https://gemini.google.com/), check the signed-in account, then go to **Settings → [Gemini History](https://myactivity.google.com/product/gemini) → On → Turn off**. Choose **Turn off**, not **Turn off and delete history**, to keep existing chats. Some integrations may stop working. [Google may still retain data](https://support.google.com/gemini/answer/13278892?hl=en) even when new chats don’t appear in History.
+2. **Limit personalization.** Under **Settings → [Personal Intelligence](https://support.google.com/gemini/answer/16598625?hl=en)**, turn off **Memory** and review **Instructions for Gemini** separately. Disable personal instructions you don’t want applied to API calls.
+3. **Limit app access.** Under **Customize → Connectors**, [disconnect unused apps](https://support.google.com/gemini/answer/13695044?hl=en), especially Gmail, Drive, Calendar and Photos. Only allow trusted callers to use native tools such as YouTube analysis and video generation. Rejecting a tool result cannot undo an action Google already performed.
+
+Keep secrets out of prompts, attachments and tool output. For a gateway, keep Admin private, use a separate API key per trusted client and disable `/mcp` if unused. API keys do not isolate users within a Google account. See [Security](SECURITY.md).
 
 ### Path A — Standalone Native Plugins & CLI (No Server Required)
 

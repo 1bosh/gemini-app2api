@@ -22,7 +22,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-64748B)](LICENSE)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ShawTim)
 
-[English](README.md) · **繁體中文** · [简体中文](README.zh-CN.md) · [快速開始](#quick-start) · [連接客戶端](#connect-your-client) · [模型與配額](#quota-consumption) · [API 參考](docs/API_SUPPORT.md) · [維運指南](docs/OPERATIONS.md)
+[English](README.md) · **繁體中文** · [简体中文](README.zh-CN.md) · [快速開始](#quick-start) · [帳戶私隱](#account-privacy) · [連接客戶端](#connect-your-client) · [模型與配額](#quota-consumption) · [API 參考](docs/API_SUPPORT.md) · [維運指南](docs/OPERATIONS.md)
 
 </div>
 
@@ -33,6 +33,19 @@
 
 <a id="quick-start"></a>
 ## 快速開始
+
+<a id="account-privacy"></a>
+### 登入前：保護你的 Google 帳戶
+
+使用 **Neon（預設）、Carbon 或 Hydrogen** 的一般對話並非臨時對話。Gemini 可能將提示詞、原始碼、工具結果及附件存入所用帳戶的記錄。設定 `store: false` 或關閉前綴快取都不會改變 Google 的資料保留設定。
+
+使用編程代理或共用閘道時，建議使用**專用 Google 帳戶**。請逐一檢查帳戶池內的**所有帳戶**，包括故障轉移時會用到的帳戶。以下設定適用於整個帳戶，實際選項因帳戶而異，部分可能由機構管理。
+
+1. **減少對話留存。** 在 [gemini.google.com](https://gemini.google.com/) 確認登入的帳戶，前往「設定 → [Gemini 記錄](https://myactivity.google.com/product/gemini) → 開啟 → 關閉」。如要保留舊對話，請選**「關閉」**，不要選「關閉並刪除記錄」。部分整合功能可能無法使用。即使新對話不再顯示於記錄中，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
+2. **減少個人化影響。** 在「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」關閉「記憶」，並另行檢查「給 Gemini 的指令」。如不希望個人指令影響 API 回覆，請一併停用。
+3. **限制應用程式存取。** 在「自訂 → 連接工具」[解除不必要的連結](https://support.google.com/gemini/answer/13695044?hl=zh-HK)，尤其是 Gmail、雲端硬碟、日曆及相簿。只讓受信任的使用者調用 YouTube 分析、影片生成等原生工具。即使閘道攔截工具結果，也無法撤銷 Google 已執行的操作。
+
+避免在提示詞、附件及工具輸出中夾帶密碼或金鑰。自架閘道時，請勿公開管理台，為每個受信任的客戶端分配獨立 API 金鑰，並在不使用時停用 `/mcp`。不同金鑰無法隔離同一 Google 帳戶內的資料。詳見[安全政策](SECURITY.md)。
 
 ### 路線 A — 獨立原生插件與 CLI（免啟動閘道伺服器）
 
