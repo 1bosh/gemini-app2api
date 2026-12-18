@@ -933,14 +933,15 @@ function accountStatusStrip(a) {
   const checking = h?.pending || statusScan?.waiting.has(a.id);
   const history = !eligible ? L('Skipped', '略過', '跳过') : checking ? L('Checking…', '查詢中…', '查询中…')
     : h?.enabled === false ? L('Off', '已關閉', '已关闭') : h?.enabled === true ? L('On', '已開啟', '已开启')
-    : h?.unconfirmed ? L('Not verified', '未能確認', '未能确认') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
+    : h?.unconfirmed ? L('Not verified', '未能確認', '未能确认') : h?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
   const historyLabel = L('History: ', '記錄：', '历史：') + history;
+  const historyDetail = h?.errorCode ? ` (${h.errorCode}${h.errorStatus ? ` · HTTP ${h.errorStatus}` : ''})` : '';
   return el('span', { class: 'account-status-strip', 'data-status-strip': a.id },
     el('span', { class: 'plan-pill' }, plan || (checking ? L('Checking plan…', '查詢訂閱中…', '查询订阅中…') : L('Plan unknown', '訂閱未確認', '订阅未确认'))),
     btn(historyLabel, () => typeof h?.enabled === 'boolean' ? confirmHistoryChange(a, !h.enabled) : requestHistory(a.id), {
       class: 'history-chip', 'data-history-state': h?.enabled === true ? 'on' : h?.enabled === false ? 'off' : 'unknown',
       'data-action': 'row-history', 'data-id': a.id, disabled: !eligible || Boolean(checking || accountBusy() || DEMO),
-      title: h?.checkedAt ? L('Last checked: ', '上次查詢：', '上次查询：') + date(h.checkedAt) : historyLabel,
+      title: (h?.checkedAt ? L('Last checked: ', '上次查詢：', '上次查询：') + date(h.checkedAt) : historyLabel) + historyDetail,
     }));
 }
 function historyPanel() {
@@ -991,6 +992,8 @@ async function requestHistory(id, enabled, batch = false) {
   } catch (error) {
     check.throttled = !write && error?.code?.endsWith('_CHECK_THROTTLED');
     if (check.throttled && previous) Object.assign(check, { enabled: previous.enabled, checkedAt: previous.checkedAt });
+    check.errorCode = error?.code || '';
+    check.errorStatus = error?.status || null;
     check.unconfirmed = write;
     check.failed = true;
     return false;
