@@ -2,6 +2,12 @@
 
 Release notes for Gemini App2API.
 
+## Unreleased
+
+### Search With a Named Model Returns the Auto Answer
+
+- **`native_search` naming `gemini-neon` / `gemini-argon` / `gemini-helium` / `gemini-hydrogen` no longer fails with `502 MODEL_DOWNGRADE_REJECTED`** (`src/openai-contract.mjs`): Search always uses temporary chat, which upstream now answers with Auto, so the finished answer was discarded as a model downgrade. These requests now run as `gemini-auto` and return the answer with its citations, labelled `gemini-auto`; they no longer count as usage or verification of the named model. Carbon and Flash Lite Search still return `400 UNSUPPORTED_NATIVE_SEARCH_MODE`, and ordinary chat still rejects an upstream Auto substitution.
+
 ## 1.17.1 — 2026-12-17
 
 ### Prefix Cache `store: false` Support, Configurable Capacity & Bypass Reasons, Image `detail: high/low`, OpenCode V1 Options & 600s Timeout, HTTP/2 GOAWAY/PING Hardening, and Admin Login Security (Fixes #46, #47, #48, #49) (`pi-gemini-app@0.1.32`, `openclaw-gemini-app@0.1.28`, `opencode-gemini-app@0.1.24`, `mcp-gemini-app@0.1.23`, `gemini-app-cli@0.1.17`, `agy-gemini-app@0.2.5`)

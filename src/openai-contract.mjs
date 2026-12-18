@@ -593,6 +593,9 @@ export function normalizeChatRequest(payload, { allowAutoModel = false, maxImage
       ? isNativeYoutubeModeAllowed(resolved.model, resolved.thinking_level)
       : isNativeSearchModeAllowed(resolved.model, resolved.thinking_level);
     if (!modeAllowed) fail(`UNSUPPORTED_${prefix}_MODE`);
+    // Search runs in a temporary chat, where upstream answers with Auto whatever
+    // model was named. Run it as Auto so the answer is returned and labelled Auto.
+    if (resolved.native_search) resolved.model = 'gemini-auto';
     if (response_format) fail(`${prefix}_RESPONSE_FORMAT_CONFLICT`);
     if ((payload.tools !== undefined && (!Array.isArray(payload.tools) || payload.tools.length)) || (payload.tool_choice !== undefined && payload.tool_choice !== 'auto') || payload.parallel_tool_calls !== undefined) fail(`${prefix}_TOOL_CONFLICT`);
     if (Array.isArray(payload.messages) && payload.messages.some(message => message?.role === 'tool' || message?.tool_calls !== undefined || message?.tool_call_id !== undefined)) fail(`${prefix}_TOOL_HISTORY_UNSUPPORTED`);

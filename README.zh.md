@@ -47,7 +47,7 @@
 
 送出前，請先移除提示詞、附件和工具輸出中的密碼或金鑰。自架閘道時，請勿公開管理台。不用 MCP 就停用 `/mcp`。每個受信任的客戶端應使用獨立的 API 金鑰，但如果共用同一個 Google 帳戶，金鑰不能隔離帳戶內的資料。詳見[安全政策](SECURITY.md)。
 
-每次生成都會要求 Gemini 停用個人化內容，但不會更改帳戶設定，亦不保證完全隔離。網頁搜尋請用 `native_search: true`，並指定 `model: "gemini-auto"` 或省略模型。若指定其他模型而 Google 改用 Auto，閘道仍會拒絕回覆。
+每次生成都會要求 Gemini 停用個人化內容，但不會更改帳戶設定，亦不保證完全隔離。網頁搜尋請用 `native_search: true`。搜尋毋須選擇模型：一律以 Auto 執行，即使請求寫了 `gemini-neon` 或 `gemini-helium` 也一樣，答案會標示為 `gemini-auto`。一般對話若指定模型而 Google 改用 Auto，閘道仍會拒絕回覆。
 
 ### 路線 A — 獨立原生插件與 CLI（免啟動閘道伺服器）
 

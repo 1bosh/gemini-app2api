@@ -47,11 +47,11 @@ test('Neon=3/Carbon=8/Helium=1/Lite=6 with temporary gemini-argon alias; retired
   assert.throws(() => normalizeChatRequest({ ...input, model: 'gemini-flash' }), { code: 'UNSUPPORTED_MODEL', status: 400 });
   assert.throws(() => normalizeChatRequest({ ...input, model: 'models/gemini-flash' }), { code: 'UNSUPPORTED_MODEL', status: 400 });
   assert.throws(() => normalizeResponsesRequest({ model: 'gemini-flash', input: 'Synthetic' }), { code: 'UNSUPPORTED_MODEL', status: 400 });
-  assert.equal(normalizeChatRequest({ ...input, native_search: true }).model, HELIUM);
+  assert.equal(normalizeChatRequest({ ...input, native_search: true }).model, 'gemini-auto');
   assert.equal(normalizeChatRequest({ ...input, native_search: true, reasoning_effort: 'none' }).thinking_level, 0);
   assert.equal(normalizeChatRequest({ ...input, native_search: true, reasoning_effort: 'low' }).thinking_level, 1);
   assert.equal(normalizeResponsesRequest({ model: HELIUM, input: 'Synthetic', native_search: true, reasoning: { effort: 'low' } }).body.thinking_level, 1);
-  assert.equal(normalizeResponsesRequest({ model: 'gemini-argon', input: 'Synthetic', native_search: true }).body.model, 'gemini-neon');
+  assert.equal(normalizeResponsesRequest({ model: 'gemini-argon', input: 'Synthetic', native_search: true }).body.model, 'gemini-auto');
   assert.throws(() => normalizeChatRequest({ ...input, native_search: true, thinking_level: 3 }), { code: 'NATIVE_DEEP_THINK_UNSUPPORTED', status: 422 });
   assert.throws(() => normalizeChatRequest({ ...input, native_search: true, thinking_level: 4 }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
   assert.throws(() => normalizeResponsesRequest({ model: HELIUM, input: 'Synthetic', native_search: true, thinking_level: 4 }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });

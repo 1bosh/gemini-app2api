@@ -47,7 +47,7 @@ Use a **dedicated Google account** rather than your primary personal account for
 
 Keep secrets out of prompts, attachments and tool output. For a gateway, keep Admin private, use a separate API key per trusted client and disable `/mcp` if unused. API keys do not isolate users within a Google account. See [Security](SECURITY.md).
 
-Generation requests ask Gemini to disable personal context without changing your account settings. This does not guarantee isolation. For web search, use `native_search: true` with `model: "gemini-auto"` or omit the model. Explicit model requests still reject an upstream Auto substitution.
+Generation requests ask Gemini to disable personal context without changing your account settings. This does not guarantee isolation. For web search, use `native_search: true`. There is no model to choose for search: it always runs on Auto, even if the request names `gemini-neon` or `gemini-helium`, and the answer is labelled `gemini-auto`. In ordinary chat, a named model still rejects an upstream Auto substitution.
 
 ### Path A — Standalone Native Plugins & CLI (No Server Required)
 

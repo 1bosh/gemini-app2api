@@ -581,17 +581,14 @@ test("cross-branch HTTP native_search citations and NATIVE_SEARCH_NOT_OBSERVED r
     serialized,
     /SECRET_SEARCH_PROMPT|Grounded answer doc|Ungrounded text|secret-source\.example|SECRET_HTML_TITLE|SECRET_SOURCE_TITLE|SECRET_SNIPPET/,
   );
-  const neon = overview.modelTelemetry.byModel["gemini-neon"];
-  assert.equal(neon.requests, 2);
-  assert.equal(neon.successes, 1);
-  assert.equal(neon.failures, 1);
-  assert.equal(neon.errorCounts.protocol, 1);
-  assert.equal(neon.outputBytes, Buffer.byteLength(groundedText));
-  assert.equal(overview.accounts[0].modelTelemetry["gemini-neon"].errorCounts.protocol, 1);
+  // Search runs as Auto, so neither the answer nor the failure counts as Neon usage.
+  assert.equal(overview.modelTelemetry.byModel["gemini-neon"].requests, 0);
+  assert.equal(overview.accounts[0].modelTelemetry["gemini-neon"].errorCounts.protocol, 0);
 });
 
 test("ModelTelemetry classifies native-search metadata, decoder, limit, and thinking mismatch codes as protocol regardless of message text", async t => {
   const protocolCodes = [
+    "NATIVE_SEARCH_NOT_OBSERVED",
     "MALFORMED_SEARCH_METADATA",
     "METADATA_INPUT_TOO_LARGE",
     "METADATA_INVALID_WIRE_TYPE",
@@ -615,10 +612,6 @@ test("ModelTelemetry classifies native-search metadata, decoder, limit, and thin
   const f = await fixture({ allowFailover: false, accountCount: 1 });
   t.after(f.close);
   const s = (n, value) => m(n, Buffer.from(value));
-  const thinkingMismatchFrame = m(
-    1003,
-    m(1, Buffer.concat([m(1, Buffer.concat([s(1, "resp-1"), m(2, s(1, "answer"))])), s(30, "Used 4 Neon High model"), v(9, 1), v(41, 3), v(42, 1)])),
-  );
   const invalidUtf8MetadataFrame = m(
     1003,
     m(
@@ -647,7 +640,7 @@ test("ModelTelemetry classifies native-search metadata, decoder, limit, and thin
       ]),
     ),
   );
-  const frames = [thinkingMismatchFrame, invalidUtf8MetadataFrame, tooManyToolStatusFrame];
+  const frames = [invalidUtf8MetadataFrame, tooManyToolStatusFrame];
   let idx = 0;
   f.app.provider.openTurn = () => {
     const bytes = frames[idx++];
@@ -660,7 +653,7 @@ test("ModelTelemetry classifies native-search metadata, decoder, limit, and thin
     };
   };
 
-  for (const expectedCode of ["NATIVE_THINKING_MISMATCH", "METADATA_INVALID_UTF8", "NATIVE_TOOL_STATUS_LIMIT"]) {
+  for (const expectedCode of ["METADATA_INVALID_UTF8", "NATIVE_TOOL_STATUS_LIMIT"]) {
     const res = await f.api("/v1/chat/completions", {
       method: "POST",
       body: {
@@ -675,11 +668,10 @@ test("ModelTelemetry classifies native-search metadata, decoder, limit, and thin
   }
 
   const overview = await (await f.admin("overview")).json();
+  // Search runs as Auto, so its failures do not count against the named model.
   const neon = overview.modelTelemetry.byModel["gemini-neon"];
-  assert.equal(neon.requests, 3);
-  assert.equal(neon.failures, 3);
-  assert.equal(neon.errorCounts.protocol, 3);
-  assert.equal(neon.errorCounts.other, 0);
+  assert.equal(neon.requests, 0);
+  assert.equal(neon.failures, 0);
 });
 
 test("HTTP transport protocol failures NATIVE_FRAME_REJECTED, NATIVE_INVALID_STATUS, and NATIVE_RECEIVE_LIMIT increment telemetry protocol counter", async (t) => {
