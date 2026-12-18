@@ -9,7 +9,7 @@ import { parse } from '../native-wire/protobuf.mjs';
 import { decodeClientGenerateResponseFields, decodeContinuationResponse } from '../native-wire/robin-current.mjs';
 import { ProtocolError, protocolError, compileToolPolicy, isCompiledToolPolicy, createToolCallSplitter, validateToolCompletion } from './tool-protocol.mjs';
 import { resolvePromptToolLimits } from './prompt-tool-schema.mjs';
-import { MODEL_ALIASES, MODEL_MODES, MODEL_SPECS, NATIVE_MODELS, PROMPT_MAX_BYTES, CANONICAL_BUILT, canonicalModel, normalizeChatRequest, normalizeResponsesRequest, buildCanonicalPrompt, writeChatResponse, writeResponsesResponse } from './openai-contract.mjs';
+import { MODEL_ALIASES, MODEL_MODES, MODEL_SPECS, NATIVE_MODELS, PROMPT_MAX_BYTES, CANONICAL_BUILT, canonicalModel, normalizeChatRequest, normalizeResponsesRequest, buildCanonicalPrompt, writeChatResponse, writeResponsesResponse, temporaryChatForMode } from './openai-contract.mjs';
 import { RESPONSE_TOOL_IDENTITIES } from './responses-tool-namespaces.mjs';
 import { safeNativeEvidence } from './gateway/native-evidence.mjs';
 import { decodePassiveQuota, mergeQuotaObservation } from './gateway/quota.mjs';
@@ -599,7 +599,7 @@ export class NativeDirectProvider {
         phase = 'open';
         let markOpenHeaders = null;
         try { markOpenHeaders = context.timing?.openStart?.() ?? null; } catch {}
-        turn = openTurn(token, { messages, images: attachments, temporaryChat: true,
+        turn = openTurn(token, { messages, images: attachments, temporaryChat: temporaryChatForMode(modeCategory),
           ...(continuationRequest ? { continuation: continuationRequest.bytes } : {}),
           modeCategory: isAutoModel ? null : modeCategory,
           thinkingLevel: isAutoModel ? null : body.thinking_level,

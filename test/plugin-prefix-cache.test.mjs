@@ -127,7 +127,7 @@ test('OpenCode V1: default OFF never captures continuation; opt-in seeds, hits w
   });
   assert.equal(offRes.status, 200);
   assert.equal(offRes.headers.get('x-gemini-prefix-cache'), null);
-  assert.equal(seenOff[0].temporaryChat, true);
+  assert.equal(seenOff[0].temporaryChat, false);
   assert.equal(seenOff[0].continuation, undefined);
 
   // Opt-in via provider.options.prefixCache: true in V1 loader
@@ -176,7 +176,7 @@ test('OpenCode V1: default OFF never captures continuation; opt-in seeds, hits w
   const j1 = await r1.json();
   assert.equal(j1.choices[0].message.content, 'Reply #1');
   assert.equal(j1.usage.prompt_tokens_details, undefined);
-  assert.equal(seen[0].temporaryChat, true);
+  assert.equal(seen[0].temporaryChat, false);
   assert.equal(seen[0].continuation, undefined);
 
   // Turn 2 with different text-part array content 'Message B' (must NOT collide with 'Message A')
@@ -226,8 +226,8 @@ test('OpenCode V1: default OFF never captures continuation; opt-in seeds, hits w
   assert.ok(usageChunk.usage.prompt_tokens_details.cached_tokens > 300, 'cached_tokens must credit reused prefix');
   assert.equal(usageChunk.usage.total_tokens, usageChunk.usage.prompt_tokens + usageChunk.usage.completion_tokens);
 
-  // Wire verification: delta payload is much shorter than full prompt and carries continuation + temporaryChat:true
-  assert.equal(seen[2].temporaryChat, true);
+  // Wire verification: delta payload is much shorter than full prompt and carries continuation on persisted (non-temporary) chat
+  assert.equal(seen[2].temporaryChat, false);
   assert.ok(Buffer.isBuffer(seen[2].continuation), 'Turn 3 hit must send Robin continuation bytes');
   const wire0 = seen[0].messages[0].content;
   const wire2 = seen[2].messages[0].content;
@@ -1560,7 +1560,7 @@ test('store:false does not bypass the shared prefix-cache planner for standalone
   });
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get('x-gemini-prefix-cache'), 'seed');
-  assert.equal(seen[0].temporaryChat, true);
+  assert.equal(seen[0].temporaryChat, false);
 
   const r2 = await loaded.fetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
     method: 'POST',
@@ -1579,7 +1579,7 @@ test('store:false does not bypass the shared prefix-cache planner for standalone
   });
   assert.equal(r2.status, 200);
   assert.equal(r2.headers.get('x-gemini-prefix-cache'), 'hit');
-  assert.equal(seen[1].temporaryChat, true);
+  assert.equal(seen[1].temporaryChat, false);
   assert.ok(Buffer.isBuffer(seen[1].continuation), 'delta dispatch must carry the continuation handle');
   const j2 = await r2.json();
   assert.ok(j2.usage.prompt_tokens_details?.cached_tokens > 0);

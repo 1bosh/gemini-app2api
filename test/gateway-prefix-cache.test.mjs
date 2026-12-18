@@ -120,7 +120,7 @@ test("prefixCacheEnabled defaults OFF, respects GATEWAY_PREFIX_CACHE env precede
   assert.equal(f.app.overview().prefixCache.entries, 0);
 });
 
-test("multi-turn seed -> delta hit sends only delta with temporaryChat:true, keeps full prompt_tokens + cached_tokens across Chat/Responses & stream/buffered", async (t) => {
+test("multi-turn seed -> delta hit sends only delta with persisted (non-temporary) chat, keeps full prompt_tokens + cached_tokens across Chat/Responses & stream/buffered", async (t) => {
   const f = await fixture({ accountCount: 1 });
   t.after(f.close);
   f.store.updateSettings({ prefixCacheEnabled: true });
@@ -159,7 +159,7 @@ test("multi-turn seed -> delta hit sends only delta with temporaryChat:true, kee
   const j1 = await r1.json();
   assert.equal(j1.choices[0].message.content, "Reply #1");
   assert.equal(j1.usage.prompt_tokens_details, undefined);
-  assert.equal(calls[0].temporaryChat, true);
+  assert.equal(calls[0].temporaryChat, false);
   assert.equal(calls[0].hasContinuation, false);
   assert.ok(calls[0].wireText.includes(bigSystem));
 
@@ -177,7 +177,7 @@ test("multi-turn seed -> delta hit sends only delta with temporaryChat:true, kee
   assert.equal(r2.headers.get("x-gemini-prefix-cache"), "hit");
   const j2 = await r2.json();
   assert.equal(j2.choices[0].message.content, "Reply #2");
-  assert.equal(calls[1].temporaryChat, true);
+  assert.equal(calls[1].temporaryChat, false);
   assert.equal(calls[1].hasContinuation, true);
   assert.ok(!calls[1].wireText.includes(bigSystem), "Delta wire prompt must NOT resend full system ledger");
   assert.ok(calls[1].wireText.includes("Second question"));

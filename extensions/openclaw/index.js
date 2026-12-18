@@ -32,7 +32,7 @@ export const PLUGIN_CONFIG_SCHEMA = Object.freeze({
       type: 'boolean',
       default: false,
       description:
-        'Opt-in stateless prefix caching using ephemeral temporaryChat Robin continuation handles (saves prompt payload bytes on long multi-turn text/tool sessions; off by default).',
+        'Opt-in stateless prefix caching using in-memory Robin continuation handles (saves prompt payload bytes on long multi-turn text/tool sessions; off by default; explicit Neon/Carbon/Hydrogen turns persist in Gemini history, only Auto/mode 6 stay temporaryChat).',
     }),
   }),
 });

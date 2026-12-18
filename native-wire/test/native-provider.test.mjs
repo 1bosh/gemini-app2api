@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
+import zlib from 'node:zlib';
 import { NativeDirectProvider, NATIVE_MODELS, normalizeChatRequest } from '../../src/native-provider.mjs';
 import { lengthDelimited as m, varintField as v } from '../protobuf.mjs';
 
@@ -46,7 +47,9 @@ test('advertised models are exact modes 3/8/1/6, selected model labels, gemini-a
     assert.equal(state.options[0].modeCategory, mode);
     assert.equal(Object.hasOwn(state.options[0], 'generationLedgerPath'), false);
     assert.equal(result.resolvedModeCategory, mode);
-    assert.equal(state.options[0].temporaryChat, true);
+    // Temporary chat (field 31 isTemporaryChat) makes upstream force Auto (mode 6); explicit
+    // modes must open persisted turns so the requested mode is honored.
+    assert.equal(state.options[0].temporaryChat, mode === 6);
     assert.equal(state.options[0].thinkingLevel, 2);
     assert.equal(state.cancelled, 1);
     assert.equal(result.raw, undefined); assert.equal(result.continuation, undefined);
@@ -58,6 +61,7 @@ test('advertised models are exact modes 3/8/1/6, selected model labels, gemini-a
     const result = await p.runTurn('a', request({ model: aliasModel }));
     assert.equal(result.model, 'gemini-neon');
     assert.equal(state.options[0].modeCategory, 3);
+    assert.equal(state.options[0].temporaryChat, false);
     assert.equal(result.resolvedModeCategory, 3);
     assert.equal(result.attribution, 'Used 4 Neon High model');
   }
@@ -66,6 +70,36 @@ test('advertised models are exact modes 3/8/1/6, selected model labels, gemini-a
     const { p } = fixture([event(frame('ok', { mode: 3, attribution: badAttr })), end()]);
     await rejects(p.runTurn('a', request({ model: 'gemini-neon' })), 'MODEL_DOWNGRADE_REJECTED');
   }
+});
+
+test('temporaryChat tracks the requested mode: explicit modes persist, Auto and mode 6 stay temporary', async () => {
+  // Upstream resolves field 31 isTemporaryChat=1 as Auto (mode 6) and ignores the requested mode.
+  for (const [model, mode] of [['gemini-neon', 3], ['gemini-carbon', 8], ['gemini-hydrogen', 1], ['gemini-flash-lite', 6]]) {
+    const { p, state } = fixture([event(frame('ok', { mode })), end()]);
+    await p.runTurn('a', request({ model }));
+    assert.equal(state.options[0].modeCategory, mode);
+    assert.equal(state.options[0].temporaryChat, mode === 6, `${model} temporaryChat must be ${mode === 6}`);
+  }
+  const auto = fixture([event(frame('ok', { mode: 6, attribution: null })), end()], { allowAutoModel: true });
+  const result = await auto.p.runTurn('a', request({ model: 'gemini-auto' }));
+  assert.equal(result.model, 'gemini-auto');
+  assert.equal(auto.state.options[0].modeCategory, null);
+  assert.equal(auto.state.options[0].smartModelSelection, true);
+  assert.equal(auto.state.options[0].temporaryChat, true);
+});
+
+test('temporaryChatForMode and the wire agree: field 31 is emitted only for Auto-equivalent requests', async () => {
+  const { temporaryChatForMode } = await import('../../src/openai-contract.mjs');
+  assert.equal(temporaryChatForMode(null), true);
+  assert.equal(temporaryChatForMode(undefined), true);
+  assert.equal(temporaryChatForMode(6), true);
+  for (const mode of [1, 3, 8]) assert.equal(temporaryChatForMode(mode), false);
+  const { buildClientGenerate } = await import('../robin-current.mjs');
+  const { parse } = await import('../protobuf.mjs');
+  const withField = buildClientGenerate({ userText: 'x', clientMetadata: { clientType: 21 }, temporaryChat: true, smartModelSelection: true });
+  assert.ok(parse(withField).some(field => field.number === 31), 'temporary chat must encode field 31');
+  const withoutField = buildClientGenerate({ userText: 'x', clientMetadata: { clientType: 21 }, temporaryChat: false });
+  assert.ok(!parse(withoutField).some(field => field.number === 31), 'persisted chat must omit field 31');
 });
 
 test('gemini-carbon requires resolved mode 8 plus Carbon attribution, and Carbon/Neon/Hydrogen/argon never accept each other\'s evidence', async () => {
@@ -520,9 +554,40 @@ test('F7: GrpcMessageReader assembles fragmented, zero-length, and 1 MiB frames 
   assert.equal(bigOut[0][bigPayload.length - 1], 0x61);
   assert.ok(elapsedMs < 200, `expected linear O(n) 1 MiB frame assembly, took ${elapsedMs.toFixed(2)}ms`);
 
-  // Error boundaries remain intact: compressed flag, budget overflow, truncated stream.
-  const badComp = new GrpcMessageReader();
-  assert.throws(() => badComp.push(Buffer.from([1, 0, 0, 0, 1, 0x41])), /Compressed/);
+  // Compressed (gzip) gRPC messages decode inside the same frame budget; unknown
+  // flag bytes, empty compressed frames, malformed gzip and oversized decompressed
+  // payloads still fail closed.
+  const gzPayload = Buffer.from('hello-gzip-grpc');
+  const gz = zlib.gzipSync(gzPayload);
+  const gzFramed = Buffer.concat([Buffer.from([1, 0, 0, 0, gz.length]), gz]);
+  const gzReader = new GrpcMessageReader();
+  assert.deepEqual(gzReader.push(gzFramed.subarray(0, 3)), []);
+  assert.deepEqual(gzReader.push(gzFramed.subarray(3)), [gzPayload]);
+  const badFlag = new GrpcMessageReader();
+  assert.throws(() => badFlag.push(Buffer.from([2, 0, 0, 0, 1, 0x41])), /flag/);
+  // Empty compressed payload is malformed, never an empty frame.
+  const emptyGzip = new GrpcMessageReader();
+  assert.throws(() => emptyGzip.push(Buffer.from([1, 0, 0, 0, 0])), /empty/i);
+  // Compressed length fits the frame budget while decoded output exceeds it (ERR_BUFFER_TOO_LARGE).
+  const bomb = zlib.gzipSync(Buffer.alloc(64));
+  assert.ok(bomb.length <= 32 && 64 > 32, `fixture gzip length ${bomb.length} must fit a 32-byte frame budget`);
+  const bombReader = new GrpcMessageReader({ maxBytes: 32 });
+  assert.throws(() => bombReader.push(Buffer.concat([Buffer.from([1, 0, 0, 0, bomb.length]), bomb])), error => error?.code === 'ERR_BUFFER_TOO_LARGE');
+  // Malformed gzip bytes fail closed.
+  const malformedGzip = new GrpcMessageReader();
+  assert.throws(() => malformedGzip.push(Buffer.concat([Buffer.from([1, 0, 0, 0, 4]), Buffer.from([1, 2, 3, 4])])));
+  // Mixed frames reset the compressed flag between messages.
+  const mixedReader = new GrpcMessageReader();
+  assert.deepEqual(mixedReader.push(Buffer.concat([gzFramed, frameGrpcMessage(Buffer.from('plain')), gzFramed])), [gzPayload, Buffer.from('plain'), gzPayload]);
+  // Per-push decoded output budget stops a batch of compressed frames before decoding past the budget.
+  const gz60 = zlib.gzipSync(Buffer.alloc(60));
+  const gz60Framed = Buffer.concat([Buffer.from([1, 0, 0, 0, gz60.length]), gz60]);
+  assert.ok(gz60.length <= 32, `fixture gzip length ${gz60.length} must fit a 32-byte frame budget`);
+  const batchReader = new GrpcMessageReader({ maxBytes: 32, maxDecodedBytes: 100 });
+  assert.equal(batchReader.push(gz60Framed).length, 1);
+  assert.throws(() => batchReader.push(Buffer.concat([gz60Framed, gz60Framed])), error => error?.code === 'ERR_BUFFER_TOO_LARGE');
+
+  // Error boundaries remain intact: budget overflow, truncated stream.
   const smallBudget = new GrpcMessageReader({ maxBytes: 8 });
   assert.throws(() => smallBudget.push(frameGrpcMessage(Buffer.alloc(9))), RangeError);
   const trunc = new GrpcMessageReader();
@@ -665,7 +730,7 @@ test('Batch 3A: incremental preCallContent scales linearly across 800 deferred f
     clientType: 21,
     languageCode: 'en',
     interfaceLanguageCode: 'en',
-    clientVersion: '1.135.1.1291',
+    clientVersion: '1.159.4.1815',
     clientInstanceId: '00000000-0000-4000-8000-000000000000',
     triggerType: 1,
     uiSource: 1,

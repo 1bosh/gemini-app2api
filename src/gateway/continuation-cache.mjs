@@ -130,7 +130,7 @@ function hashContinuationPrefix(policyHash, normalizedMessages) {
 
 /**
  * Shared single-source-of-truth planner for opt-in stateless-client Robin
- * continuation prefix caching (`temporaryChat: true`, Gateway & standalone plugins).
+ * continuation prefix caching (Gateway & standalone plugins; temporaryChat follows `temporaryChatForMode`).
  */
 export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   const makeIneligible = (bypassReason) => ({
@@ -312,7 +312,7 @@ function handleRejection(convId, contBytes) {
 
 /**
  * RAM-only, bounded LRU single-writer leased conversation cursor store for
- * stateless-client Robin continuation prefix caching (`temporaryChat: true`).
+ * stateless-client Robin continuation prefix caching (temporaryChat follows `temporaryChatForMode`).
  *
  * Security & correctness invariants:
  * - Keys are process-local HMAC-SHA256 digests over (owner, partition, prefixHash).

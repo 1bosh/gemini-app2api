@@ -12,7 +12,7 @@
       "prefixCache": {
         "type": "boolean",
         "default": false,
-        "description": "Opt-in stateless prefix caching using ephemeral temporaryChat Robin continuation handles (saves prompt payload bytes on long multi-turn text/tool sessions; off by default)."
+        "description": "Opt-in stateless prefix caching using in-memory Robin continuation handles (saves prompt payload bytes on long multi-turn text/tool sessions; off by default; explicit Neon/Carbon/Hydrogen turns persist in Gemini history, only Auto/mode 6 stay temporaryChat)."
       }
     }
   },

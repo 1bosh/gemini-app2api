@@ -21,6 +21,13 @@ export const NATIVE_MODELS = Object.freeze(['gemini-neon', 'gemini-carbon', 'gem
 export const MODEL_ALIASES = Object.freeze({ 'gemini-argon': 'gemini-neon' });
 // Native ModeCategory wire values: PRO=3 (Gemini 4 Neon), ULTRA=8 (Gemini 4 Carbon, eligible Google AI Pro / Ultra accounts), FAST=1 (Gemini 4 Hydrogen), FLASH_LITE=6. Never auto/Plus.
 export const MODEL_MODES = Object.freeze({ 'gemini-neon': 3, 'gemini-carbon': 8, 'gemini-hydrogen': 1, 'gemini-flash-lite': 6 });
+// Robin `ClientGenerateRequest` field 31 (`isTemporaryChat = 1`) makes upstream resolve every turn
+// as Auto (mode category 6) and ignore the requested mode, so temporary chat is only valid for
+// Auto-equivalent requests (omitted/smart-selected mode or mode 6). Explicit modes must persist.
+const TEMPORARY_CHAT_MODES = Object.freeze([MODEL_MODES['gemini-flash-lite']]);
+export function temporaryChatForMode(modeCategory) {
+  return modeCategory === null || modeCategory === undefined || TEMPORARY_CHAT_MODES.includes(modeCategory);
+}
 export const NATIVE_SEARCH_THINKING_LEVELS = Object.freeze({
   'gemini-neon': Object.freeze([0, 1, 2]),
   'gemini-hydrogen': Object.freeze([0, 1, 2]),

@@ -3,8 +3,9 @@
  */
 import { lengthDelimited as message, varintField, varint, parse, MAX_MESSAGE_BYTES } from './protobuf.mjs';
 import { TextDecoder } from 'node:util';
+import zlib from 'node:zlib';
 
-export const NATIVE_VERSION = '1.135.1.1291';
+export const NATIVE_VERSION = '1.159.4.1815';
 export const GATEWAY_USER_AGENT = 'node';
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 function text(value) {
@@ -539,12 +540,15 @@ export function frameGrpcMessage(bytes) {
 
 /** Portable streaming frame reader. No network, token, App or IPC dependencies. */
 export class GrpcMessageReader {
-  constructor({ maxBytes = MAX_MESSAGE_BYTES } = {}) {
+  constructor({ maxBytes = MAX_MESSAGE_BYTES, maxDecodedBytes = maxBytes } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_MESSAGE_BYTES) throw new RangeError('Invalid frame budget');
+    if (!Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1 || maxDecodedBytes > MAX_MESSAGE_BYTES) throw new RangeError('Invalid decoded frame budget');
     this.maxBytes = maxBytes;
+    this.maxDecodedBytes = maxDecodedBytes;
     this.header = Buffer.allocUnsafe(5);
     this.headerBytes = 0;
     this.expectedLength = null;
+    this.expectedCompressed = false;
     this.payloadChunks = [];
     this.payloadBytes = 0;
     this.closed = false;
@@ -553,6 +557,12 @@ export class GrpcMessageReader {
     if (this.closed) throw new Error('Reader already closed');
     if (!Buffer.isBuffer(bytes)) throw new TypeError('Expected Buffer');
     const frames = [];
+    let decodedBytes = 0;
+    const decode = payload => {
+      const out = this.#decodeFrame(payload, this.maxDecodedBytes - decodedBytes);
+      if (this.expectedCompressed) decodedBytes += out.length;
+      return out;
+    };
     let offset = 0;
     while (offset < bytes.length) {
       if (this.expectedLength === null) {
@@ -561,12 +571,15 @@ export class GrpcMessageReader {
         this.headerBytes += take;
         offset += take;
         if (this.headerBytes < 5) continue;
-        if (this.header[0] !== 0) throw new Error('Compressed gRPC messages not supported');
+        const flag = this.header[0];
+        if (flag !== 0 && flag !== 1) throw new Error('Invalid gRPC frame flag');
+        this.expectedCompressed = flag === 1;
         const length = this.header.readUInt32BE(1);
         if (length > this.maxBytes) throw new RangeError('gRPC frame exceeds budget');
         if (length === 0) {
-          frames.push(Buffer.alloc(0));
+          frames.push(decode(Buffer.alloc(0)));
           this.headerBytes = 0;
+          this.expectedCompressed = false;
           continue;
         }
         this.expectedLength = length;
@@ -579,22 +592,31 @@ export class GrpcMessageReader {
       this.payloadBytes += take;
       const owned = Buffer.from(slice);
       if (this.payloadChunks.length === 0 && this.payloadBytes === this.expectedLength) {
-        frames.push(owned);
+        frames.push(decode(owned));
         this.headerBytes = 0;
         this.expectedLength = null;
+        this.expectedCompressed = false;
         this.payloadBytes = 0;
         continue;
       }
       this.payloadChunks.push(owned);
       if (this.payloadBytes === this.expectedLength) {
-        frames.push(Buffer.concat(this.payloadChunks, this.expectedLength));
+        frames.push(decode(Buffer.concat(this.payloadChunks, this.expectedLength)));
         this.headerBytes = 0;
         this.expectedLength = null;
+        this.expectedCompressed = false;
         this.payloadChunks = [];
         this.payloadBytes = 0;
       }
     }
     return frames;
+  }
+  /** gzip-compressed gRPC message payloads stay bounded per frame and per push() output budget. */
+  #decodeFrame(payload, remainingBytes) {
+    if (!this.expectedCompressed) return payload;
+    if (payload.length === 0) throw new Error('Compressed gRPC frame is empty');
+    if (remainingBytes < 1) throw new RangeError('gRPC decoded frame budget exceeded');
+    return zlib.gunzipSync(payload, { maxOutputLength: remainingBytes });
   }
   finish() {
     this.closed = true;
