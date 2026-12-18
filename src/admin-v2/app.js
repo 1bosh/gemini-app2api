@@ -305,7 +305,7 @@ async function api(path, { method = 'GET', data, signal, onResponse } = {}) {
 }
 function expireSession() {
   modelTests.clear(); revealedKeys.clear();
-  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); memoryChecks.clear(); accountDisclosures.clear();
+  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); preferenceChecks.clear(); accountDisclosures.clear();
   S.epoch++; S.routeEpoch++; S.authenticated = false; S.csrf = ''; S.overview = null; S.accounts = null; S.keys = null; S.settings = null; S.draft = null; S.diagnostics = null; S.configCopied = false; S.lastInspectedRequestId = ''; S.folds = {}; S.deepLink = {}; S.accountNotice = '';
   S.accountQuery = ''; S.accountStatus = ''; S.accountAttention = false; S.accountCategory = ''; S.accountQuickFilter = ''; S.selectedAccountId = ''; S.pendingAccountLookup = ''; closeAccountDrawer(false);
   S.loginAcceptTerms = false;
@@ -872,37 +872,58 @@ async function refreshAccountQuota(account) {
     }
   }
 }
-const memoryChecks = new Map();
-function accountMemoryView(a) {
-  const check = memoryChecks.get(a.id), blocked = quotaRefreshBlockReason(a);
+const preferenceChecks = new Map();
+function accountPreferenceView(a, kind) {
+  const memory = kind === 'memory';
+  const check = preferenceChecks.get(kind + ':' + a.id), blocked = quotaRefreshBlockReason(a);
   const enabled = blocked ? null : check?.enabled;
   const label = enabled === true ? L('On', '開啟', '开启') : enabled === false ? L('Off', '關閉', '关闭') : t('unknown');
+  const title = memory ? L('Memory (reported)', '記憶（回報值）', '记忆（报告值）') : L('Gemini History (reported)', 'Gemini 記錄（回報值）', 'Gemini 历史记录（报告值）');
+  const action = memory ? L('Check memory', '查詢記憶', '查询记忆') : L('Check history setting', '查詢記錄設定', '查询历史记录设置');
   const hint = check?.throttled ? L('Wait 30 seconds before checking again.', '請等待 30 秒再查詢。', '请等待 30 秒再查询。')
-    : check?.failed ? L('Memory check failed.', '記憶查詢失敗。', '记忆查询失败。')
+    : check?.unconfirmed ? L('Change not verified. Check memory again before making another change.', '未能確認變更，請先重新查詢記憶。', '未能确认更改，请先重新查询记忆。')
+    : check?.failed ? L('Could not check this setting.', '無法查詢此設定。', '无法查询此设置。')
     : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 未回報此設定。', 'Google 未返回此设置。')
-    : L('Google’s enable_memory flag may differ from the app switch. It does not verify personalization or History.', 'Google 回報的 enable_memory 可能與 App 開關不同，不能據此判斷個人化或記錄是否生效。', 'Google 返回的 enable_memory 可能与应用开关不同，不能据此判断个性化或历史记录是否生效。');
-  return el('section', { class: 'account-subscription', 'data-memory': a.id },
-    el('div', { class: 'subscription-summary' }, el('h3', { class: 'help' }, L('Memory (reported)', '記憶（回報值）', '记忆（报告值）')), badge(label, '', false, { 'data-memory-status': '' }),
-      btn(check?.pending ? L('Checking…', '查詢中…', '查询中…') : L('Check memory', '查詢記憶', '查询记忆'), () => checkAccountMemory(a.id), { class: 'compact quiet', 'data-action': 'check-memory', 'data-id': a.id, disabled: Boolean(blocked || check?.pending), title: blocked || hint })),
+    : memory ? L('Google’s enable_memory flag may differ from the app switch. It does not verify personalization or History.', 'Google 回報的 enable_memory 可能與 App 開關不同，不能據此判斷個人化或記錄是否生效。', 'Google 返回的 enable_memory 可能与应用开关不同，不能据此判断个性化或历史记录是否生效。')
+    : L('Read-only bard_activity_enabled flag. No chats are read.', '只查詢 bard_activity_enabled 開關，不讀取對話。', '只查询 bard_activity_enabled 开关，不读取对话。');
+  return el('section', { class: 'account-subscription', ['data-' + kind]: a.id },
+    el('div', { class: 'subscription-summary' }, el('h3', { class: 'help' }, title), badge(label, '', false, { ['data-' + kind + '-status']: '' }),
+      btn(check?.pending ? t('loading') : action, () => requestPreference(a.id, kind), { class: 'compact quiet', 'data-action': 'check-' + kind, 'data-id': a.id, disabled: Boolean(blocked || check?.pending), title: blocked || hint }),
+      memory && typeof enabled === 'boolean' && !check.pending && btn(enabled ? L('Turn off memory', '關閉記憶', '关闭记忆') : L('Turn on memory', '開啟記憶', '开启记忆'), () => confirmMemoryChange(a, !enabled), { class: 'compact', 'data-action': 'toggle-memory', 'data-id': a.id })),
     el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
+      !memory && el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage on Google', '前往 Google 管理', '前往 Google 管理')),
       !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢 ', '上次查询 ') + date(check.checkedAt))));
 }
-async function checkAccountMemory(id) {
+function confirmMemoryChange(a, enabled) {
+  const title = enabled ? L('Turn on Gemini Memory?', '開啟 Gemini 記憶？', '开启 Gemini 记忆？') : L('Turn off Gemini Memory?', '關閉 Gemini 記憶？', '关闭 Gemini 记忆？');
+  confirmDialog(title, L('This changes enable_memory for the entire Google account, not just the gateway. The app switch may differ. It does not change History or delete existing data.', '這會更改整個 Google 帳戶的 enable_memory，並不限於閘道。App 開關可能不同。此操作不會更改記錄設定或刪除現有資料。', '这会更改整个 Google 账户的 enable_memory，并不限于网关。应用开关可能不同。此操作不会更改历史记录设置或删除现有数据。'),
+    accountDisplayName(a) + ' · ' + a.id, () => requestPreference(a.id, 'memory', enabled), enabled ? L('Turn on', '開啟', '开启') : L('Turn off', '關閉', '关闭'), true);
+}
+async function requestPreference(id, kind, enabled) {
   if (DEMO) { toast(L('Synthetic preview only. No Google request sent.', '僅為合成預覽，沒有發送 Google 請求。')); return; }
-  if (memoryChecks.get(id)?.pending) return;
+  const key = kind + ':' + id, previous = preferenceChecks.get(key);
+  if (previous?.pending) return;
+  const write = kind === 'memory' && typeof enabled === 'boolean';
   const epoch = S.epoch, check = { pending: true };
-  memoryChecks.set(id, check); render();
+  preferenceChecks.set(key, check); render();
   try {
-    const { memory } = await api(`/accounts/${encodeURIComponent(id)}/memory`, { method: 'POST', data: {} });
-    check.enabled = memory.enabled;
-    check.checkedAt = memory.checkedAt;
-  } catch (error) { check.failed = true; check.throttled = error?.code === 'MEMORY_CHECK_THROTTLED'; }
-  finally {
+    const options = write ? { method: 'PATCH', data: { enabled, confirmed: true } } : { method: 'POST', data: {} };
+    const result = (await api('/accounts/' + encodeURIComponent(id) + '/' + kind, options))[kind];
+    if (write && result?.enabled !== enabled) throw { code: 'INVALID_RESPONSE' };
+    check.enabled = result.enabled;
+    check.checkedAt = result.checkedAt;
+    if (write && S.epoch === epoch) toast(L('Memory preference verified by Google read-back.', '已重新查詢 Google，確認記憶設定。', '已重新查询 Google，确认记忆设置。'));
+  } catch (error) {
+    check.throttled = !write && error?.code?.endsWith('_CHECK_THROTTLED');
+    if (check.throttled && previous) Object.assign(check, { enabled: previous.enabled, checkedAt: previous.checkedAt });
+    check.unconfirmed = write;
+    check.failed = true;
+  } finally {
     check.pending = false;
     if (S.epoch === epoch && S.authenticated && S.selectedAccountId === id) {
       const refocus = document.activeElement === $('account-drawer');
       render();
-      if (refocus) $('account-drawer')?.querySelector('[data-action="check-memory"]')?.focus({ preventScroll: true });
+      if (refocus) $('account-drawer')?.querySelector('[data-action="check-' + kind + '"]')?.focus({ preventScroll: true });
     }
   }
 }
@@ -1485,7 +1506,8 @@ function renderAccountDrawer() {
       el('div', { id: `drawer-raw-paths-${a.id}` }, accountRawRowIdentities(a))),
     accountQuotaView(a),
     accountSubscriptionView(a),
-    accountMemoryView(a),
+    accountPreferenceView(a, 'memory'),
+    accountPreferenceView(a, 'history'),
     el('section', { class: 'account-models', id: `account-models-${a.id}`, tabindex: '-1' }, el('h3', {}, L('Model Access & Verification', '模型存取與驗證')), accountModelStates(a)),
     accountModelTelemetryView(a),
     el('section', { class: 'drawer-section' },

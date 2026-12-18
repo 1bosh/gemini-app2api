@@ -1,10 +1,15 @@
 # Account onboarding and provider availability / 帳戶啟用及供應商可用性
 
-## Check Gemini Memory / 查詢 Gemini 記憶
+## Gemini Memory and History / Gemini 記憶與記錄
 
-**Accounts → account details → Check memory** requests only the `enable_memory` preference via Robin `ReadUserPreferences`. **This reported value can differ from the Gemini app switch.** It does not establish whether personalization is active, whether a specific reply used memory, or whether Gemini History is on. The admin-only `POST /admin/api/accounts/:id/memory` accepts an empty JSON object and requires same-origin CSRF protection. It returns `memory.enabled` (true, false or null if not reported) and `memory.checkedAt`. Results are not saved to disk. No automatic lookup, preference writes, or conversations. Wait 30 seconds between checks on the same account.
+In **Accounts → account details**, use **Check memory** or **Check history setting**. These separate, manual queries request one boolean each via `ReadUserPreferences`, not the contents of memories or chats. **Reported flags can differ from the app UI.** They do not establish whether a particular reply was personalized or how long Google retains data. Missing values are **Unknown**, never inferred from another flag.
 
-「帳戶 → 帳戶詳情 → 查詢記憶」只會在按下按鈕時查詢 `enable_memory`，不會讀取記憶內容。此回報值可能與 Gemini App 的開關不同，不能據此判斷個人化是否生效。未回報時顯示「未知」，不代表已關閉。此操作不會修改 Google 設定。[Gemini 記錄](https://myactivity.google.com/product/gemini)與[記憶](https://support.google.com/gemini/answer/16598625?hl=zh-HK)需要分開管理。
+- **Memory** (`enable_memory`): after checking, select **Turn on memory** or **Turn off memory** and confirm the account. This changes the **Google account**, not just this gateway. The gateway sends only this preference, then reads it back. If verification fails, check again before retrying: Google may already have applied the change. The gateway discards that account’s prefix-cache cursors after a write attempt.
+- **History** (`bard_activity_enabled`): read-only here. Manage it at [Gemini History](https://myactivity.google.com/product/gemini) after checking the signed-in account. Turning off Memory does not delete chats.
+
+Admin session, same-origin and CSRF checks are required. `POST /admin/api/accounts/:id/memory` and `POST /admin/api/accounts/:id/history` take `{}` and return `memory` or `history` with `enabled` (boolean or null) and `checkedAt`. Wait 30 seconds between manual reads of the same flag. Only `PATCH /admin/api/accounts/:id/memory` accepts a change: `{"confirmed":true,"enabled":false}` (or `true` to enable). No automatic writes, retries or storage of preference values on disk.
+
+在「帳戶 → 帳戶詳情」分別按「查詢記憶」或「查詢記錄設定」。每次只查詢一個開關，不會讀取記憶或對話內容。Google 回報值可能與 App 不同，未回報會顯示「未知」。查詢記憶後可選擇開啟或關閉，請先確認目標帳戶：**變更適用於整個 Google 帳戶**。閘道只送出 `enable_memory`，再讀回核對。未能確認時請先重新查詢，不要直接重試。[Gemini 記錄](https://myactivity.google.com/product/gemini)在管理台只供查詢，請到 Google 管理。
 
 ## Read-only subscription snapshots / 唯讀訂閱快照
 

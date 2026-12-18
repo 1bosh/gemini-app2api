@@ -1,7 +1,7 @@
 import { acceptGoogleMainTerms, termsFailureCode, safeTerms, safeTermsEvidence } from "./terms.mjs";
 import { fetchGoogleUsageInfo } from "./quota-transport.mjs";
 import { decodeUsageInfo, safeQuota, quotaFailureCode, mergeQuotaObservation } from "./quota.mjs";
-import { fetchGoogleMemory, fetchGoogleSubscription } from "./subscription-transport.mjs";
+import { fetchGoogleHistory, fetchGoogleMemory, fetchGoogleSubscription, updateGoogleMemory } from "./subscription-transport.mjs";
 import { decodeSubscription, safeSubscription, subscriptionFailureCode } from "./subscription.mjs";
 import crypto from "node:crypto";
 import {
@@ -23,7 +23,7 @@ export class Accounts {
   #termsEntries = new Map();
   #quotaEntries = new Map();
   #subscriptionEntries = new Map();
-  #memoryChecks = new WeakMap();
+  #preferenceChecks = new WeakMap();
   constructor(
     store,
     {
@@ -36,6 +36,8 @@ export class Accounts {
       quotaFetch = fetchGoogleUsageInfo,
       subscriptionFetch = fetchGoogleSubscription,
       memoryFetch = fetchGoogleMemory,
+      memoryUpdate = updateGoogleMemory,
+      historyFetch = fetchGoogleHistory,
       termsAccept = acceptGoogleMainTerms,
       termsTimeoutMs = 35000,
       refreshRetryDelayMs = 150,
@@ -53,6 +55,8 @@ export class Accounts {
     this.quotaFetch = quotaFetch;
     this.subscriptionFetch = subscriptionFetch;
     this.memoryFetch = memoryFetch;
+    this.memoryUpdate = memoryUpdate;
+    this.historyFetch = historyFetch;
     this.subscriptionPending = new Map();
     this.subscriptionAttempts = new Map();
     this.subscriptionControllers = new Map();
@@ -675,30 +679,59 @@ export class Accounts {
     this.#trackBackground(task);
     return this.#awaitSingleFlight(entry, signal, 'QUOTA_CANCELLED');
   }
-  // Manual, transient lookup only. Never copy Google preferences into account state.
-  async checkMemory(id, { signal } = {}) {
+  checkMemory(id, { signal } = {}) {
+    return this.#accountPreference(id, 'memory', signal);
+  }
+  checkHistory(id, { signal } = {}) {
+    return this.#accountPreference(id, 'history', signal);
+  }
+  async updateMemory(id, { enabled, confirmed, signal, onDispatch } = {}) {
+    if (confirmed !== true) throw fault('CONFIRMATION_REQUIRED', 400);
+    if (typeof enabled !== 'boolean') throw fault('INVALID_MEMORY_SETTING', 400);
+    return this.#accountPreference(id, 'memory', signal, { enabled, onDispatch });
+  }
+  // Never persist Google preferences. Serialize reads and writes of a given flag
+  // so a concurrent lookup cannot race the write/read-back pair.
+  async #accountPreference(id, kind, signal, change = null) {
     const account = this.record(id);
     if (!account.enabled) throw fault('ACCOUNT_DISABLED', 409);
     if (!account.refreshToken || account.status === 'auth_error') throw fault('ACCOUNT_LOGIN_REQUIRED', 401);
-    const deadline = AbortSignal.timeout(15000);
+    const prefix = change ? 'MEMORY_UPDATE' : kind === 'memory' ? 'MEMORY_CHECK' : 'HISTORY_CHECK';
+    const deadline = AbortSignal.timeout(change ? 30000 : 15000);
     const stop = AbortSignal.any([this.shutdownController.signal, deadline, ...(signal ? [signal] : [])]);
-    const cancelled = () => deadline.aborted ? fault('MEMORY_CHECK_TIMEOUT', 504) : fault('MEMORY_CHECK_CANCELLED', 499);
+    const cancelled = () => deadline.aborted ? fault(prefix + '_TIMEOUT', 504) : fault(prefix + '_CANCELLED', 499);
     const valid = () => !stop.aborted && account.enabled && this.store.data.accounts.includes(account);
     if (!valid()) throw cancelled();
+    const checks = this.#preferenceChecks.get(account) ?? {};
+    this.#preferenceChecks.set(account, checks);
+    if (checks[kind]?.busy) throw fault('PREFERENCE_BUSY', 409);
     const now = this.now();
-    if (now - (this.#memoryChecks.get(account) ?? -Infinity) < 30000) throw fault('MEMORY_CHECK_THROTTLED', 429);
-    this.#memoryChecks.set(account, now);
-    const token = await this.#raceShutdown(this.getValidAccessToken(id), cancelled, stop);
-    if (!valid()) throw cancelled();
+    if (!change && now - (checks[kind]?.last ?? -Infinity) < 30000) throw fault(prefix + '_THROTTLED', 429);
+    checks[kind] = { busy: true, last: change ? undefined : now };
+    const bounded = task => this.#raceShutdown(this.#trackBackground(task), cancelled, stop);
+    let dispatched = false;
     try {
-      const pending = this.memoryFetch(token, { signal: stop });
-      const enabled = await this.#raceShutdown(this.#trackBackground(pending), cancelled, stop);
+      const token = await this.#raceShutdown(this.getValidAccessToken(id), cancelled, stop);
       if (!valid()) throw cancelled();
+      if (change) {
+        change.onDispatch?.();
+        dispatched = true;
+        await bounded(this.memoryUpdate(token, change.enabled, { signal: stop }));
+        if (!valid()) throw cancelled();
+      }
+      const read = kind === 'memory' ? this.memoryFetch : this.historyFetch;
+      const enabled = await bounded(read(token, { signal: stop }));
+      if (!valid()) throw cancelled();
+      if (change && enabled !== change.enabled) throw fault('MEMORY_UPDATE_UNCONFIRMED', 502);
       return { enabled: typeof enabled === 'boolean' ? enabled : null, checkedAt: new Date(this.now()).toISOString() };
     } catch (error) {
+      // Once sent, a timeout or cancellation cannot prove that Google did not apply it.
+      if (dispatched) throw fault('MEMORY_UPDATE_UNCONFIRMED', 502);
       if (!valid()) throw cancelled();
-      if (error?.status === 504) throw fault('MEMORY_CHECK_TIMEOUT', 504);
-      throw fault('MEMORY_CHECK_FAILED', error?.status === 429 ? 429 : 502);
+      if (error?.status === 504) throw fault(prefix + '_TIMEOUT', 504);
+      throw fault(prefix + '_FAILED', error?.status === 429 ? 429 : 502);
+    } finally {
+      checks[kind].busy = false;
     }
   }
   async refreshSubscription(id, { signal } = {}) {

@@ -1642,22 +1642,41 @@ export function createGateway({
           if (!protocol.NATIVE_MODELS.includes(model)) throw fault("UNSUPPORTED_MODEL");
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
-        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|memory|quota)$/);
-        if (accountLookup && req.method === "POST") {
+        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|memory|history|quota)$/);
+        const updateMemory = accountLookup?.[2] === 'memory' && req.method === 'PATCH';
+        if (accountLookup && (req.method === 'POST' || updateMemory)) {
           const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
-          only(body, []);
+          only(body, updateMemory ? ['enabled', 'confirmed'] : []);
           const controller = new AbortController();
           const cancel = () => { if (!res.writableEnded) controller.abort(); };
           req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
           if (req.aborted || res.destroyed) cancel();
           try {
             const options = { signal: controller.signal };
+            if (updateMemory) {
+              let dispatched = false;
+              try {
+                const memory = await accounts.updateMemory(id, {
+                  ...options, enabled: body.enabled, confirmed: body.confirmed,
+                  onDispatch: () => { dispatched = true; },
+                });
+                auditEvent('memory.updated', id);
+                return json(res, { memory });
+              } catch (error) {
+                if (dispatched) auditEvent('memory.unconfirmed', id);
+                throw error;
+              } finally {
+                // Don't reuse a prior personalization context, even after a lost acknowledgement.
+                if (dispatched) continuationCache.evictByAccount(id);
+              }
+            }
             const result = kind === 'memory' ? await accounts.checkMemory(id, options)
+              : kind === 'history' ? await accounts.checkHistory(id, options)
               : kind === 'subscription' ? await accounts.refreshSubscription(id, options)
               : await accounts.refreshQuota(id, options);
-            auditEvent(kind === 'memory' ? 'memory.check' : `${kind}.refresh`, id);
+            auditEvent(kind === 'memory' || kind === 'history' ? `${kind}.check` : `${kind}.refresh`, id);
             return json(res, { [kind]: result });
           } finally {
             req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);

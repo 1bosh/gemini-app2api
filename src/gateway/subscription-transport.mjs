@@ -1,6 +1,6 @@
-// Bounded, read-only account RPCs. No generation, preference updates or retries.
+// Bounded account RPCs. No generation or retries. Only the explicit Memory setter writes.
 import http2 from 'node:http2';
-import { lengthDelimited as message, parse } from '../../native-wire/protobuf.mjs';
+import { lengthDelimited as message, varintField, parse } from '../../native-wire/protobuf.mjs';
 import { GrpcMessageReader, frameGrpcMessage, buildRequestMetadata, NATIVE_VERSION } from '../../native-wire/robin-current.mjs';
 import { buildSubscriptionRequest } from './subscription.mjs';
 import { connectHttp2, resolveOutboundUserAgent } from './outbound-proxy.mjs';
@@ -8,30 +8,50 @@ export const SUBSCRIPTION_ORIGIN = 'https://robinfrontend-pa.googleapis.com';
 export const SUBSCRIPTION_RPC = '/assistant.mobile.robin.RobinService/GetUserStatus';
 const failure = (code, status = 502) => Object.assign(new Error(code), { code, status });
 export function fetchGoogleSubscription(accessToken, options) {
-  return readAccountRpc(accessToken, SUBSCRIPTION_RPC, buildSubscriptionRequest(), options);
+  return accountRpc(accessToken, SUBSCRIPTION_RPC, buildSubscriptionRequest(), options);
 }
 
-// ReadUserPreferences: request field 1 = FieldMask, field 2 = metadata.
-// Neither the endpoint nor the mask is caller-controlled. Never return raw preferences.
-export async function fetchGoogleMemory(accessToken, options) {
-  const request = Buffer.concat([
-    message(1, message(1, Buffer.from('enable_memory'))),
-    message(2, buildRequestMetadata({ clientType: 21, clientVersion: NATIVE_VERSION, uiSource: 1, languageCode: 'en', interfaceLanguageCode: 'en' })),
-  ]);
-  const { payload } = await readAccountRpc(accessToken, '/assistant.mobile.robin.RobinService/ReadUserPreferences', request, options);
+// Robin UserPreferences. Neither masks nor RPC names come from the HTTP client.
+const MEMORY = { field: 200, path: 'enable_memory' };
+const HISTORY = { field: 5, path: 'bard_activity_enabled' };
+const preferenceMask = pref => message(1, Buffer.from(pref.path));
+const preferenceMetadata = () => buildRequestMetadata({ clientType: 21, clientVersion: NATIVE_VERSION, uiSource: 1, languageCode: 'en', interfaceLanguageCode: 'en' });
+
+async function readPreference(accessToken, pref, options) {
+  const request = Buffer.concat([message(1, preferenceMask(pref)), message(2, preferenceMetadata())]);
+  const { payload } = await accountRpc(accessToken, '/assistant.mobile.robin.RobinService/ReadUserPreferences', request, options);
   try {
     const preferences = parse(payload).filter(f => f.number === 1);
     if (!preferences.length) return null;
     if (preferences.length !== 1 || preferences[0].wire !== 2) throw Error();
-    const memory = parse(preferences[0].payload).filter(f => f.number === 200);
-    if (!memory.length) return null; // Absence is not evidence of an explicit opt-out.
-    const [flag] = memory;
-    if (memory.length !== 1 || flag.wire !== 0 || flag.payload.length !== 1 || flag.payload[0] > 1) throw Error();
+    const flags = parse(preferences[0].payload).filter(f => f.number === pref.field);
+    if (!flags.length) return null; // Absence is not evidence of an explicit opt-out.
+    const [flag] = flags;
+    if (flags.length !== 1 || flag.wire !== 0 || flag.payload.length !== 1 || flag.payload[0] > 1) throw Error();
     return flag.payload[0] === 1;
-  } catch { throw failure('INVALID_MEMORY_PREFERENCE'); }
+  } catch { throw failure(pref === MEMORY ? 'INVALID_MEMORY_PREFERENCE' : 'INVALID_HISTORY_PREFERENCE'); }
 }
 
-async function readAccountRpc(accessToken, rpc, payload, { signal, timeoutMs = 10000, connect = connectHttp2 } = {}) {
+export const fetchGoogleMemory = (token, options) => readPreference(token, MEMORY, options);
+export const fetchGoogleHistory = (token, options) => readPreference(token, HISTORY, options);
+
+export async function updateGoogleMemory(accessToken, enabled, options) {
+  if (typeof enabled !== 'boolean') throw failure('INVALID_MEMORY_SETTING', 400);
+  // Never send back a fetched preferences object. Explicitly encode false as 0.
+  const request = Buffer.concat([
+    message(1, varintField(MEMORY.field, Number(enabled))),
+    message(2, preferenceMask(MEMORY)),
+    message(3, preferenceMetadata()),
+  ]);
+  const { payload } = await accountRpc(accessToken, '/assistant.mobile.robin.RobinService/UpdateUserPreferences', request, options);
+  // updateResult: UNKNOWN=0, SUCCESS=1, FAILURE=2. Never expose displayMessage.
+  const results = parse(payload).filter(f => f.number === 1);
+  if (results.length !== 1 || results[0].wire !== 0 || !results[0].payload.equals(Buffer.from([1]))) {
+    throw failure('MEMORY_UPDATE_UNCONFIRMED');
+  }
+}
+
+async function accountRpc(accessToken, rpc, payload, { signal, timeoutMs = 10000, connect = connectHttp2 } = {}) {
   if (typeof accessToken !== 'string' || !accessToken || accessToken.length > 65536 || /\s/.test(accessToken)) throw failure('SUBSCRIPTION_CREDENTIAL_REQUIRED', 401);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) throw failure('INVALID_SUBSCRIPTION_TIMEOUT', 400);
   if (signal?.aborted) throw failure('SUBSCRIPTION_CANCELLED', 499);

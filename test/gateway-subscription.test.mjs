@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { parse, lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import { decodeSubscription, safeSubscription, buildSubscriptionRequest, SUBSCRIPTION_CAPABILITY_USER_TIER } from '../src/gateway/subscription.mjs';
-import { fetchGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory, fetchGoogleMemory, updateGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
 import { hasCarbonAttribution, isConfirmedNeonExcludedSubscription, isConfirmedCarbonExcludedSubscription, modelRoutingAllowed, modelState, verifiedState } from '../src/gateway/provider-state.mjs';
 import { fixture } from './gateway-fixture.mjs';
 const snapshot = (tier = 2) => v(21, tier);
@@ -102,6 +102,92 @@ test('Memory queries use only the enable_memory mask and return explicit boolean
   for (const bytes of [v(1, 0), m(1, v(200, 2)), m(1, m(200, Buffer.from('x'))), m(1, Buffer.concat([v(200, 1), v(200, 0)])), Buffer.concat([m(1, v(200, 1)), m(1, v(200, 0))])]) {
     await assert.rejects(read(bytes), { code: 'INVALID_MEMORY_PREFERENCE' });
   }
+});
+
+test('History reads only bard_activity_enabled; Memory writes mask just enable_memory, including explicit false', async () => {
+  const sent = [];
+  const reply = payload => ({ connect: () => {
+    const client = new EventEmitter(); client.destroy = () => {};
+    client.request = headers => {
+      const request = new EventEmitter();
+      request.end = frame => {
+        sent.push({ path: headers[':path'], fields: parse(frame.subarray(5)) });
+        request.emit('response', { ':status': 200 }); request.emit('data', frameGrpcMessage(payload));
+        request.emit('trailers', { 'grpc-status': '0' }); request.emit('end');
+      };
+      return request;
+    };
+    return client;
+  }});
+  for (const enabled of [false, true]) {
+    const prefs = Buffer.concat([v(5, Number(enabled)), v(200, Number(!enabled))]);
+    assert.equal(await fetchGoogleHistory('synthetic', reply(m(1, prefs))), enabled);
+    const read = sent.pop();
+    assert.equal(read.path, '/assistant.mobile.robin.RobinService/ReadUserPreferences');
+    assert.deepEqual(read.fields.map(f => f.number), [1, 2]);
+    assert.deepEqual(read.fields[0].payload, m(1, Buffer.from('bard_activity_enabled')));
+    await updateGoogleMemory('synthetic', enabled, reply(v(1, 1)));
+    const write = sent.pop();
+    assert.equal(write.path, '/assistant.mobile.robin.RobinService/UpdateUserPreferences');
+    assert.deepEqual(write.fields.map(f => f.number), [1, 2, 3]);
+    assert.deepEqual(write.fields[0].payload, v(200, Number(enabled)));
+    assert.deepEqual(write.fields[1].payload, m(1, Buffer.from('enable_memory')));
+    assert.deepEqual(write.fields[2].payload, read.fields[1].payload);
+  }
+  assert.equal(await fetchGoogleHistory('synthetic', reply(m(1, v(200, 0)))), null);
+  for (const payload of [Buffer.alloc(0), v(1, 0), v(1, 2), v(1, 3), m(1, Buffer.from([1])), Buffer.concat([v(1, 1), v(1, 1)])]) {
+    const before = sent.length;
+    await assert.rejects(updateGoogleMemory('synthetic', false, reply(payload)), { code: 'MEMORY_UPDATE_UNCONFIRMED' });
+    assert.equal(sent.length, before + 1);
+  }
+});
+
+test('Only an authenticated confirmed PATCH writes Memory, never History, and always verifies by read-back', async t => {
+  let value = true; const calls = [];
+  const f = await fixture({
+    memoryFetch: async () => { calls.push('read'); return value; },
+    memoryUpdate: async (_, enabled) => { calls.push(enabled); value = enabled; },
+    historyFetch: async () => false,
+  }); t.after(f.close);
+  const path = 'accounts/acc-0/memory', history = 'accounts/acc-0/history';
+  const patch = (enabled, confirmed = true) => ({ method: 'PATCH', body: { enabled, confirmed } });
+  const post = { method: 'POST', body: {} };
+  for (const sender of [f.request, f.api]) assert.ok((await sender('/admin/api/' + path, patch(false))).status >= 400);
+  for (const body of [{}, { enabled: true }, { confirmed: true }, { enabled: false, confirmed: 1 }, { enabled: 'false', confirmed: true }, { ...patch(false).body, fieldMask: 'bard_activity_enabled' }]) {
+    assert.equal((await f.admin(path, { method: 'PATCH', body })).status, 400);
+  }
+  assert.ok((await f.admin(history, patch(false))).status >= 400);
+  assert.equal((await f.admin(history, { method: 'POST', body: patch(false).body })).status, 400);
+  assert.deepEqual(calls, []);
+  assert.equal((await (await f.admin(history, post)).json()).history.enabled, false);
+  assert.equal((await (await f.admin(path, post)).json()).memory.enabled, true);
+  for (const enabled of [false, true]) {
+    const r = await f.admin(path, patch(enabled)); assert.equal(r.status, 200);
+    assert.equal((await r.json()).memory.enabled, enabled);
+  }
+  assert.deepEqual(calls, ['read', false, 'read', true, 'read']);
+  assert.equal((await f.admin(history, post)).status, 429);
+  assert.ok(f.store.data.accounts.every(a => !Object.hasOwn(a, 'memory') && !Object.hasOwn(a, 'history')));
+});
+
+test('Memory changes serialize per account; uncertain outcomes cannot silently succeed or retry', async t => {
+  let entered, release, writes = 0;
+  const started = new Promise(r => { entered = r; }); const gate = new Promise(r => { release = r; });
+  const f = await fixture({ memoryUpdate: async () => { writes++; entered(); await gate; }, memoryFetch: async () => true }); t.after(f.close);
+  const path = 'accounts/acc-0/memory'; const change = () => f.admin(path, { method: 'PATCH', body: { enabled: false, confirmed: true } });
+  const pending = change(); await started;
+  try {
+    assert.equal((await change()).status, 409);
+    assert.equal((await f.admin(path, { method: 'POST', body: {} })).status, 409);
+  } finally { release(); }
+  const failed = await pending;
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).error.code, 'MEMORY_UPDATE_UNCONFIRMED');
+  f.app.accounts.memoryFetch = async () => null;
+  assert.equal((await change()).status, 502);
+  f.app.accounts.memoryUpdate = async () => { writes++; throw Error('PRIVATE_UPSTREAM'); };
+  const lost = await change(); assert.equal(lost.status, 502); assert.doesNotMatch(await lost.text(), /PRIVATE_UPSTREAM/);
+  assert.equal(writes, 3);
 });
 
 test('Memory check is explicit, scoped, throttled, CSRF protected, and not persisted', async t => {

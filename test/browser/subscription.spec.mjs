@@ -27,6 +27,39 @@ test('Memory is checked manually, off and unknown are distinct across accounts',
   } finally { await f.close(); }
 });
 
+test('History is read-only and Memory toggles require confirmation and verified read-back', async ({ page }) => {
+  let enabled = true, reads = 0, historyReads = 0;
+  const writes = [];
+  const f = await fixture({ adminPassword: '', memoryFetch: async () => { reads++; return enabled; },
+    memoryUpdate: async (_, target) => { writes.push(target); if (writes.length < 3) enabled = target; },
+    historyFetch: async () => { historyReads++; return false; } });
+  try {
+    await page.goto(f.base + '/admin/#accounts');
+    await page.locator('[data-account-card="acc-0"] [data-action="open-drawer"]').click();
+    const panel = page.locator('#account-drawer');
+    const toggle = panel.locator('[data-action="toggle-memory"]');
+    await expect(toggle).toHaveCount(0);
+    expect(historyReads).toBe(0); expect(reads).toBe(0);
+    await panel.locator('[data-action="check-history"]').click();
+    await expect(panel.locator('[data-history-status]')).toHaveText('Off');
+    expect(historyReads).toBe(1); expect(reads).toBe(0);
+    await panel.locator('[data-action="check-memory"]').click();
+    await expect(toggle).toHaveText('Turn off memory');
+    await toggle.click();
+    await expect(page.locator('#dialog-description')).toContainText('entire Google account');
+    await page.locator('#dialog-cancel').click(); expect(writes).toEqual([]);
+    for (const result of ['Off', 'On', 'Unknown']) {
+      await toggle.click(); await page.locator('#dialog-confirm').click();
+      await expect(page.locator('#action-dialog')).not.toBeVisible();
+      await expect(panel.locator('[data-memory-status]')).toHaveText(result);
+      await expect(panel.locator('[data-history-status]')).toHaveText('Off');
+    }
+    await expect(panel.locator('[data-memory]')).toContainText('Change not verified');
+    await expect(toggle).toHaveCount(0);
+    expect(writes).toEqual([false, true, false]); expect(reads).toBe(4); expect(historyReads).toBe(1);
+  } finally { await f.close(); }
+});
+
 test('subscription lookup is explicit, account scoped, bilingual and clear about failed cached data', async ({ page }) => {
   let calls = 0, release;
   const gate = new Promise(resolve => { release = resolve; });
