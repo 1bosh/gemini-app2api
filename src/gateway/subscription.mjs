@@ -4,15 +4,16 @@
 import { parse, lengthDelimited } from '../../native-wire/protobuf.mjs';
 import { buildRequestMetadata } from '../../native-wire/robin-current.mjs';
 import { fault } from './oauth-client-defaults.mjs';
-export const SUBSCRIPTION_FIELDS = Object.freeze({ nativeTier: 21, isForced: 29 });
+export const SUBSCRIPTION_FIELDS = Object.freeze({ nativeTier: 21, isForced: 29, nativePromo: 33 });
+// GetUserStatusResponse.UserSubscriptionPromo. Missing/zero is not proof of full price.
+const PROMOS = Object.freeze({ 1: 'student', 2: 'jio' });
 export const SUBSCRIPTION_CAPABILITY_USER_TIER = 529;
 const TIERS = Object.freeze({ 1: 'free', 2: 'pro', 3: 'ultra', 4: 'plus', 5: 'ultra_neon' });
 // Confirmed Free and Plus accounts are excluded from Neon and Carbon by default;
 // Pro and Ultra accounts are eligible (actual entitlement is still verified upstream per account).
 export const NEON_EXCLUDED_TIERS = Object.freeze(['free', 'plus']);
 export const CARBON_EXCLUDED_TIERS = Object.freeze(['free', 'plus']);
-// Empirical native Robin (=s0) image resolution tiers: Free & Plus output 1K (1024x1024),
-// whereas Pro & Ultra output 2K+ (2048x2048).
+// Tier routing defaults, not pixel guarantees. Promotions are evaluated separately.
 export const STANDARD_IMAGE_TIERS = Object.freeze(['free', 'plus']);
 export const HIGH_RES_IMAGE_TIERS = Object.freeze(['pro', 'ultra', 'ultra_neon']);
 const NEON_EXCLUDED_TIER_SET = new Set(NEON_EXCLUDED_TIERS);
@@ -56,10 +57,12 @@ export function safeSubscription(input) {
   const official = value.source === 'official' && value.provider === 'google-robin' && value.rpc === 'GetUserStatus';
   const nativeTier = official ? integer(value.nativeTier) : null, tier = TIERS[nativeTier] ?? 'unknown';
   const isForced = official && typeof value.isForced === 'boolean' ? value.isForced : null;
+  const nativePromo = official ? integer(value.nativePromo) : null;
   let status = ['unqueried', 'ok', 'missing', 'error'].includes(value.status) ? value.status : 'unqueried';
   if (status === 'ok' && (!official || tier === 'unknown')) status = 'missing';
   return { source: official ? 'official' : 'unknown', provider: official ? 'google-robin' : null, rpc: official ? 'GetUserStatus' : null, status,
     tier, nativeTier, nativeTierName: nativeTier === null ? null : NAMES[nativeTier] ?? 'UNRECOGNIZED',
+    nativePromo, promo: PROMOS[nativePromo] ?? null,
     // GetUserStatus does not establish billing/cancellation ownership details.
     nativeState: null, membershipStatus: 'unknown', isForced,
     updatedAt: timestamp(value.updatedAt), lastAttemptAt: timestamp(value.lastAttemptAt),
@@ -76,12 +79,16 @@ export function decodeSubscription(payload) {
   try {
     if (!Buffer.isBuffer(payload) || payload.length > 512 * 1024) throw Error();
     const fields = parse(payload); if (fields.length > 10000) throw Error();
-    const found = fields.filter(field => field.number === SUBSCRIPTION_FIELDS.nativeTier);
-    if (found.length > 1 || (found.length && found[0].wire !== 0)) throw Error();
-    const forced = fields.filter(field => field.number === SUBSCRIPTION_FIELDS.isForced);
-    if (forced.length > 1 || (forced.length && forced[0].wire !== 0)) throw Error();
-    const nativeTier = found.length ? decodeBoundedVarint(found[0].payload) : null;
-    const isForced = forced.length ? decodeBoundedVarint(forced[0].payload, 1n) === 1 : null;
-    return safeSubscription({ source: 'official', provider: 'google-robin', rpc: 'GetUserStatus', status: TIERS[nativeTier] ? 'ok' : 'missing', nativeTier, isForced });
+    const scalar = (number, max) => {
+      const found = fields.filter(field => field.number === number);
+      if (!found.length) return null;
+      if (found.length !== 1 || found[0].wire !== 0) throw Error();
+      return decodeBoundedVarint(found[0].payload, max);
+    };
+    const nativeTier = scalar(SUBSCRIPTION_FIELDS.nativeTier);
+    const nativePromo = scalar(SUBSCRIPTION_FIELDS.nativePromo);
+    const forced = scalar(SUBSCRIPTION_FIELDS.isForced, 1n);
+    const isForced = forced === null ? null : forced === 1;
+    return safeSubscription({ source: 'official', provider: 'google-robin', rpc: 'GetUserStatus', status: TIERS[nativeTier] ? 'ok' : 'missing', nativeTier, nativePromo, isForced });
   } catch { throw fault('INVALID_SUBSCRIPTION_METADATA', 502); }
 }

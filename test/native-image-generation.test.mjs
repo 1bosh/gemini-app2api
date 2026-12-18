@@ -1518,7 +1518,7 @@ test('Image quality routing: auto prefers Pro/Ultra (2K) with fallback, high/hd 
   store.save();
   const key = store.createKey('img-quality-key');
 
-  const hitTokens = [];
+  const hitTokens = [], downloadQualities = [];
   let failProQuota = false;
   const accounts = new Accounts(store, {
     refresh: async () => ({ accessToken: 'unused', expiresInSeconds: 3600 }),
@@ -1543,7 +1543,10 @@ test('Image quality routing: auto prefers Pro/Ultra (2K) with fallback, high/hd 
       }
       return makeFakeTurn([buildImageGenResponseFrame()]);
     },
-    downloadGeneratedImage: async () => ({ data: TINY_PNG, mimeType: 'image/png', width: 1, height: 1 }),
+    downloadGeneratedImage: async (_url, _token, options) => {
+      downloadQualities.push(options.quality);
+      return { data: TINY_PNG, mimeType: 'image/png', width: 1, height: 1 };
+    },
   });
   const base = await app.listen({ host: '127.0.0.1', port: 0 });
   t.after(() => app.close());
@@ -1568,6 +1571,29 @@ test('Image quality routing: auto prefers Pro/Ultra (2K) with fallback, high/hd 
   }
   assert.equal(hitTokens.every((tok) => tok.startsWith('tok-acc-pro-')), true, `auto must prefer Pro/Ultra: ${hitTokens}`);
   assert.equal(new Set(hitTokens).size, 2, 'auto must round-robin across both Pro accounts');
+
+  // Confirmed Jio uses only standard downloads, including auto fallback. Keep
+  // the requested quality intact and never spend quota for an ineligible high call.
+  const jio = store.data.accounts.find(a => a.id === 'acc-pro-1');
+  jio.subscription.nativePromo = 2;
+  for (const quality of ['auto', 'high', 'hd']) {
+    assert.equal((await postImg({prompt:'mixed',quality})).status,200);
+    assert.equal(hitTokens.at(-1),'tok-acc-pro-2');
+    assert.notEqual(downloadQualities.at(-1),'standard');
+  }
+  for (const a of store.data.accounts) a.enabled = a === jio;
+  hitTokens.length = 0;
+  assert.equal((await postImg({prompt:'strict',quality:'high'})).status,503);
+  assert.equal(hitTokens.length,0);
+  for (const quality of ['auto','standard']) {
+    const r = await postImg({prompt:'fallback',quality});
+    assert.equal(r.status,200);
+    assert.equal(r.headers.get('x-gemini-image-quality'),quality);
+    assert.equal(hitTokens.at(-1),'tok-acc-pro-1');
+    assert.equal(downloadQualities.at(-1),'standard');
+  }
+  delete jio.subscription.nativePromo;
+  for (const a of store.data.accounts) a.enabled = true;
 
   // 2b. Alternating auto <-> standard round-robins fairly across BOTH Pro accounts AND BOTH Free accounts (preserving Plus for Veo), then spills to Plus when Free is unavailable.
   hitTokens.length = 0;

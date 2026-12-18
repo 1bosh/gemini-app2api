@@ -93,6 +93,22 @@ test('subscription lookup is explicit, account scoped, bilingual and clear about
   } finally { await f.close(); }
 });
 
+test('A confirmed Jio promotion is shown alongside Pro and explains the Carbon exclusion', async ({ page }) => {
+  const f = await fixture({ adminPassword: '', subscriptionFetch: async () => ({ payload: Buffer.concat([snapshot(2), v(33, 2)]) }) });
+  try {
+    await page.goto(f.base + '/admin/#accounts');
+    const card = page.locator('[data-account-card="acc-0"]');
+    await card.locator('[data-action="open-drawer"]').click();
+    const drawer = page.locator('#account-drawer');
+    await drawer.locator('[data-action="refresh-subscription"]').click();
+    await expect(drawer.locator('[data-subscription-tier]')).toHaveText('Google AI Pro · Jio');
+    await expect(drawer.locator('[data-subscription-feedback]')).toContainText('high-resolution images');
+    await expect(drawer.locator('[data-provider-model="gemini-carbon"]')).toContainText('Jio · not routed');
+    await expect(card.locator('[data-model-chip="gemini-carbon"]')).toHaveClass(/unavailable/);
+    await expect(card.locator('[data-model-chip="gemini-neon"]')).not.toHaveClass(/unavailable/);
+  } finally { await f.close(); }
+});
+
 test('unrecognized Google subscription enum remains unknown rather than guessed from access', async ({ page }) => {
   const f = await fixture({ adminPassword: '', subscriptionFetch: async () => ({ payload: snapshot(99) }) });
   try {

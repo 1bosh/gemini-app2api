@@ -1101,7 +1101,7 @@ export function createGateway({
           ...(requireConfirmedHighResImageTier ? { requireConfirmedHighResImageTier: true } : {}),
           ...(preferTierOrder !== undefined ? { preferTierOrder } : {}),
         },
-        async (acc) => {
+        async (acc, { skipImageUpscale = false }) => {
           accountId = acc;
           providerAttempts++;
           const attemptDiagnostics = createMediaDiagnostics();
@@ -1114,6 +1114,7 @@ export function createGateway({
             );
             return await runAccount({
               acc,
+              skipImageUpscale,
               accessToken,
               signal: controller.signal,
               deadlineAt,
@@ -1246,8 +1247,8 @@ export function createGateway({
       requireConfirmedHighResImageTier: qualityRouting.requireConfirmedHighResImageTier,
       preferTierOrder: qualityRouting.preferTierOrder,
       imageCount: normalized.images.length,
-      runAccount: ({ acc, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) =>
-        runNativeImageGeneration(accessToken, normalized, {
+      runAccount: ({ acc, skipImageUpscale, accessToken, signal, deadlineAt, onGenerationCommitted, diagnostics }) =>
+        runNativeImageGeneration(accessToken, skipImageUpscale ? { ...normalized, quality: 'standard' } : normalized, {
           signal,
           deadlineAt,
           timeoutMs: Math.max(1000, deadlineAt - Date.now()),

@@ -32,6 +32,59 @@ test('subscription wire fields and enum values preserve native provenance withou
   assert.equal(decodeSubscription(Buffer.concat([snapshot(2), v(29, 0)])).isForced, false);
 });
 
+test('field 33 alone identifies promotions; missing, forced, and unrecognized data never imply Jio', () => {
+  for (const [value, expected] of [[0, null], [1, 'student'], [2, 'jio'], [99, null]]) {
+    const sub = decodeSubscription(Buffer.concat([snapshot(), v(33, value)]));
+    assert.equal(sub.promo, expected);
+    assert.equal(sub.tier, 'pro');
+    assert.deepEqual(safeSubscription(sub), sub);
+  }
+  const noPromo = decodeSubscription(Buffer.concat([snapshot(), v(29, 1)]));
+  assert.equal(noPromo.promo, null);
+  assert.equal(safeSubscription({ ...noPromo, promo: 'jio' }).promo, null);
+  assert.equal(safeSubscription({ nativeTier: 2, nativePromo: 2, status: 'ok' }).promo, null);
+  for (const malformed of [m(33, Buffer.from('jio')), Buffer.concat([v(33, 2), v(33, 1)]), v(33, 0xffffffff)]) {
+    assert.throws(() => decodeSubscription(Buffer.concat([snapshot(), malformed])), { code: 'INVALID_SUBSCRIPTION_METADATA' });
+  }
+});
+
+test('Jio Pro remains Neon eligible but cannot take Carbon via stale verification, affinity or a reserved slot', async t => {
+  let promo = 2;
+  const f = await fixture({ accountCount: 2, subscriptionFetch: async () => ({
+    payload: promo === null ? snapshot() : Buffer.concat([snapshot(), v(33, promo)]), observedAt,
+  }) });
+  t.after(f.close);
+  const [jio, regular] = f.store.data.accounts;
+  const pool = f.app.pool, model = 'gemini-carbon';
+  regular.subscription = decodeSubscription(snapshot());
+  jio.providerStates = { [model]: { state: 'verified', checkedAt: Date.now(), mode: 8, attributionVerified: true } };
+  const reserved = pool.reserveSlot(model, jio.id);
+  assert.equal(reserved.accountId, jio.id);
+  assert.equal((await (await query(f)).json()).subscription.promo, 'jio');
+  const selected = await pool.run({ owner: 'synthetic', model, reservation: reserved, preferredAccountId: jio.id }, async () => ({}));
+  assert.equal(selected.accountId, regular.id);
+  assert.equal(pool.stats(jio.id).inFlight, 0);
+  const a = pool.snapshotAccounts().find(a => a.id === jio.id);
+  assert.deepEqual(a.planExcludedModels, [model]);
+  assert.equal(a.routingEligibilityByModel['gemini-neon'], true);
+  assert.equal(a.routingEligibilityByModel['gemini-hydrogen'], true);
+  assert.equal(a.routingEligibilityByModel[model], false);
+  regular.enabled = false;
+  assert.equal(pool.hasEligibleAccount(model), false);
+  assert.equal(pool.reserveSlot(model, jio.id), null);
+  assert.equal(pool.hasEligibleAccount('gemini-hydrogen', {requireConfirmedHighResImageTier:true}), false);
+  for (const next of [1, 0, 999, null]) {
+    promo = next;
+    f.app.accounts.subscriptionAttempts.clear();
+    assert.equal((await query(f)).status, 200);
+    assert.equal(pool.hasEligibleAccount(model), true);
+    assert.equal(pool.hasEligibleAccount('gemini-hydrogen', {requireConfirmedHighResImageTier:true}), true);
+  }
+  for (const status of ['error', 'missing', 'unqueried']) {
+    assert.equal(modelRoutingAllowed({subscription: {...regular.subscription, status, nativePromo:2}}, model), true);
+  }
+});
+
 test('subscription decoder rejects ambiguous malformed fields; safe snapshots cannot retain account data or stale GetUsageInfo tier', () => {
   for (const bytes of [
     Buffer.concat([v(21, 2), v(21, 3)]),

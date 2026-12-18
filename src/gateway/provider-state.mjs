@@ -13,18 +13,24 @@ export const hasNeonAttribution = (value) =>
   typeof value === "string" && /\bneon\b/i.test(value);
 export const hasCarbonAttribution = (value) =>
   typeof value === "string" && /\bcarbon\b/i.test(value);
-export function confirmedSubscriptionTier(account) {
+function confirmedSubscription(account) {
+  // safeSubscription normalizes untrusted sources and unknown tiers away from "ok".
   const sub = safeSubscription(account?.subscription);
-  if (
-    sub.source === "official" &&
-    sub.rpc === "GetUserStatus" &&
-    sub.status === "ok" &&
-    typeof sub.tier === "string" &&
-    sub.tier !== "unknown"
-  ) {
-    return sub.tier;
-  }
-  return "unknown";
+  return sub.status === 'ok' ? sub : null;
+}
+export function confirmedSubscriptionTier(account) {
+  return confirmedSubscription(account)?.tier ?? 'unknown';
+}
+export function subscriptionPolicy(account) {
+  const sub = confirmedSubscription(account);
+  const jio = sub?.promo === 'jio';
+  return {
+    excludeCarbon: jio,
+    skipImageUpscale: jio,
+    standardImage: jio || isStandardImageTier(sub?.tier),
+    highResImage: !jio && isHighResImageTier(sub?.tier),
+    gatedCarbon: jio || isCarbonExcludedTier(sub?.tier),
+  };
 }
 export function isConfirmedFreeSubscription(account) {
   return confirmedSubscriptionTier(account) === "free";
@@ -33,19 +39,21 @@ export function isConfirmedNeonExcludedSubscription(account) {
   return isNeonExcludedTier(confirmedSubscriptionTier(account));
 }
 export function isConfirmedCarbonExcludedSubscription(account) {
-  return isCarbonExcludedTier(confirmedSubscriptionTier(account));
+  return subscriptionPolicy(account).gatedCarbon;
 }
 export function isConfirmedStandardImageSubscription(account) {
-  return isStandardImageTier(confirmedSubscriptionTier(account));
+  return subscriptionPolicy(account).standardImage;
 }
 export function isConfirmedHighResImageSubscription(account) {
-  return isHighResImageTier(confirmedSubscriptionTier(account));
+  return subscriptionPolicy(account).highResImage;
 }
 // Plan-gated models: routed only after a verified turn newer than the confirmed plan snapshot.
 const isPlanGatedModel = (account, model) =>
   (model === "gemini-neon" && isConfirmedNeonExcludedSubscription(account)) ||
   (model === "gemini-carbon" && isConfirmedCarbonExcludedSubscription(account));
 export function modelRoutingAllowed(account, model) {
+  // Promotion policy takes precedence over any previously verified Carbon state.
+  if (model === 'gemini-carbon' && subscriptionPolicy(account).excludeCarbon) return false;
   if (isPlanGatedModel(account, model)) {
     const state = account?.modelStates?.[model] ?? modelState(account, model);
     return state?.state === "verified";

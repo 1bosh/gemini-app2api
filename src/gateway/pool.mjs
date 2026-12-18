@@ -7,6 +7,7 @@ import { TOOL_ERRORS, automaticRecoveryKind } from './automatic-recovery.mjs';
 import {
   ACCOUNT_MODELS,
   confirmedSubscriptionTier,
+  subscriptionPolicy,
   isConfirmedFreeSubscription,
   isConfirmedHighResImageSubscription,
   isProviderRejection,
@@ -295,7 +296,9 @@ export class AccountPool {
   #tierRank(account, preferTierOrder) {
     const tier = confirmedSubscriptionTier(account);
     if (preferTierOrder === "high_first") {
-      if (tier === "pro" || tier === "ultra" || tier === "ultra_neon") return 0;
+      const policy = subscriptionPolicy(account);
+      if (policy.skipImageUpscale) return 4; // auto: only after all potential high-resolution routes
+      if (policy.highResImage) return 0;
       if (tier === "unknown") return 1;
       if (tier === "free") return 2;
       if (tier === "plus") return 3;
@@ -636,6 +639,7 @@ export class AccountPool {
         let keepSlotForBackoff = false;
         try {
           const result = await execute(account.id, { owner, sessionId: sessionId ?? null, responseSessionId: id, signal,
+            ...(effectivePreferTierOrder === 'high_first' && subscriptionPolicy(account).skipImageUpscale ? { skipImageUpscale: true } : {}),
             failover: previous !== null, failoverReason: previous?.reason ?? null, recoveryCode: formatRecoveryCode, recoveryReason: formatRecoveryReason });
           this.#telemetry.succeed(account.id, model, result);
           outcome = { accountId: account.id, model, lastFailure: null };
