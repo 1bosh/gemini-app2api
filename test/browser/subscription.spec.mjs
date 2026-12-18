@@ -20,6 +20,7 @@ test('Memory is checked manually, off and unknown are distinct across accounts',
       await section.locator('[data-action="check-memory"]').click();
       await expect(section.locator('time')).toBeVisible();
       await expect(section.locator('[data-memory-status]')).toHaveText(result);
+      await expect(section.getByRole('status')).toContainText(index === 0 ? 'may differ from the app switch' : 'did not report');
       await page.locator('#drawer-close').click();
     }
     expect(calls).toBe(2);

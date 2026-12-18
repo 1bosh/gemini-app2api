@@ -2,9 +2,9 @@
 
 ## Check Gemini Memory / 查詢 Gemini 記憶
 
-**Accounts → account details → Check memory** explicitly requests only the Google account’s Memory switch (`enable_memory`) via Robin `ReadUserPreferences`. The admin-only `POST /admin/api/accounts/:id/memory` accepts an empty JSON object and requires same-origin CSRF protection. It returns `memory.enabled` (true, false or null if not reported) and `memory.checkedAt`. Results are not saved to disk. No automatic lookup, preference writes, or conversations. Wait 30 seconds between checks on the same account.
+**Accounts → account details → Check memory** requests only the `enable_memory` preference via Robin `ReadUserPreferences`. **This reported value can differ from the Gemini app switch.** It does not establish whether personalization is active, whether a specific reply used memory, or whether Gemini History is on. The admin-only `POST /admin/api/accounts/:id/memory` accepts an empty JSON object and requires same-origin CSRF protection. It returns `memory.enabled` (true, false or null if not reported) and `memory.checkedAt`. Results are not saved to disk. No automatic lookup, preference writes, or conversations. Wait 30 seconds between checks on the same account.
 
-「帳戶 → 帳戶詳情 → 查詢記憶」只會在按下按鈕時查詢該帳戶的記憶開關，並非讀取記憶內容。未回報時顯示「未知」，不代表已關閉。此操作不會修改 Google 設定。[Gemini 記錄](https://myactivity.google.com/product/gemini)與[記憶](https://support.google.com/gemini/answer/16598625?hl=zh-HK)需要分開管理。
+「帳戶 → 帳戶詳情 → 查詢記憶」只會在按下按鈕時查詢 `enable_memory`，不會讀取記憶內容。此回報值可能與 Gemini App 的開關不同，不能據此判斷個人化是否生效。未回報時顯示「未知」，不代表已關閉。此操作不會修改 Google 設定。[Gemini 記錄](https://myactivity.google.com/product/gemini)與[記憶](https://support.google.com/gemini/answer/16598625?hl=zh-HK)需要分開管理。
 
 ## Read-only subscription snapshots / 唯讀訂閱快照
 

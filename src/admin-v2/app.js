@@ -880,9 +880,9 @@ function accountMemoryView(a) {
   const hint = check?.throttled ? L('Wait 30 seconds before checking again.', '請等待 30 秒再查詢。', '请等待 30 秒再查询。')
     : check?.failed ? L('Memory check failed.', '記憶查詢失敗。', '记忆查询失败。')
     : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 未回報此設定。', 'Google 未返回此设置。')
-    : L('Read only. Memory is separate from Gemini History.', '僅供查詢。記憶與 Gemini 記錄是不同設定。', '仅供查询。记忆与 Gemini 历史记录是不同设置。');
+    : L('Google’s enable_memory flag may differ from the app switch. It does not verify personalization or History.', 'Google 回報的 enable_memory 可能與 App 開關不同，不能據此判斷個人化或記錄是否生效。', 'Google 返回的 enable_memory 可能与应用开关不同，不能据此判断个性化或历史记录是否生效。');
   return el('section', { class: 'account-subscription', 'data-memory': a.id },
-    el('div', { class: 'subscription-summary' }, el('h3', { class: 'help' }, L('Gemini Memory', 'Gemini 記憶', 'Gemini 记忆')), badge(label, '', false, { 'data-memory-status': '' }),
+    el('div', { class: 'subscription-summary' }, el('h3', { class: 'help' }, L('Memory (reported)', '記憶（回報值）', '记忆（报告值）')), badge(label, '', false, { 'data-memory-status': '' }),
       btn(check?.pending ? L('Checking…', '查詢中…', '查询中…') : L('Check memory', '查詢記憶', '查询记忆'), () => checkAccountMemory(a.id), { class: 'compact quiet', 'data-action': 'check-memory', 'data-id': a.id, disabled: Boolean(blocked || check?.pending), title: blocked || hint })),
     el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
       !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢 ', '上次查询 ') + date(check.checkedAt))));
