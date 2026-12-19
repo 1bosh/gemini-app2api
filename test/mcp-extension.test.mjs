@@ -3678,3 +3678,93 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   assert.equal(partialAttempt, 2);
   assert.equal(partialHarness.rootEl.querySelector('[data-role="privacy-incomplete-card"]'), null, 'successful Recheck must clear the incomplete-check card');
 });
+
+test('Issue #52: OAuth loopback and MCP auth classify timeout/proxy/network vs rejection and extend callback RPC timeout', async (t) => {
+  const TEST_PROFILE = {
+    clientId: '1234567890-testclient.apps.googleusercontent.com',
+    clientSecret: 'test-secret',
+    scopes: ['https://www.googleapis.com/auth/flexible-api'],
+    redirectHost: 'localhost',
+    nativeLoopback: true,
+  };
+
+  // 1. Loopback HTTP callback classifies TimeoutError (504), proxy errors (502),
+  //    network failures (502), invalid JSON (502), and real Google rejections (400).
+  const cases = [
+    {
+      name: 'timeout',
+      fetchImpl: async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); },
+      expectedStatus: 504,
+      expectedCode: 'OAUTH_TIMEOUT',
+      bodyMatch: /timed out/i,
+    },
+    {
+      name: 'proxy',
+      fetchImpl: async () => { throw new Error('PROXY_CONNECT_REJECTED_407'); },
+      expectedStatus: 502,
+      expectedCode: 'OAUTH_PROXY_ERROR',
+      bodyMatch: /proxy/i,
+    },
+    {
+      name: 'network',
+      fetchImpl: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); },
+      expectedStatus: 502,
+      expectedCode: 'OAUTH_NETWORK_ERROR',
+      bodyMatch: /Could not reach Google/i,
+    },
+    {
+      name: 'invalid_json',
+      fetchImpl: async () => new Response('not-json', { status: 502 }),
+      expectedStatus: 502,
+      expectedCode: 'OAUTH_INVALID_RESPONSE',
+      bodyMatch: /invalid token response/i,
+    },
+    {
+      name: 'invalid_grant',
+      fetchImpl: async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'secret-detail' }), { status: 400 }),
+      expectedStatus: 400,
+      expectedCode: 'invalid_grant',
+      bodyMatch: /Token exchange was rejected/i,
+    },
+  ];
+
+  for (const c of cases) {
+    const session = await realStartLoopbackLogin(TEST_PROFILE, { fetchImpl: c.fetchImpl });
+    const stateParam = new URL(session.authorizationUrl).searchParams.get('state');
+    const cbRes = await fetch(`${session.redirectUri}/?state=${encodeURIComponent(stateParam)}&code=test-code`);
+    const cbText = await cbRes.text();
+    assert.equal(cbRes.status, c.expectedStatus, `${c.name}: HTTP status`);
+    assert.match(cbText, c.bodyMatch, `${c.name}: response body`);
+    assert.ok(!cbText.includes('secret-detail'), `${c.name}: must never echo upstream body`);
+    await assert.rejects(session.done, (err) => err?.code === c.expectedCode, `${c.name}: error code`);
+  }
+
+  // 2. MCP authManager surfaces OAUTH_TIMEOUT on completeLoginCallback instead of mislabeling INVALID_CALLBACK_URL.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-issue52-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const authPath = path.join(dir, 'auth.json');
+  const authManager = createMcpAuthManager({
+    authPath,
+    defaultProfile: TEST_PROFILE,
+    startLoopbackLogin: (cfg, opts) =>
+      realStartLoopbackLogin(cfg, {
+        ...opts,
+        fetchImpl: async () => {
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+      }),
+    refreshNativeCredential: async () => { throw new Error('unused'); },
+  });
+  t.after(() => authManager.dispose());
+  const flow = await authManager.beginLogin();
+  const stateParam = new URL(flow.authorizationUrl).searchParams.get('state');
+  await assert.rejects(
+    authManager.completeLoginCallback(flow.flowId, `${flow.redirectUri}/?state=${encodeURIComponent(stateParam)}&code=abc`),
+    (err) => err?.code === 'OAUTH_TIMEOUT' && /HTTPS_PROXY|proxy/i.test(err.message),
+  );
+
+  // 3. MCP account-app uses 45s CALLBACK_RPC_TIMEOUT_MS and matches nativeLoopback root callback path in placeholder.
+  const html = renderAccountAppHtml();
+  assert.match(html, /CALLBACK_RPC_TIMEOUT_MS = 45000/);
+  assert.match(html, /http:\/\/localhost:\.\.\.\/\?state=\.\.\.&code=\.\.\./);
+});

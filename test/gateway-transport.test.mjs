@@ -695,6 +695,28 @@ test("outbound proxy resolver honors HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, and NO_
     resolveOutboundProxy("https://robinfrontend-pa.googleapis.com", { HTTPS_PROXY: "socks5://127.0.0.1:1080" }),
     null,
   );
+  // Bare IPv6 literals in NO_PROXY (e.g. ::1) must not be mis-parsed as host:port.
+  assert.equal(
+    resolveOutboundProxy("https://[::1]:8443/v1/models", {
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "localhost,::1",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveOutboundProxy("https://[2001:db8::1]/v1/models", {
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "2001:db8::1",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveOutboundProxy("https://[::1]:8443/v1/models", {
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "[::1]:443",
+    })?.port,
+    "7890",
+  );
 });
 
 test("HTTP CONNECT tunnel forwards HTTP/2 traffic with Proxy-Authorization and fails cleanly on proxy rejection", async (t) => {
