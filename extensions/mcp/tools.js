@@ -2961,7 +2961,20 @@ export function createMcpToolHandlers({
   function featureDisabledResult(toolName) {
     const def = FEATURE_BY_TOOL[toolName];
     if (!def) return null;
-    if (settingsStore.isToolEnabled(toolName)) return null;
+    const state = settingsStore.readState();
+    if (state.corrupt) {
+      const code = state.corruptKind === 'unsupported_version' ? 'SETTINGS_UNSUPPORTED_VERSION' : 'SETTINGS_CORRUPT';
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `[${code}] ${state.errorMessage || 'Settings file is unreadable or corrupt; reset settings in the Gemini App panel before running tools.'}`,
+          },
+        ],
+      };
+    }
+    if (settingsStore.isToolEnabled(toolName, state)) return null;
     if (toolName === 'gemini_youtube') {
       return {
         isError: true,
@@ -2969,6 +2982,17 @@ export function createMcpToolHandlers({
           {
             type: 'text',
             text: '[FEATURE_DISABLED] (NATIVE_YOUTUBE_DISABLED) YouTube Summary is disabled in Gemini App settings. Enable it in the Gemini App panel under Tool Routing (or set GEMINI_MCP_NATIVE_YOUTUBE=1 / --enable-youtube).',
+          },
+        ],
+      };
+    }
+    if (toolName === 'ask_gemini') {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `[FEATURE_DISABLED] ${def.label} is disabled in Gemini App settings. Enable it in the Gemini App panel under Worker Subagent.`,
           },
         ],
       };

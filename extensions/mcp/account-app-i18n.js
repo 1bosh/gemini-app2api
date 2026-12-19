@@ -293,6 +293,16 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': 'Worker 子代理',
     'zh-CN': 'Worker 子代理',
   }),
+  workerToggleAria: Object.freeze({
+    en: 'Enable Worker Subagent (ask_gemini)',
+    'zh-HK': '啟用 Worker 子代理（ask_gemini）',
+    'zh-CN': '启用 Worker 子代理（ask_gemini）',
+  }),
+  workerDisabledDesc: Object.freeze({
+    en: 'Worker subagent (ask_gemini) is disabled. Turn it ON above to re-enable.',
+    'zh-HK': 'Worker 子代理（ask_gemini）已停用。於上方開啟開關即可重新啟用。',
+    'zh-CN': 'Worker 子代理（ask_gemini）已禁用。在上方开启开关即可重新启用。',
+  }),
   workerDefaultModel: Object.freeze({
     en: 'Default model',
     'zh-HK': '預設模型',

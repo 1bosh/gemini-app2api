@@ -1233,6 +1233,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
     video: true,
     search: true,
     youtube: false,
+    worker: true,
   });
   assert.equal(agyStore.readState().defaultModel, 'auto');
 
@@ -1248,6 +1249,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
     video: true,
     search: true,
     youtube: false,
+    worker: true,
   });
   assert.equal(defaultStore.readState().defaultModel, 'auto');
   // Fresh store instance reloads persisted profile
@@ -1258,14 +1260,15 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
     video: true,
     search: true,
     youtube: true,
+    worker: true,
   });
   assert.equal(agyReloaded.readState().defaultModel, 'gemini-helium');
   // Invalid defaultModel rejects cleanly
   assert.throws(() => agyStore.setDefaultModel('not-a-model'), { code: 'INVALID_MODEL' });
 
-  // 2. Legacy unknown key (e.g. removed `worker` toggle) is ignored safely; corrupt flag fails closed
+  // 2. Legacy unknown key (e.g. removed `legacy_unknown` toggle) is ignored safely; corrupt flag fails closed
   const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-  raw.profiles.default = { features: { image: false, search: true, youtube: false, worker: false } };
+  raw.profiles.default = { features: { image: false, search: true, youtube: false, legacy_unknown: false } };
   fs.writeFileSync(settingsPath, JSON.stringify(raw, null, 2), { mode: 0o600 });
   assert.equal(defaultStore.readState().corrupt, false);
   assert.equal(defaultStore.readState().features.image, false);
@@ -1275,13 +1278,13 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
 
   const corruptProfileState = agyStore.readState();
   assert.equal(corruptProfileState.corrupt, true);
-  assert.deepEqual(corruptProfileState.features, { image: false, music: false, video: false, search: false, youtube: false });
+  assert.deepEqual(corruptProfileState.features, { image: false, music: false, video: false, search: false, youtube: false, worker: false });
   assert.throws(() => agyStore.setFeature('search', true), { code: 'SETTINGS_CORRUPT' });
   assert.throws(() => agyStore.setDefaultModel('gemini-neon'), { code: 'SETTINGS_CORRUPT' });
   // resetFeatures recovers antigravity (including defaultModel) while preserving valid sibling profile "default"
   const recovered = agyStore.resetFeatures();
   assert.equal(recovered.corrupt, false);
-  assert.deepEqual(recovered.features, { image: true, music: true, video: true, search: true, youtube: false });
+  assert.deepEqual(recovered.features, { image: true, music: true, video: true, search: true, youtube: false, worker: true });
   assert.equal(recovered.defaultModel, 'auto');
   assert.equal(defaultStore.readState().features.image, false);
 
@@ -1289,7 +1292,7 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   const corruptPayload = '{corrupt json payload';
   fs.writeFileSync(settingsPath, corruptPayload, { mode: 0o600 });
   assert.equal(agyStore.readState().corrupt, true);
-  assert.deepEqual(agyStore.readState().features, { image: false, music: false, video: false, search: false, youtube: false });
+  assert.deepEqual(agyStore.readState().features, { image: false, music: false, video: false, search: false, youtube: false, worker: false });
   assert.throws(() => agyStore.setFeature('image', true), { code: 'SETTINGS_CORRUPT' });
   const resetAfterCorrupt = agyStore.resetFeatures();
   assert.equal(resetAfterCorrupt.corrupt, false);
@@ -1481,7 +1484,8 @@ test('MCP profile-scoped feature settings store, dynamic tools/list, notificatio
   assert.match(html, /account-email/);
   assert.match(html, /role/);
   assert.doesNotMatch(html, /Switch Account/);
-  assert.doesNotMatch(html, /ask_gemini/);
+  assert.match(html, /data-feature-toggle/);
+  assert.match(html, /workerDisabledDesc/);
   assert.doesNotMatch(html, /How to use:/);
   assert.doesNotMatch(html, /TOS_NOT_ACCEPTED/);
   assert.doesNotMatch(html, /innerHTML/);
@@ -3817,4 +3821,55 @@ test('Issue #52: OAuth loopback and MCP auth classify timeout/proxy/network vs r
   const html = renderAccountAppHtml();
   assert.match(html, /CALLBACK_RPC_TIMEOUT_MS = 45000/);
   assert.match(html, /http:\/\/localhost:\.\.\.\/\?state=\.\.\.&code=\.\.\./);
+});
+
+test('Worker Subagent toggle disables ask_gemini, emits toolsChanged, blocks with [FEATURE_DISABLED], and restores cleanly', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-worker-toggle-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const settingsPath = path.join(dir, 'settings.json');
+  const store = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+
+  let authCalls = 0;
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      getValidCredential: async () => {
+        authCalls += 1;
+        return { access: 'tok', accountEpoch: 1 };
+      },
+      status: () => ({ signedIn: false }),
+    },
+    featureSettings: store,
+    env: {},
+  });
+  t.after(() => handlers.dispose());
+
+  let toolsChangedCount = 0;
+  handlers.onToolsChanged(() => { toolsChangedCount += 1; });
+
+  assert.equal(handlers.getTools().some((tool) => tool.name === 'ask_gemini'), true);
+
+  const offRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_feature', feature: 'worker', enabled: false },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(offRes.isError, undefined);
+  assert.equal(offRes.structuredContent.features.items.find((f) => f.id === 'worker').enabled, false);
+  assert.equal(toolsChangedCount, 1);
+  assert.equal(handlers.getTools().some((tool) => tool.name === 'ask_gemini'), false);
+
+  const blocked = await handlers.callTool('ask_gemini', { prompt: 'hi' });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.content[0].text, /^\[FEATURE_DISABLED\]/);
+  assert.equal(authCalls, 0);
+
+  const onRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'set_feature', feature: 'worker', enabled: true },
+    { clientSupportsMcpApps: true },
+  );
+  assert.equal(onRes.isError, undefined);
+  assert.equal(onRes.structuredContent.features.items.find((f) => f.id === 'worker').enabled, true);
+  assert.equal(toolsChangedCount, 2);
+  assert.equal(handlers.getTools().some((tool) => tool.name === 'ask_gemini'), true);
 });

@@ -1946,6 +1946,8 @@ ${ACCOUNT_APP_CSS}
   function renderWorkerCard() {
     const features = state.features;
     if (!features) return null;
+    const workerItem = Array.isArray(features.items) ? features.items.find((i) => i && i.id === 'worker') : null;
+    const workerEnabled = workerItem ? Boolean(workerItem.enabled) : true;
     const isGateway = state.connectionMode === 'gateway';
     const gw = state.gateway || {};
     const savedDefault = isGateway
@@ -1986,7 +1988,7 @@ ${ACCOUNT_APP_CSS}
       {
         'aria-label': t('workerDefaultModelAria'),
         'data-role': 'worker-default-model',
-        disabled: state.busy || Boolean(features.corrupt) || (isGateway && !gw.configured),
+        disabled: state.busy || Boolean(features.corrupt) || !workerEnabled || (isGateway && !gw.configured),
         onchange: (e) => onSetDefaultModel(e.target.value),
       },
       ...optionSpecs.map((opt) =>
@@ -1995,10 +1997,24 @@ ${ACCOUNT_APP_CSS}
     );
     selectEl.value = savedDefault;
 
+    const workerToggle = el('button', {
+      type: 'button',
+      class: 'switch',
+      role: 'switch',
+      'data-feature-toggle': 'worker',
+      'aria-checked': workerEnabled ? 'true' : 'false',
+      'aria-label': t('workerToggleAria'),
+      disabled: state.busy || Boolean(features.corrupt),
+      onclick: () => onToggleFeature('worker', !workerEnabled),
+    }, el('span', { class: 'switch-knob' }));
+
     return el('div', { class: 'card' },
       el('div', { class: 'section-head' },
         el('span', { class: 'section-title' }, t('workerSection')),
-        el('span', { class: 'subtitle' }, 'gemini-app-worker'),
+        el('div', { class: 'btn-row' },
+          el('span', { class: 'subtitle' }, 'gemini-app-worker'),
+          workerToggle,
+        ),
       ),
       el('div', { class: 'feature-row' },
         el('div', { class: 'feature-info' },
@@ -2007,13 +2023,15 @@ ${ACCOUNT_APP_CSS}
         ),
         selectEl,
       ),
-      !isGateway && savedUnavailable && autoResolved
-        ? el('div', { class: 'subtitle' }, t('workerModelFallbackNote', {
-            saved: savedDefault,
-            tier: (state.tierConfirmed && state.tierLabel) ? state.tierLabel : t('thisPlan'),
-            fallback: autoResolved,
-          }))
-        : null,
+      !workerEnabled
+        ? el('div', { class: 'subtitle', 'data-role': 'worker-disabled-desc' }, t('workerDisabledDesc'))
+        : (!isGateway && savedUnavailable && autoResolved
+            ? el('div', { class: 'subtitle' }, t('workerModelFallbackNote', {
+                saved: savedDefault,
+                tier: (state.tierConfirmed && state.tierLabel) ? state.tierLabel : t('thisPlan'),
+                fallback: autoResolved,
+              }))
+            : null),
     );
   }
 

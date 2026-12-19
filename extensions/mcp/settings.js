@@ -76,6 +76,13 @@ export const FEATURE_DEFINITIONS = Object.freeze([
     description: 'Opt-in: summarize public YouTube videos via Gemini App (non-temporary chat with best-effort cleanup; untrusted video content can carry prompt-injection risks when Workspace extensions are connected).',
     defaultEnabled: false,
   }),
+  Object.freeze({
+    id: 'worker',
+    toolName: 'ask_gemini',
+    label: 'Worker Subagent (ask_gemini)',
+    description: 'Allow gemini-app-worker and ask_gemini offloading on Gemini App quota. Turn OFF to disable completely.',
+    defaultEnabled: true,
+  }),
 ]);
 
 export const FEATURE_BY_ID = Object.freeze(
