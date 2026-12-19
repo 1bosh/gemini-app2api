@@ -104,6 +104,16 @@ Open `/admin/` → sign in → **Accounts** → **Google sign-in**, and complete
 
 在 `/admin/` 登入 → **帳戶** → **Google 登入**，親自完成 Google 授權與 MFA，已驗證 email 會自動作為標籤；同一 Google 帳號重連會更新原紀錄。Access token 只留記憶體，refresh token 保存在本機 `0600` 私密 state。移除帳戶僅刪除本機憑證；API 金鑰會連同 SHA-256 雜湊一併保存在 `0600` 私密 state，方便在已登入的本機後台隨時複製或顯示（被動列表回應不含明文，撤銷後會即時清除）。
 
+## Version checks / 檢查更新
+
+In **Admin → Settings → Gateway updates**, check the latest stable GitHub release manually, or enable daily checks for this browser. Automatic checks are **off by default** and run only while the authenticated console is visible. The server caches results in memory for 24 hours (manual checks can refresh after 60 seconds). Failed checks are shown as unavailable, not as “up to date”. The admin-only `POST /admin/api/updates/check` accepts `{}` or `{"manual":true}`. No URL or package name is accepted from the client.
+
+The copy buttons only fetch Git tags or pull the official GHCR image; neither command installs an update. Review the release notes, wait for active requests to finish and back up your configuration before switching versions. A source checkout needs a clean working tree, checkout of a reviewed release tag, dependency installation and service restart. The supplied Compose file builds from source; after updating the checkout, run `docker compose up -d --build`. For image deployments, recreate the container with the selected image and the same state volume. Check `/health` and `/ready` afterward.
+
+在「設定 → 閘道更新」按「檢查更新」，或在本瀏覽器啟用每日檢查。預設關閉。複製的指令只會下載 Git 標籤或 Docker 映像檔，不會安裝或重啟。更新前請先閱讀版本說明、等候所有請求完成並備份設定。
+
+Extension checks use each package's public npm `latest` metadata, not the gateway version. Enable supported host notifications with `GEMINI_APP_CHECK_UPDATES=1`. Neither the GitHub nor npm checks send prompts, account identities, Google credentials or gateway keys. As with other external requests, the destination can see your network address. No automatic installation, shell execution or Docker socket is involved.
+
 ## Configuration / 設定
 
 | Setting | Default / behavior |

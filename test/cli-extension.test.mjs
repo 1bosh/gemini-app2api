@@ -110,6 +110,16 @@ test('CLI help, version, unknown commands, and usage validation return clean exi
   }
 });
 
+test('check-update is explicit, needs no account, and does not install anything', async () => {
+  const cap = makeCapture();
+  const result = {current:'1.0.0',latest:'1.1.0',available:true,checkedAt:1};
+  const opts = {stdout:cap.stdout,stderr:cap.stderr,checkUpdates:async ({manual})=>{assert.equal(manual,true);return result;}};
+  assert.equal(await runGeminiCli(['check-update','--json'],opts),0);
+  assert.deepEqual(JSON.parse(cap.out), result);
+  assert.equal(cap.err,'');
+  assert.equal(await runGeminiCli(['check-update','--install'],opts),2);
+});
+
 test('models command lists direct oauth models in text and JSON (ignoring GEMINI_GATEWAY_URL)', async () => {
   const oauthCap = makeCapture();
   assert.equal(await runGeminiCli(['models', '--json'], { stdout: oauthCap.stdout, stderr: oauthCap.stderr, env: {} }), 0);

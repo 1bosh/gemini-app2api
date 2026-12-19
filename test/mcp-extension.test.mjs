@@ -51,6 +51,21 @@ const TINY_PNG_URL = `data:image/png;base64,${TINY_PNG.toString('base64')}`;
 const TINY_GIF = Buffer.from('R0lGODdhAQABAIEAAP8AAAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==', 'base64');
 const TINY_GIF_URL = `data:image/gif;base64,${TINY_GIF.toString('base64')}`;
 
+test('Bridge update check is app-only, discloses package metadata only, and never queries the user account', async () => {
+  let calls=0;
+  const update = {current:'0.1.0',latest:'0.2.0',available:true,checkedAt:1};
+  const handlers=createMcpToolHandlers({authManager:{status(){throw Error('unexpected account lookup');}},checkUpdates:async ({manual})=>{calls++;assert.equal(manual,true);return update;}});
+  try {
+    const args={action:'check_updates',manual:true};
+    assert.equal((await handlers.callTool('gemini_account_ui_action',args)).isError,true);
+    assert.equal(calls,0);
+    const result=await handlers.callTool('gemini_account_ui_action',args,{clientSupportsMcpApps:true});
+    assert.deepEqual(result.structuredContent,{update});assert.equal(calls,1);
+    assert.match(renderAccountAppHtml(), /runtime-update/);
+    assert.notEqual(renderAccountAppHtml(),renderAccountAppHtml({autoCheckUpdates:true}));
+  } finally { handlers.dispose(); }
+});
+
 test('MCP stdio server handles initialize, ping, tools/list, invalid JSON, unknown method, and cancellation', async () => {
   let aborted = false;
   let releaseTool;

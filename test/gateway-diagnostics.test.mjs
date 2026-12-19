@@ -14,6 +14,48 @@ const chat = {
   model: "gemini-argon",
   messages: [{ role: "user", content: "SYNTHETIC_PRIVATE_PROMPT" }],
 };
+test('Update checks use fixed public endpoints, stable releases, bounded responses and a single-flight cache', async () => {
+  const { createUpdateChecker, installedVersion } = await import('../src/gateway/update-check.mjs');
+  for (const product of ['gateway','mcp','pi','cli','opencode','openclaw']) assert.match(installedVersion(product), /^\d+\.\d+\.\d+$/);
+  assert.throws(() => createUpdateChecker('constructor'), TypeError);
+  let calls = 0, now = 0;
+  const check = createUpdateChecker('gateway', { current: '1.9.9', now: () => now, request: async (url, init) => {
+    assert.equal(url,'https://api.github.com/repos/ShawTim/gemini-app2api/releases/latest');
+    assert.equal(init.redirect, 'error'); assert.equal(init.credentials,'omit');
+    assert.deepEqual(Object.keys(init.headers).sort(), ['accept','user-agent']);
+    calls++;
+    return Response.json({ tag_name:'v1.10.0', draft:false, prerelease:false, body:'UNTRUSTED', html_url:'http://example.invalid' });
+  }});
+  const [a,b] = await Promise.all([check(),check()]);
+  assert.deepEqual(a, {current:'1.9.9',latest:'1.10.0',available:true,checkedAt:0});
+  assert.deepEqual(a,b); assert.equal(calls,1);
+  now=60000; await check(); assert.equal(calls,1);
+  await check({manual:true}); assert.equal(calls,2);
+  now+=86400000; await check(); assert.equal(calls,3);
+  for (const sample of [ {tag_name:'v2.0.0',prerelease:true,draft:false}, {tag_name:'v2.1.0; data',prerelease:false,draft:false}, {tag_name:'v2.0.0',prerelease:false,draft:true} ]) {
+    const r = await createUpdateChecker('gateway',{request:async()=>Response.json(sample)})();
+    assert.equal(r.available,null);
+  }
+  const npm = async request => createUpdateChecker('mcp',{current:'1.0.1',request})();
+  const result=await npm(async url=>{assert.equal(url,'https://registry.npmjs.org/mcp-gemini-app/latest'); return Response.json({name:'mcp-gemini-app',version:'1.0.0'});});
+  assert.equal(result.available,false);
+  for (const request of [async()=>Response.json({name:'wrong',version:'99.0.0'}), async()=>new Response('x'.repeat(262145)),async()=>{throw Error('offline');}]) {
+    assert.equal((await npm(request)).available,null);
+  }
+});
+
+test('Update checks require authenticated same-origin admin action and reject remote input', async t => {
+  let calls = 0;
+  const f = await fixture({checkUpdates:async ({manual})=>{calls++;return {available:manual};}});t.after(f.close);
+  const post={ method:'POST',body:{manual:true} };
+  for (const send of [f.request,f.api]) assert.ok((await send('/admin/api/updates/check',post)).status>=400);
+  assert.equal((await f.admin('updates/check',{method:'POST',body:{url:'https://example.invalid'}})).status,400);
+  assert.equal((await f.admin('updates/check',{method:'POST',body:{manual:'true'}})).status,400);
+  assert.equal(calls,0);
+  assert.equal((await (await f.admin('updates/check',post)).json()).available,true);
+  assert.equal(calls,1); assert.equal(f.seen.length,0);
+});
+
 test("safe native evidence is a bounded fixed whitelist", () => {
   const result = safeNativeEvidence({
     phase: "PRIVATE",

@@ -10,6 +10,7 @@ import {
   GEMINI_HISTORY_PRIVACY_HINT,
 } from './models.js';
 import { createOpenClawAuthHandlers } from './auth.js';
+import { notifyUpdate } from '../../src/gateway/update-check.mjs';
 import { createOpenClawUsageFetcher } from './usage.js';
 import {
   createOpenClawStreamFnFactory,
@@ -186,6 +187,7 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
       );
       // Only an explicitly available host log channel is used for the one-time first-use notice.
       const privacyNoticeLog = deps.privacyNoticeLog ?? api.logger ?? api.log?.bind?.(api);
+      notifyUpdate('openclaw', privacyLogger(privacyNoticeLog), deps.env);
       api.registerProvider(
         buildGeminiAppOpenClawProvider({ ...deps, pluginConfig, prefixCache, privacyNoticeLog }),
       );

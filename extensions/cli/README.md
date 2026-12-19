@@ -94,6 +94,10 @@ When `--tools` is enabled (`readonly`, `all`, or a subset of `read,grep,find,ls`
 - **Best-effort secret-file denylist**: Refuses common local secret paths case-insensitively (`.git/`, `.env*` except `.env.example`/`.sample`/`.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.p8`, `*.private.*`, SSH keys, `.npmrc`/`.netrc`, and `.gemini-app2api*/auth.json`). Do not rely on `--tools` as a universal credential boundary against untrusted workspaces.
 - **Deterministic bounds**: `grep` uses linear-time literal substring search (no untrusted regex backtracking), `find`/`grep` globs run in polynomial time without RegExp backtracking, `--max-turns` caps turns (`1..32`, default `10`), `--timeout` enforces an overall command deadline, per-tool output is capped at `32 KiB`, and cumulative tool output is capped at `256 KiB`.
 
+## Check for updates
+
+Use `gemini-app check-update` or `gemini-app check-update --json` to compare the installed CLI with npm. No login is required. This does not install anything. For a global npm installation, review the release notes, then run `npm install -g gemini-app-cli@latest`.
+
 ## Commands & Flags
 
 | Command | Description |

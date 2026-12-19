@@ -88,6 +88,25 @@ test('Accounts checks status automatically; bulk History changes require explici
   } finally { await f.close(); }
 });
 
+test('Version checks are opt-in, manual checks show a trusted release link, and no installation runs', async ({ page }) => {
+  const calls = [];
+  const f = await fixture({adminPassword:'', checkUpdates:async ({manual})=>{
+    calls.push(manual);return { current:'1.0.0', latest:'1.1.0',available:true,checkedAt:Date.now() };
+  }});
+  try {
+    await page.goto(f.base+'/admin/#settings');
+    await expect(page.locator('#auto-version-check')).not.toBeChecked();
+    expect(calls).toEqual([]);
+    await page.locator('#check-version').click();
+    await expect(page.locator('#update-status')).toContainText('New version: v1.1.0');
+    await expect(page.locator('#software-update a')).toHaveAttribute('href','https://github.com/ShawTim/gemini-app2api/releases/latest');
+    await page.locator('#auto-version-check').check();
+    await page.goto(f.base+'/admin/#accounts'); await page.reload();
+    await expect(page.locator('#update-notice')).toContainText('v1.1.0');
+    expect(calls).toEqual([true,false]); expect(f.seen).toHaveLength(0);
+  } finally { await f.close(); }
+});
+
 test('subscription lookup is explicit, account scoped, bilingual and clear about failed cached data', async ({ page }) => {
   let calls = 0, release;
   const gate = new Promise(resolve => { release = resolve; });

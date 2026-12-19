@@ -14,6 +14,7 @@ import {
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { resolvePromptToolLimits } from "../prompt-tool-schema.mjs";
 import { Security } from "./security.mjs";
+import { createUpdateChecker } from './update-check.mjs';
 import { openDirectTurn } from "./native-transport.mjs";
 import { runNativeToolTurn } from "./native-search-diagnostic.mjs";
 import { Accounts } from "./accounts.mjs";
@@ -384,6 +385,7 @@ export function createGateway({
   store,
   accounts,
   provider,
+  checkUpdates = createUpdateChecker('gateway', { current: PACKAGE_VERSION }),
   openTurn = openDirectTurn,
   uploadImages,
   downloadImages,
@@ -1550,6 +1552,12 @@ export function createGateway({
           res.setHeader("Set-Cookie", security.cookie("", { clear: true }));
           auditEvent("admin.logout");
           return json(res, { ok: true });
+        }
+        if (req.method === 'POST' && p === '/admin/api/updates/check') {
+          const input = await readJson(req, 1024);
+          only(input, ['manual']);
+          if (input.manual !== undefined && typeof input.manual !== 'boolean') throw fault('INVALID_REQUEST');
+          return json(res, await checkUpdates({ manual: input.manual === true }));
         }
         if (req.method === "GET" && p === "/admin/api/overview")
           return json(res, overview());

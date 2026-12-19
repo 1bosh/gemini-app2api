@@ -8,6 +8,10 @@
 
 Zero-dependency native Google Gemini HTTP/2 provider plugin for **OpenCode V2 and V1** (`opencode`). Connect your Google Gemini subscription (**AI Pro**, **AI Ultra**, or **Free**) directly via OAuth—no external gateway daemon, no Docker, and zero external npm dependencies.
 
+## Update notices
+
+With `GEMINI_APP_CHECK_UPDATES=1`, OpenCode V1 can show a toast if npm has a newer version. Checks run only on plugin initialization with a supported TUI, at most once per process per day. V2 does not assume a toast API. No package is installed or changed.
+
 ## Install
 
 ### OpenCode V2 (`>=2.0.0`, recommended)

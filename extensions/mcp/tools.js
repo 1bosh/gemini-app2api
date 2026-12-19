@@ -80,6 +80,7 @@ import {
   createMcpFeatureSettingsStore,
 } from './settings.js';
 import { createGatewayClient } from './gateway-client.js';
+import { createUpdateChecker } from '../../src/gateway/update-check.mjs';
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
@@ -185,8 +186,10 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
               'clear_gateway_config',
               'check_history',
               'set_history',
+              'check_updates',
             ],
           },
+          manual: { type: 'boolean' },
           accept_terms: { type: 'boolean' },
           confirmed: { type: 'boolean' },
           expected_account_epoch: { type: 'integer', minimum: 0 },
@@ -783,6 +786,8 @@ export function createMcpToolHandlers({
   decodeSubscription = defaultDecodeSubscription,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   now = Date.now,
+  checkUpdates = createUpdateChecker('mcp'),
+  autoCheckUpdates = process.env.GEMINI_APP_CHECK_UPDATES === '1',
   enableYoutube = false,
   featureSettings,
   gatewayFetch,
@@ -848,7 +853,7 @@ export function createMcpToolHandlers({
         {
           uri: ACCOUNT_APP_URI,
           mimeType: ACCOUNT_APP_MIME_TYPE,
-          text: renderAccountAppHtml(),
+          text: renderAccountAppHtml({ autoCheckUpdates }),
           _meta: ACCOUNT_APP_RESOURCE._meta,
         },
       ],
@@ -3098,6 +3103,10 @@ export function createMcpToolHandlers({
   // Gemini History snapshot for the panel UI. Ordinary model-callable tools
   // (`gemini_account`, `gemini_quota`, generation tools) never include it.
   async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
+    if (args.action === 'check_updates') {
+      const update = await checkUpdates({ manual: args.manual === true });
+      return { content: [], structuredContent: { update } };
+    }
     const result = await runAccountUiAction(args, { signal });
     if (
       result &&

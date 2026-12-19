@@ -64,6 +64,10 @@ Once authenticated, select any `gemini-app/*` model in OpenClaw:
 - **Opt-in Prefix Caching**: Disabled by default. Enable via plugin config `{ "prefixCache": true }` or `GEMINI_OPENCLAW_PREFIX_CACHE=1` to reuse in-memory Robin continuation handles across exact-matching multi-turn text and tool-loop prefixes (prompt-payload savings only; no guaranteed proportional drop in weekly quota; the cache stores no retrievable responses, but explicit `gemini-neon`/`gemini-carbon`/`gemini-helium`/`gemini-helium-low` turns are persisted in the Google account's Gemini history — only Auto-equivalent requests use `temporaryChat: true`). Strictly scoped to each verified `requestAuth` credential snapshot with automatic pre-output fallback and accurate `input`/`cacheRead`/`totalTokens` accounting.
 - **Zero Runtime Dependencies**: Pure Node.js `>=22` ESM.
 
+## Update notices
+
+Set `GEMINI_APP_CHECK_UPDATES=1` to check the public npm registry at plugin registration when a host logger is available. Disabled by default. At most one check per running process per day. Use the host plugin manager to install updates.
+
 ## Optional Configuration & Environment Variables
 
 - Plugin config `prefixCache` (`boolean`, default `false`) or `GEMINI_OPENCLAW_PREFIX_CACHE=1`: Opt in to stateless in-memory Robin prefix caching.

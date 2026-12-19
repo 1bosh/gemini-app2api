@@ -33,6 +33,16 @@ export function resolveAccountAppLocale(rawLocale) {
 }
 
 export const ACCOUNT_APP_I18N = Object.freeze({
+  updateTitle: { en: 'Bridge runtime updates', 'zh-HK': 'Bridge 版本更新', 'zh-CN': 'Bridge 版本更新' },
+  checkVersion: { en: 'Check npm', 'zh-HK': '檢查更新', 'zh-CN': '检查更新' },
+  versionChecking: { en: 'Checking…', 'zh-HK': '檢查中…', 'zh-CN': '检查中…' },
+  versionNew: { en: 'Update available: {current} → {latest}', 'zh-HK': '有新版本：{current} → {latest}', 'zh-CN': '有新版本：{current} → {latest}' },
+  versionCurrent: { en: 'Installed: {current} · Latest: {latest}', 'zh-HK': '目前版本：{current} · 最新版本：{latest}', 'zh-CN': '当前版本：{current} · 最新版本：{latest}' },
+  versionOffline: { en: 'Could not check npm.', 'zh-HK': '未能從 npm 取得版本資料。', 'zh-CN': '无法从 npm 获取版本信息。' },
+  versionGuide: { en: 'Checks mcp-gemini-app, not the Antigravity plugin. To use the latest runtime, set the npx package to mcp-gemini-app@latest and restart the MCP server when idle.', 'zh-HK': '只檢查 mcp-gemini-app，不包括 Antigravity 插件。若使用 npx，可將套件名稱改為 mcp-gemini-app@latest，等工作完成後再重啟 MCP 伺服器。', 'zh-CN': '只检查 mcp-gemini-app，不包括 Antigravity 插件。使用 npx 时，可将包名改为 mcp-gemini-app@latest，等任务完成后再重启 MCP 服务器。' },
+  updateNotes: { en: 'Release notes', 'zh-HK': '版本說明', 'zh-CN': '版本说明' },
+  copyPackage: { en: 'Copy package name', 'zh-HK': '複製套件名稱', 'zh-CN': '复制包名' },
+  packageCopied: { en: 'Copied', 'zh-HK': '已複製', 'zh-CN': '已复制' },
   headerSubtitle: Object.freeze({
     en: 'OAuth HTTP/2 · Separate Gemini App quota',
     'zh-HK': 'OAuth HTTP/2 · 獨立 Gemini App 額度',
@@ -1696,6 +1706,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (typeof window.removeEventListener === 'function') {
       window.removeEventListener('focus', onViewResume);
     }
+    if (versionTimer) clearInterval(versionTimer);
     if (bootstrapTimer) {
       clearTimeout(bootstrapTimer);
       bootstrapTimer = null;
@@ -2871,6 +2882,40 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     reportSize();
   }
 
+  let updateInfo = null, versionBusy = false, versionTimer = null;
+  async function checkRuntime(manual) {
+    if (disposed || versionBusy || !initialized) return;
+    versionBusy = true;
+    if (manual) render();
+    try {
+      // Do not apply an update response as an account snapshot or modify OAuth state.
+      const reply = await sendRequest('tools/call', { name: 'gemini_account_ui_action', arguments: { action: 'check_updates', manual } }, 9000);
+      updateInfo = reply?.structuredContent?.update || {};
+    } catch { updateInfo = {}; }
+    finally {
+      versionBusy = false;
+      if (!disposed) {
+        const old = root.querySelector('[data-role="runtime-update"]');
+        if (old && typeof old.replaceWith === 'function') { old.replaceWith(runtimeUpdates()); reportSize(); }
+        else if (manual) render();
+      }
+    }
+  }
+  function runtimeUpdates() {
+    const button = (label, onclick) => el('button', {type:'button',class:'sm',onclick}, label);
+    const info = updateInfo;
+    return el('div', { class: 'card', 'data-role': 'runtime-update' },
+      el('div', { class: 'section-head' }, el('span', {class:'section-title'}, t('updateTitle')),
+        el('button', {type:'button',class:'sm',disabled:versionBusy,onclick:()=>checkRuntime(true)}, t(versionBusy ? 'versionChecking' : 'checkVersion'))),
+      info && el('div', { class:'subtitle',role:'status'}, info.latest ? t(info.available ? 'versionNew' : 'versionCurrent', info) : t('versionOffline')),
+      el('div', { class:'subtitle' }, t('versionGuide')),
+      el('div', { class:'btn-row' }, button(t('updateNotes'), () => sendRequest('ui/open-link', {url:'https://github.com/ShawTim/gemini-app2api/releases/latest'}).catch(()=>{})),
+        button(t('copyPackage'), async e => {
+          const value = 'mcp-gemini-app@latest', target = e.currentTarget;
+          try { await navigator.clipboard.writeText(value); } catch { if (!copyWithExecCommand(value)) return; }
+          target.textContent = t('packageCopied');
+        })));
+  }
   function renderLangSwitch() {
     const active = currentLocale();
     return el(
@@ -3174,6 +3219,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       );
     }
 
+    root.appendChild(runtimeUpdates());
     root.appendChild(
       el('div', { class: 'foot' }, isGatewayMode ? t('footerNoteGateway') : t('footerNote')),
     );
@@ -3266,6 +3312,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       initialized = true;
       if (res && res.hostContext) applyHostContext(res.hostContext);
       sendNotification('ui/notifications/initialized', {});
+      if (/*AUTO_VERSION*/false) {
+        void checkRuntime(false);
+        versionTimer = setInterval(() => { if (!document.hidden) void checkRuntime(false); }, 86400000);
+      }
       reportSize();
       scheduleAutoRefresh();
       bootstrapTimer = setTimeout(() => {
@@ -3297,6 +3347,6 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 </html>
 `;
 
-export function renderAccountAppHtml() {
-  return ACCOUNT_APP_HTML;
+export function renderAccountAppHtml({ autoCheckUpdates = false } = {}) {
+  return ACCOUNT_APP_HTML.replace('/*AUTO_VERSION*/false', autoCheckUpdates === true ? 'true' : 'false');
 }

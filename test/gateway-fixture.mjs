@@ -71,6 +71,7 @@ export async function fixture({
   adminPassword = PASSWORD,
   quotaFetch,
   subscriptionFetch,
+  checkUpdates = async () => ({ current: '1.0.0', latest: null, available: null, checkedAt: Date.now() }),
   historyFetch = async () => null,
   historyUpdate = async () => { throw Error('Unexpected history change in fixture'); },
   downloadImages,
@@ -132,7 +133,7 @@ export async function fixture({
   const seen = [];
   let cancelled = 0;
   const app = createGateway({
-    store,
+    store, checkUpdates,
     accounts,
     allowFailover,
     allowEmptyResponseFailover,

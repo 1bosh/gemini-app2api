@@ -67,6 +67,7 @@ export const ALLOWED_CLI_RUNTIME_FILES = Object.freeze([
   'src/gateway/native-search-metadata.mjs',
   'src/gateway/native-transport.mjs',
   'src/gateway/native-unary.mjs',
+  'src/gateway/update-check.mjs',
   'src/gateway/outbound-proxy.mjs',
   'src/gateway/output-recovery.mjs',
   'src/gateway/quota-failover.mjs',

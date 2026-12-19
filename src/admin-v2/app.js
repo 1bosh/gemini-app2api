@@ -25,6 +25,7 @@ const S = {
   starPromptDismissed: pref('gemini_star_prompt_dismissed') === '1',
 };
 const GITHUB_REPO_URL = 'https://github.com/ShawTim/gemini-app2api';
+const updates = { auto: pref('gemini_check_updates') === 'true', busy: false, result: null, next: 0 };
 const revealedKeys = new Map();
 const ZH_CN_PHRASES = [
   ['工作階段', '会话'], ['登入階段', '登录会话'], ['中繼資料', '元数据'], ['重新整理', '刷新'],
@@ -528,6 +529,7 @@ function render() {
   const main = el('main', { id: 'main', class: 'main', tabindex: '-1' }, el('div', { class: 'page-heading' }, el('div', {}, el('h1', { id: 'page-title', tabindex: '-1' }, t(S.route)), el('p', {}, descriptions[S.route]())), el('div', { class: 'actions' }, routeActions())),
     el('div', { id: 'page-error', hidden: !S.error, role: 'alert', class: 'notice rose page-error' }, el('span', {}, S.error), btn(t('retry'), () => refresh())),
     starPromptBanner(),
+    updateNotice(),
     el('div', { id: 'page-content', 'data-page': S.route, 'aria-busy': String(S.loading) }, renderPage()));
   $('app').replaceChildren(el('div', { class: 'shell' }, el('div', { class: 'workspace' }, topbar, demoBanner, main)));
   renderAccountDrawer();
@@ -550,7 +552,10 @@ function scheduleRefresh() { clearInterval(S.timer); S.timer = S.authenticated ?
 function canAutoRefresh() {
   return S.auto && !historyBatch?.busy && S.authenticated && S.accounts !== null && !document.hidden && !S.bulkBusy && !S.loading && !S.actionBusy && !S.settingsBusy && !settingsDirty() && !$('action-dialog').open && !S.testBusy && ![...modelTests.values()].some(r => r.status === 'busy') && !quotaPending.size && !subscriptionPending.size && !document.activeElement?.matches('textarea,input:not([type="checkbox"]):not([type="radio"]),select:not(#account-status):not(#account-test-model)');
 }
-function maybeAutoRefresh() { if (canAutoRefresh() && Date.now() >= S.nextAuto) void startBulkRefresh('auto'); }
+function maybeAutoRefresh() {
+  if (canAutoRefresh() && Date.now() >= S.nextAuto) void startBulkRefresh('auto');
+  if (updates.auto && S.authenticated && !document.hidden && Date.now() >= updates.next) void checkVersion(false);
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeAutoRefresh(); });
 function bulkStatusText() {
   const j = S.bulkJob;
@@ -2022,6 +2027,48 @@ function prefixCacheStatsText(pc) {
     `实时统计：${pc.hits ?? 0} 次命中 · ${pc.misses ?? 0} 次未命中 · ${pc.seeds ?? 0} 次播种 · ${pc.fallbacks ?? 0} 次回退 · ${pc.bypasses ?? 0} 次跳过 · ${pc.evictions ?? 0} 次淘汰 · 节省 ${kb} KB · 游标 ${pc.entries ?? 0}/${maxEntries} · 每把 API 密钥上限 ${maxPerOwner}${rejectedText}`,
   );
 }
+function updateNotice() {
+  const result = updates.result;
+  return el('div', { id: 'update-notice', hidden: !result?.available || S.route === 'settings', class: 'notice teal' },
+    result?.available && link('settings', L('Gateway update available: ', '閘道有新版本：', '网关有新版本：') + 'v' + result.latest + ' →'));
+}
+async function checkVersion(manual) {
+  if (DEMO || updates.busy || !S.authenticated) return;
+  const epoch = S.epoch;
+  updates.busy = true;
+  updates.next = Date.now() + 86400000;
+  const paint = () => {
+    const saved = captureFocus();
+    $('software-update')?.replaceWith(updatePanel());
+    $('update-notice')?.replaceWith(updateNotice());
+    restoreFocus(saved);
+  };
+  paint();
+  try {
+    const result = await api('/updates/check', { method: 'POST', data: { manual } });
+    if (epoch === S.epoch) updates.result = result;
+  } catch { if (epoch === S.epoch) updates.result = { available: null }; }
+  finally { updates.busy = false; if (epoch === S.epoch) paint(); }
+}
+function updatePanel() {
+  const info = updates.result;
+  const status = updates.busy ? L('Checking…', '檢查中…', '检查中…')
+    : !info ? L('Not checked yet', '尚未檢查', '尚未检查')
+    : info.available == null ? L('Check failed. Your installation is unchanged.', '未能取得版本資料，現有版本不受影響。', '无法获取版本信息，现有版本不受影响。')
+    : (info.available ? L('New version: ', '有新版本：', '有新版本：') : L('Latest release: ', '最新正式版：', '最新正式版：')) + 'v' + info.latest;
+  return panel(L('Gateway updates', '閘道更新', '网关更新'), L('Installed: ', '目前版本：', '当前版本：') + versionTag(), body(el('div', { class: 'form-stack' },
+    el('p', { role: 'status', id: 'update-status' }, status, info?.checkedAt && ' · ' + date(info.checkedAt)),
+    el('label', { class: 'check-label' }, el('input', { type: 'checkbox', id: 'auto-version-check', checked: updates.auto, disabled: DEMO, onChange: e => {
+      updates.auto = e.target.checked; savePref('gemini_check_updates', String(updates.auto));
+      if (updates.auto) maybeAutoRefresh();
+    }}), L('Check GitHub daily while this console is open', '開啟管理台期間，每天向 GitHub 檢查一次新版本', '打开管理台期间，每天向 GitHub 检查一次新版本')),
+    el('p', { class: 'help' }, L('Checks do not install software or restart the gateway. Wait for active jobs to finish before upgrading.', '只檢查版本，不會自動安裝或重啟。請等所有請求完成後再更新。', '只检查版本，不会自动安装或重启。请等所有请求完成后再更新。')),
+    el('div', { class: 'actions' },
+      el('a', { class: 'button', target: '_blank', rel: 'noopener noreferrer', href: GITHUB_REPO_URL + '/releases/latest' }, L('Release notes ↗', '版本說明 ↗', '版本说明 ↗')),
+      btn(L('Copy Git fetch command', '複製 Git 下載指令', '复制 Git 下载命令'), () => copy('git fetch origin --tags'), { id:'copy-update-git' }),
+      btn(L('Copy GHCR pull command', '複製 Docker 映像檔下載指令', '复制 Docker 镜像下载命令'), () => copy('docker pull ghcr.io/shawtim/gemini-app2api:latest'), { id:'copy-update-docker' })))),
+    btn(L('Check for updates', '檢查更新', '检查更新'), () => checkVersion(true), { id: 'check-version', disabled: DEMO || updates.busy }), {id: 'software-update'});
+}
 function settingsPage() {
   const settings = S.settings || {}, draft = { ...Object.fromEntries(editableSettings.map(k => [k, settings[k]])), ...(S.draft || {}) };
   const names = {
@@ -2055,7 +2102,7 @@ function settingsPage() {
     el('p', { class: 'help', id: 'diagnostics-snapshot' }, S.diagnosticsAt ? L('Read at: ', '讀取時間：') + date(S.diagnosticsAt) : L('Not loaded. No background diagnostic request.', '尚未讀取，不會在背景請求診斷。')),
     el('div', { class: 'actions' }, btn(S.diagnostics ? L('Refresh diagnostics', '重新讀取診斷') : L('Load diagnostics', '讀取診斷資料'), loadDiagnostics, { id: 'load-diagnostics', disabled: Boolean(S.diagnosticsBusy) }), btn([icon('download'), L('Export diagnostics', '匯出診斷資料')], () => download('diagnostics', { demo: DEMO, snapshotAt: S.diagnosticsAt, diagnostics: S.diagnostics }), { id: 'export-diagnostics', disabled: !S.diagnostics })),
     S.diagnostics && fold('diagnostics-details', L('Sanitized diagnostic JSON', '已清理的診斷 JSON'), el('pre', { id: 'diagnostics-output', tabindex: '0' }, JSON.stringify(S.diagnostics, null, 2)), S.diagnosticsOpen), S.diagnosticsError && notice(S.diagnosticsError, 'rose', { role: 'alert' }))));
-  return [panel(L('Resource limits', '資源限制'), L('Changes apply only when saved.', '儲存後才會套用變更。'), body(form)), fold('advanced', L('Advanced', '進階'), el('div', { class: 'stack' }, el('div', { class: 'advanced-links' }, ['models', 'requests', 'sessions', 'playground', 'overview'].map(navLink)), btn(L('Reload saved admin data', '重新載入已儲存管理資料'), () => refresh(), { id: 'refresh' }), el('p', { class: 'help' }, L('Reloads local records only; use Refresh all on Accounts to read Google usage.', '只重新載入本機紀錄；請在帳戶頁按「全部更新」查詢 Google 用量。')), panel(L('Runtime facts', '執行環境資料'), null, body(definition([[L('Version', '版本'), S.overview.version], [L('Transport', '傳輸'), mono(S.overview.mode)], [L('Tool protocol', '工具協議'), mono(S.overview.toolProtocol)], [L('MCP endpoint', 'MCP 端點'), settings.mcpEnabled === false ? L('Disabled', '已停用') : mono(gatewayMcpUrl())], [L('Native YouTube', '原生 YouTube'), settings.nativeYoutubeEnabled === true ? L('Enabled', '已啟用') : L('Disabled', '已停用')], [L('Prefix cache', '前綴重用', '前缀复用'), settings.prefixCacheEnabled === true ? L('Enabled', '已啟用', '已启用') : L('Disabled', '已停用', '已停用')], [L('Burst queueing', '突發排隊', '突发排队'), settings.queueWaitMs > 0 ? mono(`${settings.queueWaitMs} ms · max ${settings.queueMaxPending ?? 16}`) : L('Disabled', '已停用', '已停用')], [L('Downgrade backoff', '降級退避重試', '降级退避重试'), settings.downgradeBackoffRetries > 0 ? mono(`${settings.downgradeBackoffRetries}x`) : L('Disabled', '已停用', '已停用')], [L('Bind host', '綁定位址'), mono(settings.host)], [L('Port', '連接埠'), mono(settings.port)], [L('Maximum body size', '請求內容大小上限'), finite(settings.maxBodyBytes) ? `${num(settings.maxBodyBytes)} bytes` : L('Not supplied', '未提供')]]))), diagnostics), false, { class: 'panel advanced-area' })];
+  return [updatePanel(), panel(L('Resource limits', '資源限制'), L('Changes apply only when saved.', '儲存後才會套用變更。'), body(form)), fold('advanced', L('Advanced', '進階'), el('div', { class: 'stack' }, el('div', { class: 'advanced-links' }, ['models', 'requests', 'sessions', 'playground', 'overview'].map(navLink)), btn(L('Reload saved admin data', '重新載入已儲存管理資料'), () => refresh(), { id: 'refresh' }), el('p', { class: 'help' }, L('Reloads local records only; use Refresh all on Accounts to read Google usage.', '只重新載入本機紀錄；請在帳戶頁按「全部更新」查詢 Google 用量。')), panel(L('Runtime facts', '執行環境資料'), null, body(definition([[L('Version', '版本'), S.overview.version], [L('Transport', '傳輸'), mono(S.overview.mode)], [L('Tool protocol', '工具協議'), mono(S.overview.toolProtocol)], [L('MCP endpoint', 'MCP 端點'), settings.mcpEnabled === false ? L('Disabled', '已停用') : mono(gatewayMcpUrl())], [L('Native YouTube', '原生 YouTube'), settings.nativeYoutubeEnabled === true ? L('Enabled', '已啟用') : L('Disabled', '已停用')], [L('Prefix cache', '前綴重用', '前缀复用'), settings.prefixCacheEnabled === true ? L('Enabled', '已啟用', '已启用') : L('Disabled', '已停用', '已停用')], [L('Burst queueing', '突發排隊', '突发排队'), settings.queueWaitMs > 0 ? mono(`${settings.queueWaitMs} ms · max ${settings.queueMaxPending ?? 16}`) : L('Disabled', '已停用', '已停用')], [L('Downgrade backoff', '降級退避重試', '降级退避重试'), settings.downgradeBackoffRetries > 0 ? mono(`${settings.downgradeBackoffRetries}x`) : L('Disabled', '已停用', '已停用')], [L('Bind host', '綁定位址'), mono(settings.host)], [L('Port', '連接埠'), mono(settings.port)], [L('Maximum body size', '請求內容大小上限'), finite(settings.maxBodyBytes) ? `${num(settings.maxBodyBytes)} bytes` : L('Not supplied', '未提供')]]))), diagnostics), false, { class: 'panel advanced-area' })];
 }
 function settingsDirty() { return Boolean(S.draft && Object.keys(S.draft).some(key => editableSettings.includes(key) && S.draft[key] !== S.settings?.[key])); }
 async function saveSettings() {

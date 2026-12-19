@@ -34,6 +34,7 @@ import {
   resolveVideoGenModelSpec,
 } from '../../src/gateway/native-video-generation.mjs';
 import { SUBSCRIPTION_LABELS, geminiHistoryLabel, isHistoryPersistingModel } from '../pi/provider.js';
+import { createUpdateChecker } from '../../src/gateway/update-check.mjs';
 import {
   fetchGoogleHistory as defaultFetchGoogleHistory,
   updateGoogleHistory as defaultUpdateGoogleHistory,
@@ -104,6 +105,7 @@ Usage:
   gemini-app video [options] [prompt...]   Generate MP4 videos or animated GIFs (16:9/9:16) via Veo (AI Plus / Pro / Ultra)
   gemini-app youtube [options] <url> [prompt...]  Watch & analyze a public YouTube video
   gemini-app quota [--json]                Check subscription tier and remaining quota
+  gemini-app check-update [--json]         Check npm for a newer CLI (never installs)
   gemini-app history [status|on|off] [--yes]  Show or change this account's Gemini Apps Activity (History) setting
   gemini-app models [--json]               List available Gemini models and context windows
   gemini-app login [--remote] [--no-accept-terms]  Sign in to Google Gemini via OAuth (accepts native Gemini Terms)
@@ -550,6 +552,7 @@ function parseCommandArgs(command, rawArgs) {
     youtube: new Set(['help', 'json', 'model', 'thinking', 'system', 'systemFile', 'output', 'timeout']),
     quota: new Set(['help', 'json', 'timeout']),
     history: new Set(['help', 'json', 'yes', 'timeout']),
+    'check-update': new Set(['help', 'json']),
     models: new Set(['help', 'json']),
     login: new Set(['help', 'remote', 'acceptTerms', 'noAcceptTerms']),
     status: new Set(['help', 'json']),
@@ -874,6 +877,7 @@ export async function runGeminiCli(
     signal: externalSignal,
     authManager,
     toolHandlers,
+    checkUpdates = createUpdateChecker('cli', { current: CLI_VERSION }),
     historyFetch = defaultFetchGoogleHistory,
     historyUpdate = defaultUpdateGoogleHistory,
   } = {},
@@ -890,7 +894,7 @@ export async function runGeminiCli(
 
   const command = args.shift();
   const wantsJsonEarly = args.includes('--json');
-  const knownCommands = new Set(['ask', 'search', 'image', 'music', 'video', 'youtube', 'quota', 'history', 'models', 'login', 'status', 'logout']);
+  const knownCommands = new Set(['ask', 'search', 'image', 'music', 'video', 'youtube', 'quota', 'history', 'check-update', 'models', 'login', 'status', 'logout']);
   if (!knownCommands.has(command)) {
     emitCliError(
       stderr,
@@ -913,6 +917,17 @@ export async function runGeminiCli(
     return 0;
   }
 
+  if (command === 'check-update') {
+    if (parsed.positionals.length) {
+      emitCliError(stderr, usageError('Usage: gemini-app check-update [--json]'), { json: parsed.json });
+      return 2;
+    }
+    const info = await checkUpdates({ manual: true });
+    const line = info.available == null ? 'Could not check npm.' :
+      'Installed: ' + info.current + ' | Latest: ' + info.latest + (info.available ? ' | npm install -g gemini-app-cli@latest' : '');
+    stdout.write((parsed.json ? JSON.stringify(info) : line) + '\n');
+    return info.available == null ? 1 : 0;
+  }
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort(externalSignal?.reason ?? new Error('Aborted'));
   if (externalSignal?.aborted) onExternalAbort();

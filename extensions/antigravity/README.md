@@ -25,6 +25,10 @@ Single-account, zero-server Antigravity plugin backed by [`mcp-gemini-app`](../m
 - The reminder is **UI-only**: it is never added to tool text, tool JSON or MCP `stdio`. On Antigravity surfaces without HTML panes (for example plain `agy` CLI), open [Google Gemini Activity](https://myactivity.google.com/product/gemini) to check or turn the setting off; `npx mcp-gemini-app login` also prints the same reminder on **stderr** in the terminal (stdout stays machine-readable).
 - When this plugin talks to a **Gateway** (`POST /mcp`) instead of Direct OAuth, Gemini History belongs to the Gateway's pool accounts and is never read or changed from this panel. Ask your Gateway administrator to check or turn it off for every account in the Gateway **Admin Panel → Accounts**.
 
+## Check for updates
+
+Use **Gemini App Bridge → Bridge runtime updates → Check npm**. This compares the running `mcp-gemini-app` server with npm and offers release notes and a copyable package name. It does **not** check or replace the Antigravity plugin, rules or skills. To follow npm releases with npx, use `mcp-gemini-app@latest` in the MCP config and restart the server when idle. Set `GEMINI_APP_CHECK_UPDATES=1` in the server environment for daily checks while the panel is open; the default is manual.
+
 ## Install
 
 Requires **Node.js `>= 22`** and `mcp-gemini-app >= 0.1.17` (for the interactive MCP App panel and `--profile` support).

@@ -88,6 +88,10 @@ npx -y mcp-gemini-app quota    # Print subscription tier & remaining quota
 npx -y mcp-gemini-app logout   # Remove locally stored credentials
 ```
 
+## Bridge runtime updates
+
+The app-only **Check npm** action compares the installed `mcp-gemini-app` version with its public npm `latest` metadata. Enable automatic checks with `GEMINI_APP_CHECK_UPDATES=1` in the MCP server environment. Checks run when the panel opens and daily while visible, with a 24-hour in-process cache. No automatic installation or Google login is involved. Use your package manager or change the npx package to `mcp-gemini-app@latest` and restart the MCP server when idle.
+
 ## Environment Variables & Flags
 
 - `--profile <name>`: Isolate persisted feature routing toggles and Worker Default Model settings per client profile in `settings.json` (e.g. `--profile antigravity`; default: `default`).
