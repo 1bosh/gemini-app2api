@@ -11,6 +11,16 @@ import {
   parseOptInBooleanEnv,
   parseOptOutBooleanEnv,
 } from '../../src/gateway/continuation-turn.mjs';
+import { parse } from '../../native-wire/protobuf.mjs';
+import {
+  decodeClientGenerateResponseFields,
+  decodeContinuationResponse,
+} from '../../native-wire/robin-current.mjs';
+import {
+  deleteNativeConversation as defaultDeleteNativeConversation,
+  isValidConversationId,
+} from '../../src/gateway/native-conversation-cleanup.mjs';
+import { createConversationAutoCleanup } from '../../src/gateway/conversation-auto-cleanup.mjs';
 import { CANONICAL_PROMPT_CHARS, FREE_TIER_MODELS, normalizeChatRequest } from '../../src/openai-contract.mjs';
 import { buildChatPayload as defaultBuildChatPayload } from './transcript.js';
 import { estimateUsage as defaultEstimateUsage, measurePromptImagePayload } from '../../src/openai-usage.mjs';
@@ -216,6 +226,112 @@ export function resolvePiPrefixCache(env = process.env) {
   return parseOptOutBooleanEnv(env?.GEMINI_PI_PREFIX_CACHE);
 }
 
+export function resolveAutoDeleteConversations(env = process.env) {
+  return parseOptOutBooleanEnv(env?.GEMINI_AUTO_DELETE_CONVERSATIONS);
+}
+
+export function extractConversationIdsFromFrame(bytes) {
+  const ids = [];
+  if (!Buffer.isBuffer(bytes)) return ids;
+  let outer;
+  try {
+    outer = parse(bytes);
+  } catch {
+    return ids;
+  }
+  for (const field of outer) {
+    if (field.number === 1014 && field.wire === 2) {
+      try {
+        const decoded = decodeContinuationResponse(field.payload);
+        if (isValidConversationId(decoded?.conversationId)) {
+          ids.push(decoded.conversationId);
+        }
+      } catch {}
+    } else if (field.number === 1003 && field.wire === 2) {
+      try {
+        const inner = parse(field.payload).find((f) => f.number === 1 && f.wire === 2);
+        if (inner) {
+          const info = decodeClientGenerateResponseFields(parse(inner.payload), { includeModels: false });
+          if (isValidConversationId(info?.conversationId)) {
+            ids.push(info.conversationId);
+          }
+        }
+      } catch {}
+    }
+  }
+  return ids;
+}
+
+export function wrapOpenTurnWithObserver(innerOpenTurn, onConversationId) {
+  if (typeof innerOpenTurn !== 'function' || typeof onConversationId !== 'function') {
+    return innerOpenTurn;
+  }
+  return (token, openOpts) => {
+    const turn = innerOpenTurn(token, openOpts);
+    if (!turn || !turn.events || typeof turn.events[Symbol.asyncIterator] !== 'function') {
+      return turn;
+    }
+    const origEvents = turn.events;
+    const wrappedEvents = {
+      [Symbol.asyncIterator]() {
+        const innerIter = origEvents[Symbol.asyncIterator]();
+        return {
+          async next() {
+            const step = await innerIter.next();
+            if (!step.done && step.value?.type === 'frame' && step.value.bytes) {
+              for (const convId of extractConversationIdsFromFrame(step.value.bytes)) {
+                onConversationId(convId);
+              }
+            }
+            return step;
+          },
+          return(value) {
+            return typeof innerIter.return === 'function'
+              ? innerIter.return(value)
+              : Promise.resolve({ done: true, value });
+          },
+          throw(err) {
+            return typeof innerIter.throw === 'function'
+              ? innerIter.throw(err)
+              : Promise.reject(err);
+          },
+        };
+      },
+    };
+    return new Proxy(turn, {
+      get(target, prop) {
+        if (prop === 'events') return wrappedEvents;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  };
+}
+
+const livePiClearHandlers = new Set();
+
+export function clearPiPrefixCache(target = null) {
+  if (typeof target?.clearPiPrefixCache === 'function') {
+    return target.clearPiPrefixCache();
+  }
+  if (typeof target?.clearPrefixCache === 'function') {
+    return target.clearPrefixCache();
+  }
+  if (typeof target?.clear === 'function') {
+    return target.clear();
+  }
+  let cleared = 0;
+  for (const ref of [...livePiClearHandlers]) {
+    const fn = ref.deref();
+    if (!fn) {
+      livePiClearHandlers.delete(ref);
+      continue;
+    }
+    cleared += fn();
+  }
+  return cleared;
+}
+
 export function defaultCreateAssistantMessageEventStream() {
   return new DefaultAssistantMessageEventStream();
 }
@@ -237,6 +353,9 @@ export function createGeminiStreamHandler({
   prefixCache,
   getPrefixCache,
   continuationCache: providedContinuationCache = null,
+  autoDeleteConversations,
+  deleteConversation,
+  autoCleanup: providedAutoCleanup = null,
   env = process.env,
 } = {}) {
   if (typeof createAssistantMessageEventStream !== 'function') {
@@ -245,12 +364,57 @@ export function createGeminiStreamHandler({
   const sharedBlobCache = createImageBlobCache();
   let ownedContinuationCache = null;
   const tokenHmacSecret = crypto.randomBytes(32);
+  const seenAccountIds = new Set();
+
+  const isAutoDeleteEnabled = () =>
+    autoDeleteConversations !== undefined
+      ? Boolean(autoDeleteConversations)
+      : resolveAutoDeleteConversations(env);
+
+  const effectiveDeleteConversation =
+    deleteConversation ??
+    (openTurn === defaultOpenDirectTurn ? defaultDeleteNativeConversation : async () => ({ ok: true }));
+
+  const getActiveContinuationCache = () => providedContinuationCache || ownedContinuationCache;
+
+  const autoCleanup =
+    providedAutoCleanup ||
+    createConversationAutoCleanup({
+      enabled: true,
+      isEnabled: isAutoDeleteEnabled,
+      deleteConversation: effectiveDeleteConversation,
+      isActiveConvId: (accountId, convId) =>
+        Boolean(getActiveContinuationCache()?.hasActiveConversation(accountId, convId)),
+    });
 
   const getContinuationCache = () => {
     if (providedContinuationCache) return providedContinuationCache;
-    if (!ownedContinuationCache) ownedContinuationCache = new ContinuationCache();
+    if (!ownedContinuationCache) {
+      ownedContinuationCache = new ContinuationCache({
+        onRetire: ({ accountId, conversationId }) => {
+          if (accountId) seenAccountIds.add(accountId);
+          autoCleanup.enqueue(accountId, conversationId);
+        },
+      });
+    }
     return ownedContinuationCache;
   };
+
+  const clearInstancePrefixCache = (accountId = null) => {
+    const cache = getActiveContinuationCache();
+    if (typeof accountId === 'string' && accountId) {
+      const removed = cache?.evictByAccount(accountId) ?? 0;
+      autoCleanup.removeAccount(accountId);
+      return removed;
+    }
+    const removed = cache?.clear() ?? 0;
+    for (const id of seenAccountIds) {
+      autoCleanup.removeAccount(id);
+    }
+    seenAccountIds.clear();
+    return removed;
+  };
+  livePiClearHandlers.add(new WeakRef(clearInstancePrefixCache));
 
   const hmacTokenIdentity = (token) =>
     `pi-tok:${crypto.createHmac('sha256', tokenHmacSecret).update(token).digest('hex')}`;
@@ -445,6 +609,17 @@ export function createGeminiStreamHandler({
         }
       }
 
+      const observedConversations = new Set();
+      let latestCredentialSnapshot = null;
+      const observedOpenTurn = wrapOpenTurnWithObserver(openTurn, (convId) => {
+        observedConversations.add(convId);
+      });
+      const makeSweepTokenGetter = (snap) => (targetAccountId) => {
+        if (!snap || targetAccountId !== snap.accountId) return null;
+        if (typeof snap.isCurrent === 'function' && !snap.isCurrent()) return null;
+        return snap.token || null;
+      };
+
       const getOutputCommitState = () => ({
         publishedBytes: started ? publishedBytes : 0,
         toolCallCount: started ? toolCallCount : 0,
@@ -520,7 +695,7 @@ export function createGeminiStreamHandler({
                 Boolean(resolved && typeof resolved === 'object' && resolved.tokenScopedIdentity === true) || !derivedId;
               const accountId =
                 derivedId ||
-                (requestPrefixCacheEnabled ? hmacTokenIdentity(token) : 'pi-session');
+                (requestPrefixCacheEnabled || isAutoDeleteEnabled() ? hmacTokenIdentity(token) : 'pi-session');
               return { token, accountId, isCurrent, tokenScopedIdentity };
             }
             const token = options.apiKey;
@@ -528,7 +703,7 @@ export function createGeminiStreamHandler({
               typeof resolveCredentialIdentity === 'function' ? resolveCredentialIdentity(token) : null;
             const accountId =
               derivedId ||
-              (requestPrefixCacheEnabled ? hmacTokenIdentity(token) : 'pi-session');
+              (requestPrefixCacheEnabled || isAutoDeleteEnabled() ? hmacTokenIdentity(token) : 'pi-session');
             return { token, accountId, isCurrent: null, tokenScopedIdentity: !derivedId };
           })();
           rawPromise.catch(() => {});
@@ -592,7 +767,7 @@ export function createGeminiStreamHandler({
           },
         };
         const provider = new NativeDirectProvider(authManager, {
-          openTurn,
+          openTurn: observedOpenTurn,
           blobCache: sharedBlobCache,
           modelAlias: model.id,
           allowAutoModel: true,
@@ -734,6 +909,9 @@ export function createGeminiStreamHandler({
               const snapshot = await resolveBoundedCredentialSnapshot();
               bindOrVerifyPinnedIdentity(snapshot);
               activeSnapshotIsCurrent = snapshot.isCurrent;
+              latestCredentialSnapshot = snapshot;
+              if (snapshot.accountId) seenAccountIds.add(snapshot.accountId);
+              void autoCleanup.triggerSweep({ getAccessToken: makeSweepTokenGetter(snapshot) });
               if (!continuationTurn) {
                 continuationTurn = createContinuationTurn({
                   cache: getContinuationCache(),
@@ -772,6 +950,8 @@ export function createGeminiStreamHandler({
                       );
                     }
                     activeSnapshotIsCurrent = fallbackSnap.isCurrent;
+                    latestCredentialSnapshot = fallbackSnap;
+                    if (fallbackSnap.accountId) seenAccountIds.add(fallbackSnap.accountId);
                     currentDispatchToken = fallbackSnap.token;
                     return {
                       accountId: fallbackSnap.accountId,
@@ -807,6 +987,9 @@ export function createGeminiStreamHandler({
               const snapshot = await resolveBoundedCredentialSnapshot();
               bindOrVerifyPinnedIdentity(snapshot);
               activeSnapshotIsCurrent = snapshot.isCurrent;
+              latestCredentialSnapshot = snapshot;
+              if (snapshot.accountId) seenAccountIds.add(snapshot.accountId);
+              void autoCleanup.triggerSweep({ getAccessToken: makeSweepTokenGetter(snapshot) });
               currentDispatchToken = typeof snapshot.token === 'string' && snapshot.token ? snapshot.token : null;
               try {
                 turnResult = await provider.runTurn(snapshot.accountId || 'pi-session', body, onDelta, {
@@ -906,6 +1089,9 @@ export function createGeminiStreamHandler({
         if (continuationTurn && cleanTurnResult && !salvaged && !options?.signal?.aborted) {
           continuationTurn.commit(cleanTurnResult, { incomplete: Boolean(cleanTurnResult.incomplete) });
         }
+        if (cleanTurnResult?.continuationHandle?.conversationId) {
+          observedConversations.add(cleanTurnResult.continuationHandle.conversationId);
+        }
       } catch (error) {
         endThinkingBlock({ flushPending: started });
         endTextBlock({ flushPending: started });
@@ -931,6 +1117,17 @@ export function createGeminiStreamHandler({
         stream.end();
       } finally {
         continuationTurn?.dispose();
+        if (latestCredentialSnapshot) {
+          const activeCache = getActiveContinuationCache();
+          for (const convId of observedConversations) {
+            if (activeCache?.hasActiveConversation(latestCredentialSnapshot.accountId, convId)) {
+              autoCleanup.remove(latestCredentialSnapshot.accountId, convId);
+            } else {
+              autoCleanup.enqueue(latestCredentialSnapshot.accountId, convId);
+            }
+          }
+          void autoCleanup.triggerSweep({ getAccessToken: makeSweepTokenGetter(latestCredentialSnapshot) });
+        }
       }
     })();
 
@@ -940,5 +1137,8 @@ export function createGeminiStreamHandler({
   return {
     stream: (model, context, options) => executeStream(model, context, options, { simple: false }),
     streamSimple: (model, context, options) => executeStream(model, context, options, { simple: true }),
+    clearPiPrefixCache: () => clearInstancePrefixCache(),
+    clearAccountConversations: (accountId) => clearInstancePrefixCache(accountId),
+    getAutoCleanupSnapshot: () => autoCleanup.snapshot(),
   };
 }

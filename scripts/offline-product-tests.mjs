@@ -91,5 +91,6 @@ export const productTests = Object.freeze([
   'test/opencode-package-build.test.mjs',
   'test/cli-extension.test.mjs',
   'test/cli-package-build.test.mjs',
+  'test/conversation-cleanup.test.mjs',
   'test/probe-scripts.test.mjs',
 ]);

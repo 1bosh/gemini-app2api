@@ -151,7 +151,7 @@ test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and lis
   assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-helium-low' }), false);
 });
 
-test('plugin register(api) registers gemini-app provider and /gemini-quota command', () => {
+test('plugin register(api) registers gemini-app provider, /gemini-quota, and /gemini-clear-chats commands', () => {
   const providers = [];
   const commands = [];
   const plugin = createGeminiAppOpenClawPlugin();
@@ -166,7 +166,7 @@ test('plugin register(api) registers gemini-app provider and /gemini-quota comma
   assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-neon' }), true);
   assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-flash-lite' }), false);
   assert.equal(providers[0].formatApiKey({ type: 'oauth', access: 'tok_123' }), 'tok_123');
-  assert.deepEqual(commands.map((c) => c.name), ['gemini-quota']);
+  assert.deepEqual(commands.map((c) => c.name), ['gemini-quota', 'gemini-clear-chats']);
 });
 
 test('OpenClaw privacy notice appears in auth hint and login notes without extra account lookups', async () => {

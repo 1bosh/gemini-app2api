@@ -6,6 +6,10 @@ import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/g
 import { fetchGoogleHistory as dfltHistoryRead, fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
 import { decodeUsageInfo as defaultDecodeUsageInfo, sortQuotaUsageRows } from '../../src/gateway/quota.mjs';
 import { decodeSubscription as defaultDecodeSubscription, isModelExcludedForTier } from '../../src/gateway/subscription.mjs';
+import {
+  clearAllNativeConversations as defaultClearAllNativeConversations,
+  listAllNativeConversations as defaultListAllNativeConversations,
+} from '../../src/gateway/native-conversation-cleanup.mjs';
 
 const BASE_URL = 'https://robinfrontend-pa.googleapis.com';
 const PROVIDER_ID = 'gemini-app';
@@ -160,6 +164,7 @@ export function createGeminiAppProvider({
   fetchGoogleUsageInfo,
   fetchGoogleHistory,
   decodeSubscription,
+  onStreamHandler,
   ...streamDependencies
 }) {
   if (typeof createProvider !== 'function') {
@@ -201,6 +206,7 @@ export function createGeminiAppProvider({
     resolveCredentialIdentity: lineage.resolve,
     ...streamDependencies,
   });
+  onStreamHandler?.(streamHandler);
   return createProvider({
     id: PROVIDER_ID,
     name: 'Google Gemini App',
@@ -221,7 +227,10 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
   const decodeUsage = dependencies?.decodeUsageInfo || defaultDecodeUsageInfo;
   const decodeSub = dependencies?.decodeSubscription || defaultDecodeSubscription;
   const historyFetch = dependencies?.fetchGoogleHistory || dfltHistoryRead;
+  const listAllConversations = dependencies?.listAllNativeConversations || defaultListAllNativeConversations;
+  const clearAllConversations = dependencies?.clearAllNativeConversations || defaultClearAllNativeConversations;
   const stderr = dependencies?.stderr ?? process.stderr;
+  let activeStreamHandler = null;
   let sessionStreamThoughts =
     dependencies?.streamThoughts !== undefined
       ? Boolean(dependencies.streamThoughts)
@@ -258,6 +267,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       prefixCache: effectivePrefixCache,
       resolveCredentialIdentity: streamDependencies.resolveCredentialIdentity ?? lineage.resolve,
     });
+    activeStreamHandler = streamHandler;
     pi.registerProvider(PROVIDER_ID, {
       name: 'Google Gemini App',
       baseUrl: BASE_URL,
@@ -301,6 +311,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       ...dependencies,
       getStreamThoughts: effectiveGetStreamThoughts,
       prefixCache: effectivePrefixCache,
+      onStreamHandler: (handler) => { activeStreamHandler = handler; },
     });
     pi.registerProvider(provider);
   }
@@ -394,6 +405,88 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       } catch (err) {
         return say(`Gemini History: Unknown — could not read this account's setting (${historyCode(err, 'HISTORY_CHECK_FAILED')}).`, 'warning');
       }
+    },
+  });
+
+  pi.registerCommand('gemini-clear-chats', {
+    description: 'Permanently delete ALL Gemini conversations on the signed-in Google account',
+    handler: async (args, ctx) => {
+      const say = (msg, level) => deliverNotice(ctx, msg, level, { stderr });
+      const rawArgs = typeof args === 'string' ? args.trim() : '';
+      const argTokens = rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : [];
+      const hasConfirmFlag = argTokens.includes('--confirm');
+      if (argTokens.some((tok) => tok !== '--confirm')) {
+        say('Usage: /gemini-clear-chats [--confirm]', 'warning');
+        return;
+      }
+
+      let token = null;
+      try {
+        const key = await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app');
+        if (typeof key === 'string' && key) token = key;
+      } catch (err) {
+        say(`Failed to retrieve credentials: ${err?.message || String(err)}`, 'error');
+        return;
+      }
+      if (!token) {
+        say('No active Gemini App token. Run /login gemini-app to sign in.', 'warning');
+        return;
+      }
+
+      const rpcOpts = {
+        timeoutMs: 10_000,
+        ...(ctx?.signal ? { signal: ctx.signal } : {}),
+      };
+
+      let listed;
+      try {
+        listed = await listAllConversations(token, rpcOpts);
+      } catch (err) {
+        say(`Failed to list Gemini conversations: ${err?.message || String(err)}`, 'error');
+        return;
+      }
+      if (!listed?.ok) {
+        say(`Failed to list Gemini conversations (${listed?.code || 'CLEANUP_LIST_FAILED'}).`, 'error');
+        return;
+      }
+
+      const discovered = listed.conversations.length;
+      const countLabel = listed.truncated ? `${discovered}+` : String(discovered);
+
+      if (typeof ctx?.ui?.confirm === 'function') {
+        const title = `Permanently delete ALL Gemini conversations (${countLabel})?`;
+        const dangerBody =
+          `DANGER: Found ${countLabel} Gemini conversation(s) on your signed-in Google account ` +
+          '(including web/mobile Gemini chats, not just Pi chats). ' +
+          'Deleting them is permanent and cannot be undone.';
+        const confirmed = await ctx.ui.confirm(title, dangerBody);
+        if (!confirmed) {
+          say('Cancelled. No Gemini conversations were deleted.', 'info');
+          return;
+        }
+      } else if (!hasConfirmFlag) {
+        say(
+          `DANGER: Found ${countLabel} Gemini conversation(s) on your signed-in Google account ` +
+            '(including web/mobile Gemini chats, not just Pi chats). ' +
+            'This permanently deletes ALL conversations and cannot be undone. ' +
+            'Re-run `/gemini-clear-chats --confirm` to proceed.',
+          'warning',
+        );
+        return;
+      }
+
+      activeStreamHandler?.clearPiPrefixCache?.();
+      const result = await clearAllConversations({
+        getAccessToken: async () => await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app'),
+        ...(ctx?.signal ? { signal: ctx.signal } : {}),
+      });
+      const level = result?.ok ? 'info' : 'warning';
+      const codeNote = result?.code ? ` [${result.code}]` : '';
+      const truncatedNote = result?.truncated ? ' (listing hit page/item cap; re-run if more remain)' : '';
+      say(
+        `Gemini conversations cleared${codeNote}: deleted=${result?.deleted ?? 0}, failed=${result?.failed ?? 0}, remaining=${result?.remaining ?? 0}, verified=${Boolean(result?.verified)}${truncatedNote}.`,
+        level,
+      );
     },
   });
 }

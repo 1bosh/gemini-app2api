@@ -122,6 +122,7 @@ ${ACCOUNT_APP_CSS}
   const ANTIGRAVITY_RPC_TIMEOUT_MS = 25000;
   const TERMS_RPC_TIMEOUT_MS = 35000;
   const CALLBACK_RPC_TIMEOUT_MS = 45000;
+  const CONVERSATIONS_RPC_TIMEOUT_MS = 120000;
   const GOOGLE_HISTORY_ACTIVITY_URL = 'https://myactivity.google.com/product/gemini';
   const COPIED_LABEL_MS = 1800;
   const POLL_DELAY_MS = 1500;
@@ -200,12 +201,14 @@ ${ACCOUNT_APP_CSS}
     quotaError: null,
     history: { checked: false, enabled: null, checkedAt: null },
     memory: { checked: false, enabled: null, checkedAt: null },
+    conversations: { checked: false, count: null, truncated: false, checkedAt: null, lastClear: null },
     privacyCheckIncomplete: false,
     pendingLogin: null,
     features: null,
     acceptTerms: false,
     confirmTermsSnapshot: null,
     confirmHistorySnapshot: null,
+    confirmClearConversationsSnapshot: null,
     callbackInput: '',
     manualCopyFlowId: null,
     copiedFlowId: null,
@@ -219,6 +222,7 @@ ${ACCOUNT_APP_CSS}
       models: false,
       agyModels: false,
       terms: false,
+      clearConversations: false,
     },
   };
 
@@ -574,6 +578,7 @@ ${ACCOUNT_APP_CSS}
       lastDirectQuotaSyncedAt = 0;
       state.confirmTermsSnapshot = null;
       state.confirmHistorySnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
       state.confirmLogoutSnapshot = null;
     }
     if (data.history && typeof data.history === 'object') {
@@ -594,9 +599,21 @@ ${ACCOUNT_APP_CSS}
     } else if (data.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
       state.memory = { checked: false, enabled: null, checkedAt: null };
     }
+    if (data.conversations && typeof data.conversations === 'object') {
+      state.conversations = {
+        checked: data.conversations.checked === true,
+        count: typeof data.conversations.count === 'number' ? data.conversations.count : null,
+        truncated: Boolean(data.conversations.truncated),
+        checkedAt: typeof data.conversations.checkedAt === 'string' && data.conversations.checkedAt ? data.conversations.checkedAt : null,
+        lastClear: data.conversations.lastClear && typeof data.conversations.lastClear === 'object' ? data.conversations.lastClear : null,
+      };
+    } else if (data.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
+      state.conversations = { checked: false, count: null, truncated: false, checkedAt: null, lastClear: null };
+    }
     if (state.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
       autoPrivacyCheckedKey = null;
       state.confirmHistorySnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
     }
     if (
       state.confirmHistorySnapshot &&
@@ -650,11 +667,13 @@ ${ACCOUNT_APP_CSS}
       state.termsVersion = null;
       state.confirmTermsSnapshot = null;
       state.confirmHistorySnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
       state.confirmLogoutSnapshot = null;
       if (state.connectionMode !== 'gateway') {
         state.openDetails.models = false;
       }
       state.openDetails.terms = false;
+      state.openDetails.clearConversations = false;
     }
     if (state.termsAccepted) {
       state.confirmTermsSnapshot = null;
@@ -950,6 +969,7 @@ ${ACCOUNT_APP_CSS}
       };
       state.confirmTermsSnapshot = null;
       state.confirmHistorySnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
       render();
       return;
     }
@@ -971,6 +991,7 @@ ${ACCOUNT_APP_CSS}
       };
       state.confirmLogoutSnapshot = null;
       state.confirmHistorySnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
       render();
       return;
     }
@@ -1037,6 +1058,7 @@ ${ACCOUNT_APP_CSS}
       };
       state.confirmTermsSnapshot = null;
       state.confirmLogoutSnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
       render();
       return;
     }
@@ -1072,6 +1094,43 @@ ${ACCOUNT_APP_CSS}
       },
       { timeoutMs: TERMS_RPC_TIMEOUT_MS },
     );
+  }
+
+  async function onCountConversations() {
+    if (state.busy || !state.signedIn) return;
+    await callTool('gemini_account_ui_action', { action: 'count_conversations' }, { timeoutMs: TERMS_RPC_TIMEOUT_MS });
+  }
+
+  async function onClearAllConversations() {
+    if (state.busy || !state.signedIn) return;
+    if (!snapshotMatchesCurrent(state.confirmClearConversationsSnapshot)) {
+      state.confirmClearConversationsSnapshot = {
+        accountEpoch: state.accountEpoch,
+        serverInstanceId: state.serverInstanceId,
+      };
+      state.confirmTermsSnapshot = null;
+      state.confirmLogoutSnapshot = null;
+      state.confirmHistorySnapshot = null;
+      state.openDetails.clearConversations = true;
+      render();
+      return;
+    }
+    const snap = state.confirmClearConversationsSnapshot;
+    state.confirmClearConversationsSnapshot = null;
+    try {
+      await callTool(
+        'gemini_account_ui_action',
+        {
+          action: 'clear_all_conversations',
+          confirmed: true,
+          expected_account_epoch: snap.accountEpoch,
+          ...(snap.serverInstanceId ? { expected_server_instance_id: snap.serverInstanceId } : {}),
+        },
+        { timeoutMs: CONVERSATIONS_RPC_TIMEOUT_MS },
+      );
+    } catch {
+      callTool('gemini_account_ui_action', { action: 'poll' }, { silent: true }).catch(() => {});
+    }
   }
 
   async function openHistoryActivityLink() {
@@ -1193,6 +1252,7 @@ ${ACCOUNT_APP_CSS}
       state.confirmLogoutSnapshot = null;
       state.confirmTermsSnapshot = null;
       state.confirmHistorySnapshot = null;
+      state.confirmClearConversationsSnapshot = null;
       render();
       return;
     }
@@ -2368,6 +2428,7 @@ ${ACCOUNT_APP_CSS}
 
       const confirmingLogout = snapshotMatchesCurrent(state.confirmLogoutSnapshot);
       const confirmingTerms = snapshotMatchesCurrent(state.confirmTermsSnapshot);
+      const confirmingClearAll = snapshotMatchesCurrent(state.confirmClearConversationsSnapshot);
 
       const accountActions = state.readOnlyExternal
         ? el('div', { class: 'banner info' }, t('externalAuthBanner'))
@@ -2503,6 +2564,59 @@ ${ACCOUNT_APP_CSS}
           : null,
       );
 
+      const cState = state.conversations || { checked: false, count: null, truncated: false, checkedAt: null, lastClear: null };
+      const conversationsDangerSection = el('details', {
+        class: 'terms-details',
+        'data-role': 'conversations-danger-details',
+        ...((confirmingClearAll || state.openDetails.clearConversations) ? { open: true } : {}),
+        ontoggle: (e) => {
+          state.openDetails.clearConversations = Boolean(e.target && e.target.open);
+          reportSize();
+        },
+      },
+        el('summary', null, t('clearConversationsSummary')),
+        confirmingClearAll
+          ? el('div', { class: 'history-confirm', 'data-role': 'clear-conversations-warning', style: 'margin-top:8px' }, t('clearConversationsConfirmWarning'))
+          : el('div', { class: 'subtitle', style: 'margin-top:6px' }, t('clearConversationsDesc')),
+        (cState.checked && typeof cState.count === 'number')
+          ? el('div', { class: 'subtitle', 'data-role': 'conversations-count-status', style: 'margin-top:4px' },
+              t(cState.truncated ? 'conversationsCountTruncated' : 'conversationsCountText', { count: cState.count }))
+          : null,
+        (cState.lastClear && typeof cState.lastClear === 'object')
+          ? el('div', { class: 'subtitle', 'data-role': 'conversations-last-clear', style: 'margin-top:4px' },
+              t('conversationsLastClearText', {
+                deleted: cState.lastClear.deleted ?? 0,
+                failed: cState.lastClear.failed ?? 0,
+                remaining: cState.lastClear.remaining ?? 0,
+              }))
+          : null,
+        el('div', { class: 'btn-row', style: 'margin-top:8px' },
+          el('button', {
+            type: 'button',
+            class: 'sm',
+            'data-role': 'count-conversations-btn',
+            disabled: state.busy,
+            onclick: onCountConversations,
+          }, t('checkConversationsCountBtn')),
+          el('button', {
+            type: 'button',
+            class: 'danger sm',
+            'data-role': 'clear-conversations-btn',
+            disabled: state.busy,
+            onclick: onClearAllConversations,
+          }, confirmingClearAll ? t('clearConversationsConfirmBtn') : t('clearConversationsBtn')),
+          confirmingClearAll
+            ? el('button', {
+                type: 'button',
+                class: 'sm',
+                'data-role': 'clear-conversations-cancel-btn',
+                disabled: state.busy,
+                onclick: () => { state.confirmClearConversationsSnapshot = null; render(); },
+              }, t('cancel'))
+            : null,
+        ),
+      );
+
       root.appendChild(
         el('div', { class: 'card' },
           el('div', { class: 'section-head' },
@@ -2512,6 +2626,7 @@ ${ACCOUNT_APP_CSS}
           identityRow,
           termsRow,
           historyRow,
+          conversationsDangerSection,
           accountActions,
         ),
       );

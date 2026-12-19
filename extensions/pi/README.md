@@ -40,5 +40,7 @@ Free: Auto and Helium Low. Plus: adds Helium and Flash Lite. Pro/Ultra: all list
 - `/gemini-quota` — show plan, usage and reset times.
 - `/gemini-history [status]` — read-only check of Gemini History (`ON` / `OFF` / `Unknown`). Never modifies account settings.
 - `/gemini-thoughts [on|off|toggle|status]` — stream verified thoughts for this session. `GEMINI_PI_STREAM_THOUGHTS=1` enables it at startup. Streaming thoughts prevents automatic retries after output starts.
+- `/gemini-clear-chats [--confirm]` — human-only command to preview and permanently delete ALL Gemini conversations on the signed-in Google account (clears Pi's local prefix cache first; never exposed as an LLM-callable tool).
 - `GEMINI_PI_PREFIX_CACHE=0` — disable stateless in-memory prefix caching (enabled by default; reuses exact text and tool prefixes in RAM so multi-turn sessions send only the new delta and avoid creating a new Gemini history chat on every turn). Saves prompt bytes, not necessarily quota. Reports `cacheRead` without reducing `totalTokens`. `cacheRetention: "none"`, media, Auto and structured output bypass it. Stale handles fall back before output.
+- `GEMINI_AUTO_DELETE_CONVERSATIONS=0` — disable automatic background deletion of retired prefix-cache threads and non-cached/failed/aborted Gemini conversations (enabled by default).
 - `GEMINI_APP_CHECK_UPDATES=1` — optionally check npm at session start and notify in the host UI. No automatic installation. For npm installs use `pi update npm:pi-gemini-app`.

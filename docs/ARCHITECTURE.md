@@ -52,7 +52,7 @@ src/gateway/app.mjs             (HTTP routes, AdmissionQueue, AccountPool, Conti
 
 - **`src/gateway-server.mjs`**: Product entrypoint (`npm start`). Loads local `.env` (`environment.mjs`), parses env overrides, acquires and locks `StateStore`, mounts `createGateway(...)`, and executes bounded shutdown (`closeBounded`).
 - **`src/gateway/app.mjs`**: Main HTTP server (`createGateway`). Routes `/v1/chat/completions`, `/v1/responses`, `/v1/models`, `/v1/images/generations`, `/v1/music/generations`, `/v1/videos/generations`, `POST /mcp`, `/health`, `/ready`, and `/admin/*` (plus `src/admin-v2/` static assets). Coordinates `AdmissionQueue`, `AccountPool`, `ContinuationCache`, `RequestResumption`, and `QuotaRefreshJobs`.
-- **`src/openai-contract.mjs`**: OpenAI v1 compatibility contract (`normalizeChatRequest`, `normalizeResponsesRequest`, `writeChatResponse`, `writeResponsesResponse`, `buildCanonicalPrompt`). Defines `NATIVE_MODELS`, `MODEL_ALIASES`, `MODEL_MODES`, `temporaryChatForMode` (temporary chat restricted to Auto/mode 6), and `native_search` / `native_youtube` thinking-level eligibility.
+- **`src/openai-contract.mjs`**: OpenAI v1 compatibility contract (`normalizeChatRequest`, `normalizeResponsesRequest`, `writeChatResponse`, `writeResponsesResponse`, `buildCanonicalPrompt`). Defines `NATIVE_MODELS` (`gemini-neon`, `gemini-carbon`, `gemini-helium`, `gemini-auto`, `gemini-flash-lite`), `MODEL_ALIASES` (including `gemini-helium-low -> gemini-auto`), `MODEL_MODES`, `temporaryChatForMode` (temporary chat restricted to Auto/mode 6), and `native_search` / `native_youtube` thinking-level eligibility.
 - **`src/native-provider.mjs`**: `NativeDirectProvider` and `selectIdleDeadline`. Runs a single bounded native turn with zero internal retries or tool execution; enforces monotonic UTF-8 prefix verification, idle/post-complete/post-tool-error deadline priority, tool-call fence splitting, structured output validation, and passive quota capture.
 - **`src/gateway/native-transport.mjs`**: `openDirectTurn` HTTP/2 transport targeting `robinfrontend-pa.googleapis.com` (`/assistant.mobile.robin.RobinService/ProcessQuery`). Packs the 3-frame gRPC request wire, enforces `MIN_CONNECT_ATTEMPT_TIMEOUT_MS` (`5000ms`) for Happy Eyeballs over VPNs, and configures HTTP/2 keepalive `PING`.
 - **`native-wire/robin-current.mjs`**: Pure protobuf wire codec (`buildRequestMetadata`, `buildClientGenerate`, `GrpcMessageReader`, `frameGrpcMessage`, `decodeClientGenerateResponseFields`, `decodeContinuationResponse`, `inspectNativeToolReports`) and capability IDs for image, music, video, and client tools. Zero network, credential, or IPC I/O.
@@ -115,7 +115,8 @@ src/gateway/app.mjs             (HTTP routes, AdmissionQueue, AccountPool, Conti
 - **Native Search, YouTube & Cleanup**:
   - `src/gateway/native-search-diagnostic.mjs`: `runNativeSearchDiagnostic` and `runNativeToolTurn` (executes `native_search` and `native_youtube` tool turns).
   - `src/gateway/native-search-citations.mjs`, `src/gateway/native-search-metadata.mjs`, `src/gateway/native-diagnostic.mjs`, `src/gateway/native-evidence.mjs`: Citation extraction, metadata, safe diagnostics, and non-PII native evidence.
-  - `src/gateway/native-conversation-cleanup.mjs`: `deleteNativeConversation` post-turn cleanup RPC.
+  - `src/gateway/native-conversation-cleanup.mjs`: `deleteNativeConversation`, `listNativeConversationsPage` / `listAllNativeConversations` (`ListConversations` RPC), and `clearAllNativeConversations` human-only account wipe helper.
+  - `src/gateway/conversation-auto-cleanup.mjs`: `createConversationAutoCleanup` request-triggered auto-delete queue (default ON, zero background timers/daemons; sweeps retired/evicted, uncached, failed, or aborted conversations on incoming requests/turn completions).
 
 ### Recovery, Delivery, Telemetry & Shared Gateway Core / 容錯、交付、遙測與共用核心
 
@@ -196,6 +197,7 @@ Standalone zero-dependency stdio MCP server, Gateway Mode client, and Antigravit
 | Adjust multi-account sticky sessions, cooldowns, or tier failover | `src/gateway/pool.mjs`, `src/gateway/quota-failover.mjs`, `src/gateway/subscription.mjs` |
 | Debug outbound HTTP/HTTPS/SOCKS proxy or `User-Agent` | `src/gateway/outbound-proxy.mjs` |
 | Inspect prefix-cache hit/miss, eviction, or pre-output fallback | `src/gateway/continuation-cache.mjs`, `src/gateway/continuation-turn.mjs`, `src/gateway/request-identity.mjs` |
+| Debug request-triggered conversation auto-delete or human-only Clear ALL | `src/gateway/conversation-auto-cleanup.mjs`, `src/gateway/native-conversation-cleanup.mjs`, `src/gateway/app.mjs` |
 | Change Nano Banana image, Lyria music, or Veo video generation | `src/gateway/native-image-generation.mjs`, `native-music-generation.mjs`, `native-video-generation.mjs` |
 | Update Admin Console V2 UI, i18n, or account/quota views | `src/admin-v2/index.html`, `src/admin-v2/app.js`, `src/admin-v2/styles.css` |
 | Modify `mcp-gemini-app` tools, MCP App UI, or Antigravity routing | `extensions/mcp/tools*.js`, `extensions/mcp/account-app*.js`, `extensions/mcp/antigravity-routing*.js` |

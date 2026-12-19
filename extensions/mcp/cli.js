@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import {
+  listAllNativeConversations as defaultListAllNativeConversations,
+  clearAllNativeConversations as defaultClearAllNativeConversations,
+} from '../../src/gateway/native-conversation-cleanup.mjs';
 import { createMcpAuthManager } from './auth.js';
 import { createAntigravityRoutingManager } from './antigravity-routing.js';
 import { createMcpFeatureSettingsStore, normalizeSettingsProfile } from './settings.js';
@@ -18,6 +23,8 @@ Usage:
   mcp-gemini-app login --no-accept-terms  Sign in only without submitting Gemini Terms acceptance
   mcp-gemini-app status          Check authentication mode and token status
   mcp-gemini-app quota           Query current subscription tier and remaining quota
+  mcp-gemini-app conversations count [--json]              Show total Gemini conversation count (no titles/content)
+  mcp-gemini-app conversations clear-all [--yes] [--json]  Permanently delete ALL Gemini conversations on this account
   mcp-gemini-app logout          Remove locally stored OAuth credentials
   mcp-gemini-app antigravity-routing status             Inspect Antigravity config.json Gateway routing status
   mcp-gemini-app antigravity-routing disable [--force]  Restore Antigravity config.json and disable Gateway routing
@@ -53,6 +60,8 @@ export async function runMcpCli(
     authManager,
     toolHandlers,
     antigravityRoutingManager,
+    listAllConversations = defaultListAllNativeConversations,
+    clearAllConversations = defaultClearAllNativeConversations,
   } = {},
 ) {
   const args = [...argv];
@@ -168,6 +177,178 @@ export async function runMcpCli(
       return 1;
     }
     stdout.write(`${text}\n`);
+    return 0;
+  }
+
+  if (command === 'conversations') {
+    const sub = args.shift();
+    if (sub !== 'count' && sub !== 'clear-all') {
+      stderr.write(
+        `${sub ? `Unknown subcommand for \`conversations\`: ${sub}` : 'Missing subcommand for `conversations` (expected `count` or `clear-all`)'}\n` +
+        'Run `mcp-gemini-app --help` for usage.\n',
+      );
+      return 2;
+    }
+    let yes = false;
+    let json = false;
+    for (const arg of args) {
+      if (arg === '--json') {
+        json = true;
+      } else if (arg === '--yes') {
+        if (sub !== 'clear-all') {
+          stderr.write('Option --yes is only valid with `mcp-gemini-app conversations clear-all`.\n');
+          return 2;
+        }
+        yes = true;
+      } else {
+        stderr.write(`Unknown argument for \`conversations ${sub}\`: ${arg}\n`);
+        return 2;
+      }
+    }
+
+    const emitErr = (code, message) => {
+      if (json) {
+        stderr.write(JSON.stringify({ ok: false, code, error: message }) + '\n');
+      } else {
+        stderr.write(`Error: ${message}\n`);
+      }
+    };
+
+    if (sub === 'count') {
+      let accessToken = '';
+      try {
+        const cred = await auth.getValidCredential();
+        accessToken = typeof cred?.access === 'string' ? cred.access : '';
+      } catch (err) {
+        const code = typeof err?.code === 'string' && err.code ? err.code : 'ACCOUNT_LOGIN_REQUIRED';
+        emitErr(code, `No usable Google Gemini credentials (${code}). Run \`mcp-gemini-app login\` to sign in.`);
+        return 1;
+      }
+      if (!accessToken) {
+        emitErr('ACCOUNT_LOGIN_REQUIRED', 'No usable Google Gemini credentials. Run `mcp-gemini-app login` to sign in.');
+        return 1;
+      }
+      const res = await listAllConversations(accessToken);
+      if (!res?.ok) {
+        const code = typeof res?.code === 'string' && res.code ? res.code : 'CLEANUP_LIST_FAILED';
+        emitErr(code, `Gemini conversations could not be listed (${code}).`);
+        return 1;
+      }
+      const count = Array.isArray(res.conversations) ? res.conversations.length : 0;
+      const truncated = Boolean(res.truncated);
+      const pages = Number.isInteger(res.pages) ? res.pages : 0;
+      if (json) {
+        stdout.write(JSON.stringify({ ok: true, count, truncated, pages }, null, 2) + '\n');
+      } else {
+        stdout.write(`Gemini conversations: ${count}${truncated ? ' (truncated; more exist upstream)' : ''}\n`);
+      }
+      return 0;
+    }
+
+    // sub === 'clear-all'
+    if (!yes) {
+      if (!stdin?.isTTY) {
+        emitErr(
+          'CONFIRMATION_REQUIRED',
+          'Refusing to clear all Gemini conversations without interactive TTY confirmation. Re-run with --yes to confirm.',
+        );
+        return 2;
+      }
+      stderr.write(
+        'WARNING: This will permanently delete ALL Gemini conversations on this Google account across web, mobile, and API.\n' +
+        'This action cannot be undone.\n' +
+        'Type DELETE ALL to confirm: ',
+      );
+      const rl = readline.createInterface({ input: stdin, crlfDelay: Infinity });
+      let answer = null;
+      try {
+        answer = await new Promise((resolve) => {
+          let settled = false;
+          const onLine = (line) => {
+            if (settled) return;
+            settled = true;
+            rl.off('close', onClose);
+            resolve(line);
+          };
+          const onClose = () => {
+            if (settled) return;
+            settled = true;
+            rl.off('line', onLine);
+            resolve(null);
+          };
+          rl.once('line', onLine);
+          rl.once('close', onClose);
+        });
+      } finally {
+        rl.close();
+      }
+      if (typeof answer !== 'string' || answer.trim() !== 'DELETE ALL') {
+        emitErr('CONFIRMATION_CANCELLED', 'Aborted: confirmation did not match "DELETE ALL".');
+        return 1;
+      }
+    }
+
+    const res = await clearAllConversations({
+      getAccessToken: async () => {
+        const cred = await auth.getValidCredential();
+        return typeof cred?.access === 'string' ? cred.access : '';
+      },
+    });
+    const discovered = res?.discovered ?? 0;
+    const attempted = res?.attempted ?? 0;
+    const deleted = res?.deleted ?? 0;
+    const skippedActive = res?.skippedActive ?? 0;
+    const failed = res?.failed ?? 0;
+    const remaining = res?.remaining ?? 0;
+    const verified = Boolean(res?.verified);
+    const truncated = Boolean(res?.truncated);
+    if (!res?.ok) {
+      const code = typeof res?.code === 'string' && res.code ? res.code : 'CLEANUP_FAILED';
+      const msg = `Failed to clear all Gemini conversations (${code}): deleted=${deleted}, failed=${failed}, remaining=${remaining}, verified=${verified}`;
+      if (json) {
+        stderr.write(
+          JSON.stringify({
+            ok: false,
+            code,
+            error: msg,
+            discovered,
+            attempted,
+            deleted,
+            skippedActive,
+            failed,
+            remaining,
+            verified,
+            truncated,
+          }) + '\n',
+        );
+      } else {
+        stderr.write(`Error: ${msg}\n`);
+      }
+      return 1;
+    }
+    if (json) {
+      stdout.write(
+        JSON.stringify(
+          {
+            ok: true,
+            discovered,
+            attempted,
+            deleted,
+            skippedActive,
+            failed,
+            remaining,
+            verified,
+            truncated,
+          },
+          null,
+          2,
+        ) + '\n',
+      );
+    } else {
+      stdout.write(
+        `Cleared Gemini conversations: deleted=${deleted}, failed=${failed}, remaining=${remaining}, verified=${verified}\n`,
+      );
+    }
     return 0;
   }
 

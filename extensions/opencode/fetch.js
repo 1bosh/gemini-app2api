@@ -8,7 +8,19 @@ import { ContinuationCache } from '../../src/gateway/continuation-cache.mjs';
 import {
   PLUGIN_PRE_OUTPUT_CONTINUATION_FALLBACK_CODES,
   createContinuationTurn,
+  parseOptOutBooleanEnv,
 } from '../../src/gateway/continuation-turn.mjs';
+import { parse } from '../../native-wire/protobuf.mjs';
+import {
+  decodeClientGenerateResponseFields,
+  decodeContinuationResponse,
+} from '../../native-wire/robin-current.mjs';
+import {
+  clearAllNativeConversations as defaultClearAllNativeConversations,
+  deleteNativeConversation as defaultDeleteNativeConversation,
+  isValidConversationId,
+} from '../../src/gateway/native-conversation-cleanup.mjs';
+import { createConversationAutoCleanup } from '../../src/gateway/conversation-auto-cleanup.mjs';
 import { measurePromptImagePayload, estimateUsage } from '../../src/openai-usage.mjs';
 import {
   CANONICAL_PROMPT_CHARS,
@@ -207,6 +219,191 @@ function applyReasoningEffortInput(rawBody, magpieEffort) {
   return rawBody;
 }
 
+export function resolveOpenCodeAutoDeleteConversations(env = process.env) {
+  return parseOptOutBooleanEnv(env?.GEMINI_AUTO_DELETE_CONVERSATIONS);
+}
+
+export function extractConversationIdsFromFrame(bytes) {
+  const ids = [];
+  if (!Buffer.isBuffer(bytes)) return ids;
+  let outer;
+  try {
+    outer = parse(bytes);
+  } catch {
+    return ids;
+  }
+  for (const field of outer) {
+    if (field.number === 1014 && field.wire === 2) {
+      try {
+        const decoded = decodeContinuationResponse(field.payload);
+        if (isValidConversationId(decoded?.conversationId)) {
+          ids.push(decoded.conversationId);
+        }
+      } catch {}
+    } else if (field.number === 1003 && field.wire === 2) {
+      try {
+        const inner = parse(field.payload).find((f) => f.number === 1 && f.wire === 2);
+        if (inner) {
+          const info = decodeClientGenerateResponseFields(parse(inner.payload), { includeModels: false });
+          if (isValidConversationId(info?.conversationId)) {
+            ids.push(info.conversationId);
+          }
+        }
+      } catch {}
+    }
+  }
+  return ids;
+}
+
+function wrapOpenTurnWithObserver(innerOpenTurn, onConversationId) {
+  if (typeof innerOpenTurn !== 'function' || typeof onConversationId !== 'function') {
+    return innerOpenTurn;
+  }
+  return (token, openOpts) => {
+    const turn = innerOpenTurn(token, openOpts);
+    if (!turn || !turn.events || typeof turn.events[Symbol.asyncIterator] !== 'function') {
+      return turn;
+    }
+    const origEvents = turn.events;
+    const wrappedEvents = {
+      [Symbol.asyncIterator]() {
+        const innerIter = origEvents[Symbol.asyncIterator]();
+        return {
+          async next() {
+            const step = await innerIter.next();
+            if (!step.done && step.value?.type === 'frame' && step.value.bytes) {
+              for (const convId of extractConversationIdsFromFrame(step.value.bytes)) {
+                onConversationId(convId);
+              }
+            }
+            return step;
+          },
+          return(value) {
+            return typeof innerIter.return === 'function'
+              ? innerIter.return(value)
+              : Promise.resolve({ done: true, value });
+          },
+          throw(err) {
+            return typeof innerIter.throw === 'function'
+              ? innerIter.throw(err)
+              : Promise.reject(err);
+          },
+        };
+      },
+    };
+    return new Proxy(turn, {
+      get(target, prop) {
+        if (prop === 'events') return wrappedEvents;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  };
+}
+
+export function createOpenCodeAutoCleanup({
+  env = process.env,
+  autoDeleteConversations = undefined,
+  openTurn = defaultOpenDirectTurn,
+  deleteConversation = undefined,
+  getContinuationCache = () => null,
+} = {}) {
+  const isEnabled = () =>
+    autoDeleteConversations !== undefined
+      ? Boolean(autoDeleteConversations)
+      : resolveOpenCodeAutoDeleteConversations(env);
+  const effectiveDeleteConversation =
+    deleteConversation ??
+    (openTurn === defaultOpenDirectTurn ? defaultDeleteNativeConversation : async () => ({ ok: true }));
+  const seenAccountIds = new Set();
+
+  let ownedCache = null;
+  const resolveCache = () => getContinuationCache() || ownedCache;
+
+  const autoCleanup = createConversationAutoCleanup({
+    enabled: true,
+    isEnabled,
+    deleteConversation: effectiveDeleteConversation,
+    isActiveConvId: (accountId, convId) => Boolean(resolveCache()?.hasActiveConversation(accountId, convId)),
+  });
+
+  const createContinuationCache = (options = {}) => {
+    ownedCache = new ContinuationCache({
+      ...options,
+      onRetire: (ev) => {
+        if (ev?.accountId) seenAccountIds.add(ev.accountId);
+        autoCleanup.enqueue(ev?.accountId, ev?.conversationId);
+        options?.onRetire?.(ev);
+      },
+    });
+    return ownedCache;
+  };
+
+  const clearPrefixCache = (accountId = null) => {
+    const cache = resolveCache();
+    if (typeof accountId === 'string' && accountId) {
+      const removed = cache?.evictByAccount(accountId) ?? 0;
+      autoCleanup.removeAccount(accountId);
+      return removed;
+    }
+    const removed = cache?.clear() ?? 0;
+    for (const id of seenAccountIds) {
+      autoCleanup.removeAccount(id);
+    }
+    seenAccountIds.clear();
+    return removed;
+  };
+
+  return {
+    autoCleanup,
+    seenAccountIds,
+    isEnabled,
+    createContinuationCache,
+    clearPrefixCache,
+  };
+}
+
+export async function clearAllGeminiConversations({
+  getAccessToken,
+  accessToken,
+  continuationCache = null,
+  clearPrefixCache = null,
+  excludeIds = null,
+  concurrency = 3,
+  delayMs = 150,
+  maxPages = 50,
+  maxConversations = 5000,
+  signal,
+  timeoutMs = 10000,
+  connect,
+  clearAll = defaultClearAllNativeConversations,
+} = {}) {
+  const effectiveGetAccessToken =
+    typeof getAccessToken === 'function'
+      ? getAccessToken
+      : typeof accessToken === 'string' && accessToken
+        ? async () => accessToken
+        : null;
+
+  if (typeof clearPrefixCache === 'function') {
+    clearPrefixCache();
+  } else if (continuationCache && typeof continuationCache.clear === 'function') {
+    continuationCache.clear();
+  }
+
+  return await clearAll({
+    getAccessToken: effectiveGetAccessToken,
+    excludeIds,
+    concurrency,
+    delayMs,
+    maxPages,
+    maxConversations,
+    signal,
+    timeoutMs,
+    ...(connect ? { connect } : {}),
+  });
+}
+
 export function createOpenCodeFetch({
   resolveAccessToken,
   getSubscriptionTier = () => 'unknown',
@@ -222,15 +419,62 @@ export function createOpenCodeFetch({
   streamThoughts = false,
   prefixCache = true,
   continuationCache: providedContinuationCache = null,
+  autoDeleteConversations = undefined,
+  deleteConversation = undefined,
+  autoCleanup: providedAutoCleanup = null,
+  env = process.env,
 } = {}) {
   if (typeof resolveAccessToken !== 'function') {
     throw new TypeError('resolveAccessToken is required');
   }
   const blobCache = createImageBlobCache();
   const prefixCacheEnabled = Boolean(prefixCache);
-  const continuationCache = prefixCacheEnabled ? (providedContinuationCache || new ContinuationCache()) : null;
-  const tokenHmacSecret = prefixCacheEnabled ? crypto.randomBytes(32) : null;
+  let continuationCache = providedContinuationCache;
+  const managedCleanup = providedAutoCleanup
+    ? null
+    : createOpenCodeAutoCleanup({
+        env,
+        autoDeleteConversations,
+        openTurn,
+        deleteConversation,
+        getContinuationCache: () => continuationCache,
+      });
+  const autoCleanup = providedAutoCleanup || managedCleanup.autoCleanup;
+  if (prefixCacheEnabled && !continuationCache) {
+    continuationCache = managedCleanup.createContinuationCache();
+  }
+  const tokenHmacSecret = crypto.randomBytes(32);
   let lastEpochOwner = null;
+
+  const makeSweepTokenGetter = (credSnap) => (targetAccountId) => {
+    if (!credSnap || targetAccountId !== credSnap.owner) return null;
+    if (typeof credSnap.isCurrent === 'function' && !credSnap.isCurrent()) return null;
+    return credSnap.token || null;
+  };
+
+  const reconcileObservedConversations = (observedConversations, credSnap) => {
+    if (!credSnap) return;
+    for (const convId of observedConversations) {
+      if (continuationCache?.hasActiveConversation(credSnap.owner, convId)) {
+        autoCleanup.remove(credSnap.owner, convId);
+      } else {
+        autoCleanup.enqueue(credSnap.owner, convId);
+      }
+    }
+    void autoCleanup.triggerSweep({ getAccessToken: makeSweepTokenGetter(credSnap) });
+  };
+
+  const clearPrefixCache = (accountId = null) => {
+    if (managedCleanup) {
+      return managedCleanup.clearPrefixCache(accountId);
+    }
+    if (typeof accountId === 'string' && accountId) {
+      const removed = continuationCache?.evictByAccount(accountId) ?? 0;
+      autoCleanup.removeAccount(accountId);
+      return removed;
+    }
+    return continuationCache?.clear() ?? 0;
+  };
 
   const resolveOpaqueOwner = (token, epoch) => {
     if (epoch !== undefined && epoch !== null) {
@@ -239,10 +483,13 @@ export function createOpenCodeFetch({
         continuationCache?.evictByOwner(lastEpochOwner);
       }
       lastEpochOwner = owner;
+      managedCleanup?.seenAccountIds.add(owner);
       return owner;
     }
     const digest = crypto.createHmac('sha256', tokenHmacSecret).update(token).digest('hex');
-    return `oc-tok:${digest}`;
+    const owner = `oc-tok:${digest}`;
+    managedCleanup?.seenAccountIds.add(owner);
+    return owner;
   };
 
   async function runWithRetry({
@@ -254,6 +501,8 @@ export function createOpenCodeFetch({
     getOutputCommitState,
     onModelResolved,
     onContinuationTurn,
+    onObservedConversation,
+    onResolvedCredential,
   }) {
     let attempts = 0;
     let recoveryCode;
@@ -348,6 +597,10 @@ export function createOpenCodeFetch({
       return { currentToken, currentTier, currentEpoch, effectiveModel, isAuto };
     };
 
+    const observedOpenTurn = wrapOpenTurnWithObserver(openTurn, (convId) => {
+      onObservedConversation?.(convId);
+    });
+
     try {
       while (true) {
         let { currentToken, currentEpoch, effectiveModel, isAuto } = await resolveVerifiedCredential({
@@ -369,9 +622,17 @@ export function createOpenCodeFetch({
         }
         onModelResolved?.(effectiveModel);
 
-        let owner = 'opencode-session';
+        const resolvedOwner = resolveOpaqueOwner(currentToken, currentEpoch);
+        const isCredStillCurrent = () =>
+          typeof getAccountEpoch !== 'function' ||
+          pinnedAccountEpoch === undefined ||
+          getAccountEpoch() === pinnedAccountEpoch;
+        const credSnap = { token: currentToken, owner: resolvedOwner, isCurrent: isCredStillCurrent };
+        onResolvedCredential?.(credSnap);
+        void autoCleanup.triggerSweep({ getAccessToken: makeSweepTokenGetter(credSnap) });
+
+        let owner = resolvedOwner;
         if (continuationCache) {
-          owner = resolveOpaqueOwner(currentToken, currentEpoch);
           if (
             !continuationTurn ||
             activeOwner !== owner ||
@@ -409,7 +670,7 @@ export function createOpenCodeFetch({
         const provider = new NativeDirectProvider(
           { getValidAccessToken: async () => currentToken },
           {
-            openTurn,
+            openTurn: observedOpenTurn,
             ...(uploadImages ? { uploadImages } : {}),
             blobCache,
             modelAlias: payload.model,
@@ -441,6 +702,7 @@ export function createOpenCodeFetch({
                   );
                 }
                 currentToken = next.currentToken;
+                onResolvedCredential?.({ token: currentToken, owner: nextOwner, isCurrent: isCredStillCurrent });
                 return { accountId: nextOwner, canSeed: true };
               },
               dispatch: (wireOptions) =>
@@ -504,7 +766,7 @@ export function createOpenCodeFetch({
     }
   }
 
-  return async function openCodeGeminiFetch(input, init = {}) {
+  const openCodeGeminiFetch = async function openCodeGeminiFetch(input, init = {}) {
     const rawUrl = getRequestUrl(input);
     let pathname = '';
     try {
@@ -551,6 +813,8 @@ export function createOpenCodeFetch({
 
     if (!stream) {
       let activeTurn = null;
+      const observedConversations = new Set();
+      let latestCred = null;
       const jsonAbort = new AbortController();
       const onCallerAbort = () => jsonAbort.abort(callerSignal?.reason ?? new Error('Request aborted'));
       if (callerSignal?.aborted) {
@@ -575,8 +839,13 @@ export function createOpenCodeFetch({
           getOutputCommitState: () => ({ publishedBytes: 0, toolCallCount: 0, streamCommitted: false }),
           onModelResolved: (m) => { effectiveModel = m; },
           onContinuationTurn: (t) => { activeTurn = t; },
+          onObservedConversation: (convId) => { observedConversations.add(convId); },
+          onResolvedCredential: (credSnap) => { latestCred = credSnap; },
         });
         activeTurn = continuationTurn;
+        if (result?.continuationHandle?.conversationId) {
+          observedConversations.add(result.continuationHandle.conversationId);
+        }
         const outputBytes = Buffer.byteLength(
           (result.reasoning_content || '') +
             (result.content || '') +
@@ -630,6 +899,7 @@ export function createOpenCodeFetch({
         if (jsonDeadlineTimer) clearTimeout(jsonDeadlineTimer);
         callerSignal?.removeEventListener('abort', onCallerAbort);
         activeTurn?.dispose();
+        reconcileObservedConversations(observedConversations, latestCred);
       }
     }
 
@@ -872,6 +1142,8 @@ export function createOpenCodeFetch({
 
     let activeStreamContinuationTurn = null;
     let effectiveStreamPromptChars = promptChars;
+    const observedStreamConversations = new Set();
+    let latestStreamCred = null;
 
     (async () => {
       try {
@@ -886,6 +1158,8 @@ export function createOpenCodeFetch({
             activeStreamContinuationTurn = t;
             effectiveStreamPromptChars = resolveEffectivePromptChars(t, canonicalChars);
           },
+          onObservedConversation: (convId) => { observedStreamConversations.add(convId); },
+          onResolvedCredential: (credSnap) => { latestStreamCred = credSnap; },
           onDelta: async (ev) => {
             if (!ev || typeof ev !== 'object') return;
             if (ev.reset) {
@@ -935,6 +1209,9 @@ export function createOpenCodeFetch({
         await pushSse('data: [DONE]\n\n');
         if (!streamClosed && !streamError && !streamAbort.signal.aborted && !result.incomplete) {
           continuationTurn?.commit(result, { incomplete: false });
+        }
+        if (result?.continuationHandle?.conversationId) {
+          observedStreamConversations.add(result.continuationHandle.conversationId);
         }
       } catch (err) {
         if (!startSettled) {
@@ -996,6 +1273,7 @@ export function createOpenCodeFetch({
         }
       } finally {
         activeStreamContinuationTurn?.dispose();
+        reconcileObservedConversations(observedStreamConversations, latestStreamCred);
         finishSse();
       }
     })();
@@ -1051,4 +1329,19 @@ export function createOpenCodeFetch({
       headers: sseHeaders,
     });
   };
+
+  openCodeGeminiFetch.clearPrefixCache = clearPrefixCache;
+  openCodeGeminiFetch.getAutoCleanupSnapshot = () => autoCleanup.snapshot();
+  openCodeGeminiFetch.clearAllConversations = (opts = {}) =>
+    clearAllGeminiConversations({
+      getAccessToken: async () => {
+        const resolved = await resolveAccessToken({});
+        return typeof resolved === 'string' ? resolved : resolved?.accessToken;
+      },
+      continuationCache,
+      clearPrefixCache,
+      ...opts,
+    });
+
+  return openCodeGeminiFetch;
 }

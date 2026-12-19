@@ -22,7 +22,14 @@ import {
   MAX_VIDEO_GEN_REFERENCE_IMAGES,
 } from '../../src/gateway/native-video-generation.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
-import { FREE_TIER_MODELS, MODEL_SPECS, canonicalModel, freeTierEffectiveModel } from '../../src/openai-contract.mjs';
+import { FREE_TIER_MODELS, MODEL_MODES, MODEL_SPECS, canonicalModel, freeTierEffectiveModel, temporaryChatForMode } from '../../src/openai-contract.mjs';
+import {
+  deleteNativeConversation as defaultDeleteNativeConversation,
+  listAllNativeConversations as defaultListAllNativeConversations,
+  clearAllNativeConversations as defaultClearAllNativeConversations,
+} from '../../src/gateway/native-conversation-cleanup.mjs';
+import { createConversationAutoCleanup } from '../../src/gateway/conversation-auto-cleanup.mjs';
+import { parseOptOutBooleanEnv } from '../../src/gateway/continuation-turn.mjs';
 import {
   createValidatedImageCache,
 } from '../../src/image-input.mjs';
@@ -210,6 +217,8 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
               'check_privacy',
               'set_history',
               'set_memory',
+              'count_conversations',
+              'clear_all_conversations',
               'check_updates',
               'enable_antigravity_routing',
               'disable_antigravity_routing',
@@ -365,6 +374,8 @@ export function createMcpToolHandlers({
   defaultMusicOutputDir = path.join(os.tmpdir(), 'gemini-app-music'),
   defaultVideoOutputDir = path.join(os.tmpdir(), 'gemini-app-videos'),
   deleteConversation,
+  listAllConversations = defaultListAllNativeConversations,
+  clearAllConversations = defaultClearAllNativeConversations,
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
   fetchGoogleHistory,
@@ -397,6 +408,37 @@ export function createMcpToolHandlers({
   let memorySnapshot = null; // { accountEpoch, enabled: boolean|null, checkedAt: string }
   let memoryBusy = false;
   let memoryAttempt = null; // { accountEpoch, at } — throttles repeat Google reads
+  let conversationsSnapshot = null; // { accountEpoch, checked, count, truncated, checkedAt, lastClear }
+  let conversationsBusy = false;
+  let activeDirectTurns = 0;
+  const autoDeleteConversations = parseOptOutBooleanEnv(env?.GEMINI_AUTO_DELETE_CONVERSATIONS);
+  const effectiveDeleteConversation =
+    deleteConversation ??
+    (openTurn === defaultOpenDirectTurn ? defaultDeleteNativeConversation : async () => ({ ok: true }));
+  const conversationAutoCleanup = createConversationAutoCleanup({
+    enabled: autoDeleteConversations,
+    deleteConversation: effectiveDeleteConversation,
+  });
+  const autoCleanupAccountId = (cred) =>
+    Number.isSafeInteger(cred?.accountEpoch) ? `epoch:${cred.accountEpoch}` : 'default';
+  const getAutoCleanupAccessToken = async (accountId) => {
+    try {
+      const match = /^epoch:(\d+)$/.exec(String(accountId || ''));
+      const expectedAccountEpoch = match ? Number(match[1]) : undefined;
+      const c = await authManager.getValidCredential(
+        expectedAccountEpoch !== undefined ? { expectedAccountEpoch } : {},
+      );
+      return typeof c?.access === 'string' && c.access ? c.access : null;
+    } catch {
+      return null;
+    }
+  };
+  const triggerAutoCleanupSweep = () => {
+    if (!autoDeleteConversations) return;
+    try {
+      void conversationAutoCleanup.triggerSweep({ getAccessToken: getAutoCleanupAccessToken }).catch(() => {});
+    } catch {}
+  };
   const gatewayClient = createGatewayClient({ fetchImpl: gatewayFetch || fetch });
   const routingManager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
   const serverInstanceId = crypto.randomBytes(8).toString('hex');
@@ -582,6 +624,8 @@ export function createMcpToolHandlers({
         }
       }
       throw err;
+    } finally {
+      triggerAutoCleanupSweep();
     }
   }
 
@@ -636,6 +680,15 @@ export function createMcpToolHandlers({
   }
 
   async function callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit = true } = {}) {
+    activeDirectTurns += 1;
+    try {
+      return await callDirectNativeInner(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit });
+    } finally {
+      activeDirectTurns = Math.max(0, activeDirectTurns - 1);
+    }
+  }
+
+  async function callDirectNativeInner(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit = true } = {}) {
     const cred = await authManager.getValidCredential({ signal });
     const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
     const configuredDefault =
@@ -658,6 +711,13 @@ export function createMcpToolHandlers({
       effectiveModel,
       { nativeTool: Boolean(payload.native_search || payload.native_youtube) },
     );
+    const isTemporaryTurn = Boolean(
+      effectivePayload.native_search ||
+      effectivePayload.native_youtube ||
+      effectiveModel === 'gemini-auto' ||
+      temporaryChatForMode(MODEL_MODES[effectiveModel]),
+    );
+    triggerAutoCleanupSweep();
     const effectiveTimeout = reqTimeoutMs ?? timeoutMs;
     const deadlineAt = effectiveTimeout > 0 ? Date.now() + effectiveTimeout : null;
     const remainingTimeoutMs = () => {
@@ -739,21 +799,39 @@ export function createMcpToolHandlers({
           timeoutMs: attemptTimeout,
         },
       );
-      const turnResult = await provider.runTurn(clientLabel, effectivePayload, onDelta, {
-        incrementalOutput: wantStream,
-        ...(wantStream
-          ? {
-              getOutputCommitState: () => ({
-                publishedBytes: committed ? publishedBytes : 0,
-                toolCallCount: 0,
-              }),
-            }
-          : {}),
-        ...(recoveryCode ? { recoveryCode, recoveryReason } : {}),
-        ...(imageCache?.size ? { imageCache } : {}),
-        signal,
-        timeoutMs: attemptTimeout,
-      });
+      let turnResult;
+      try {
+        turnResult = await provider.runTurn(clientLabel, effectivePayload, onDelta, {
+          incrementalOutput: wantStream,
+          captureContinuation: !isTemporaryTurn,
+          ...(wantStream
+            ? {
+                getOutputCommitState: () => ({
+                  publishedBytes: committed ? publishedBytes : 0,
+                  toolCallCount: 0,
+                }),
+              }
+            : {}),
+          ...(recoveryCode ? { recoveryCode, recoveryReason } : {}),
+          ...(imageCache?.size ? { imageCache } : {}),
+          signal,
+          timeoutMs: attemptTimeout,
+        });
+      } catch (err) {
+        if (!isTemporaryTurn) {
+          const errConvId = err?.conversationId ?? err?.partialResult?.conversationId ?? null;
+          if (errConvId) {
+            conversationAutoCleanup.enqueue(autoCleanupAccountId(cred), errConvId);
+          }
+        }
+        throw err;
+      }
+      if (!isTemporaryTurn) {
+        const resultConvId = turnResult?.conversationId ?? turnResult?.continuationHandle?.conversationId ?? null;
+        if (resultConvId) {
+          conversationAutoCleanup.enqueue(autoCleanupAccountId(cred), resultConvId);
+        }
+      }
       const content = typeof turnResult?.content === 'string' ? turnResult.content : '';
       const toolCalls = Array.isArray(turnResult?.calls) ? turnResult.calls : [];
       const incomplete = Boolean(turnResult?.incomplete);
@@ -825,6 +903,8 @@ export function createMcpToolHandlers({
         return await invokeWithRecovery(refreshed.access);
       }
       throw err;
+    } finally {
+      triggerAutoCleanupSweep();
     }
   }
 
@@ -2484,6 +2564,288 @@ export function createMcpToolHandlers({
     );
   }
 
+  function conversationsStatusSnapshot() {
+    const settingsState = settingsStore.readState();
+    if (settingsState.corrupt || settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      return { checked: false, count: null, truncated: false, checkedAt: null, lastClear: null };
+    }
+    const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
+    if (!st.signedIn) return { checked: false, count: null, truncated: false, checkedAt: null, lastClear: null };
+    const epoch = Number.isSafeInteger(st.accountEpoch) ? st.accountEpoch : 0;
+    if (!conversationsSnapshot || conversationsSnapshot.accountEpoch !== epoch) {
+      return { checked: false, count: null, truncated: false, checkedAt: null, lastClear: null };
+    }
+    return {
+      checked: conversationsSnapshot.checked === true,
+      count: typeof conversationsSnapshot.count === 'number' ? conversationsSnapshot.count : null,
+      truncated: Boolean(conversationsSnapshot.truncated),
+      checkedAt: conversationsSnapshot.checkedAt || null,
+      lastClear: conversationsSnapshot.lastClear || null,
+    };
+  }
+
+  function gatewayConversationsResult(settingsState = settingsStore.readState()) {
+    const msg = 'Gemini conversations for Gateway pool accounts are managed in the Gateway Admin Panel → Accounts. While Gateway connection mode is active this panel does not query or clear any Google account.';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[GATEWAY_MODE_ACTIVE] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  function conversationsBusyResult(settingsState, message) {
+    const msg = message || 'Another Gemini conversations operation is still running. Wait for it to finish, then try again.';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[CONVERSATIONS_BUSY] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  function conversationsAccountChangedResult(message, settingsState) {
+    const msg = message || 'Active Google account or connection route changed. Review the signed-in account and try again.';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[OAUTH_ACCOUNT_CHANGED] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  async function handleCountConversations({ signal } = {}) {
+    const settingsState = settingsStore.readState();
+    if (!settingsState.corrupt && settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      return gatewayConversationsResult(settingsState);
+    }
+    assertDirectAccountActionAllowed('count_conversations');
+    const { st, epoch, epochKnown } = historyAccountEpoch();
+    if (!st.signedIn) {
+      const msg = 'Not signed in to Google Gemini, so Gemini conversations cannot be counted.';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `[MCP_AUTH_REQUIRED] ${msg}` }],
+        structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+      };
+    }
+    if (conversationsBusy) return conversationsBusyResult(settingsState);
+    if (activeDirectTurns > 0) {
+      return conversationsBusyResult(
+        settingsState,
+        'Cannot clear all conversations while a direct Gemini generation is active; wait for it to finish and retry.',
+      );
+    }
+    conversationsBusy = true;
+    try {
+      const cred = await authManager.getValidCredential({ signal, ...(epochKnown ? { expectedAccountEpoch: epoch } : {}) });
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gemini conversations count was cancelled.'), { code: 'CLEANUP_ABORTED', status: 499 });
+      }
+      const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && epochKnown && cred.accountEpoch !== epoch;
+      const before = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || !before.st.signedIn || (epochKnown && (!before.epochKnown || before.epoch !== epoch))) {
+        conversationsSnapshot = null;
+        return conversationsAccountChangedResult(null, settingsStore.readState());
+      }
+      const res = await listAllConversations(cred.access, { signal, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gemini conversations count was cancelled.'), { code: 'CLEANUP_ABORTED', status: 499 });
+      }
+      const after = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || !after.st.signedIn || (epochKnown && (!after.epochKnown || after.epoch !== epoch))) {
+        conversationsSnapshot = null;
+        return conversationsAccountChangedResult(
+          'Active Google account or connection route changed while counting Gemini conversations. Check the current account again.',
+          settingsStore.readState(),
+        );
+      }
+      if (!res?.ok) {
+        const code = typeof res?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(res.code) ? res.code : 'CLEANUP_LIST_FAILED';
+        throw Object.assign(new Error(`Gemini conversations could not be listed (${code}).`), { code, status: 502 });
+      }
+      const count = Array.isArray(res.conversations) ? res.conversations.length : 0;
+      const truncated = Boolean(res.truncated);
+      const checkedAt = new Date(now()).toISOString();
+      conversationsSnapshot = {
+        accountEpoch: epoch,
+        checked: true,
+        count,
+        truncated,
+        checkedAt,
+        lastClear: null,
+      };
+      const notice = `Saved Gemini conversations on this Google account: ${count}${truncated ? ' (listing truncated at limit)' : ''}.`;
+      return {
+        content: [{ type: 'text', text: notice }],
+        structuredContent: buildAccountStructuredState({
+          settingsState: settingsStore.readState(),
+          includeLoginUrl: false,
+          notice,
+          noticeKind: 'info',
+        }),
+      };
+    } finally {
+      conversationsBusy = false;
+    }
+  }
+
+  async function handleClearAllConversations(args = {}, { signal } = {}) {
+    const settingsState = settingsStore.readState();
+    if (!settingsState.corrupt && settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      return gatewayConversationsResult(settingsState);
+    }
+    assertDirectAccountActionAllowed('clear_all_conversations');
+    if (args?.confirmed !== true) {
+      throw Object.assign(new Error('Explicit user confirmation (`confirmed: true`) is required to clear all Gemini conversations.'), {
+        code: 'INVALID_CONVERSATIONS_CONFIRMATION',
+      });
+    }
+    const expectedAccountEpoch = args?.expected_account_epoch;
+    if (!Number.isSafeInteger(expectedAccountEpoch) || expectedAccountEpoch < 0) {
+      throw Object.assign(new Error('Expected account snapshot (`expected_account_epoch`) is required to clear all Gemini conversations.'), {
+        code: 'INVALID_CONVERSATIONS_CONFIRMATION',
+      });
+    }
+    const expectedServerInstanceId = args?.expected_server_instance_id;
+    if (typeof expectedServerInstanceId !== 'string' || !expectedServerInstanceId) {
+      throw Object.assign(new Error('Expected MCP server snapshot (`expected_server_instance_id`) is required to clear all Gemini conversations.'), {
+        code: 'INVALID_CONVERSATIONS_CONFIRMATION',
+      });
+    }
+    if (expectedServerInstanceId !== serverInstanceId) {
+      const msg = 'MCP server reconnected since this panel loaded. Review the active account and try again.';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `[OAUTH_ACCOUNT_CHANGED] ${msg}` }],
+        structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+      };
+    }
+    const { st, epoch, epochKnown } = historyAccountEpoch();
+    if (!st.signedIn) {
+      const msg = 'Not signed in to Google Gemini, so conversations cannot be cleared.';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `[MCP_AUTH_REQUIRED] ${msg}` }],
+        structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+      };
+    }
+    if (!epochKnown) {
+      throw Object.assign(new Error('Active Google account snapshot is unavailable; refresh the panel and try again.'), {
+        code: 'INVALID_CONVERSATIONS_CONFIRMATION',
+      });
+    }
+    if (epoch !== expectedAccountEpoch) {
+      conversationsSnapshot = null;
+      return conversationsAccountChangedResult(
+        'Active Google account changed before conversations could be cleared. Review the current account and try again.',
+        settingsState,
+      );
+    }
+    if (conversationsBusy) return conversationsBusyResult(settingsState);
+    if (activeDirectTurns > 0) {
+      return conversationsBusyResult(
+        settingsState,
+        'Cannot clear all conversations while a direct Gemini generation is active; wait for it to finish and retry.',
+      );
+    }
+    conversationsBusy = true;
+    try {
+      const cred = await authManager.getValidCredential({ signal, expectedAccountEpoch: epoch });
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Clearing Gemini conversations was cancelled.'), { code: 'CLEANUP_ABORTED', status: 499 });
+      }
+      const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && cred.accountEpoch !== epoch;
+      const before = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || !before.st.signedIn || !before.epochKnown || before.epoch !== epoch) {
+        conversationsSnapshot = null;
+        return conversationsAccountChangedResult(
+          'Active Google account changed before conversations could be cleared.',
+          settingsStore.readState(),
+        );
+      }
+      conversationsSnapshot = null;
+      const res = await clearAllConversations({
+        getAccessToken: async () => {
+          const latest = historyAccountEpoch();
+          if (!historyDirectRouteActive() || !latest.st.signedIn || !latest.epochKnown || latest.epoch !== epoch) {
+            return null;
+          }
+          const latestCred = await authManager.getValidCredential({ signal, expectedAccountEpoch: epoch });
+          const mismatch = Number.isSafeInteger(latestCred?.accountEpoch) && latestCred.accountEpoch !== epoch;
+          return !mismatch && typeof latestCred?.access === 'string' && latestCred.access ? latestCred.access : null;
+        },
+        signal,
+        timeoutMs: HISTORY_RPC_TIMEOUT_MS,
+      });
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Clearing Gemini conversations was cancelled.'), { code: 'CLEANUP_ABORTED', status: 499 });
+      }
+      const after = historyAccountEpoch();
+      if (!historyDirectRouteActive() || !after.st.signedIn || !after.epochKnown || after.epoch !== epoch) {
+        conversationsSnapshot = null;
+        return conversationsAccountChangedResult(
+          'Active Google account or connection route changed while clearing Gemini conversations. Verify the current account.',
+          settingsStore.readState(),
+        );
+      }
+      const discovered = res?.discovered ?? 0;
+      const attempted = res?.attempted ?? 0;
+      const deleted = res?.deleted ?? 0;
+      const skippedActive = res?.skippedActive ?? 0;
+      const failed = res?.failed ?? 0;
+      const remaining = res?.remaining ?? 0;
+      const verified = Boolean(res?.verified);
+      const truncated = Boolean(res?.truncated);
+      const ok = res?.ok === true;
+      const code = typeof res?.code === 'string' && res.code ? res.code : null;
+      const checkedAt = new Date(now()).toISOString();
+      conversationsSnapshot = {
+        accountEpoch: epoch,
+        checked: verified,
+        count: verified ? remaining : null,
+        truncated,
+        checkedAt,
+        lastClear: {
+          ok,
+          discovered,
+          attempted,
+          deleted,
+          skippedActive,
+          failed,
+          remaining,
+          verified,
+          truncated,
+          code,
+          at: checkedAt,
+        },
+      };
+      if (ok) {
+        conversationAutoCleanup.removeAccount(autoCleanupAccountId({ accountEpoch: epoch }));
+        const notice = `Cleared Gemini conversations: deleted ${deleted}, failed ${failed}, remaining ${remaining}, verified ${verified}.`;
+        return {
+          content: [{ type: 'text', text: notice }],
+          structuredContent: buildAccountStructuredState({
+            settingsState: settingsStore.readState(),
+            includeLoginUrl: false,
+            notice,
+            noticeKind: 'ok',
+          }),
+        };
+      }
+      const errCode = code && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'CLEANUP_FAILED';
+      const msg = `Failed to clear all Gemini conversations (${errCode}): deleted ${deleted}, failed ${failed}, remaining ${remaining}, verified ${verified}.`;
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `[${errCode}] ${msg}` }],
+        structuredContent: buildAccountStructuredState({
+          settingsState: settingsStore.readState(),
+          includeLoginUrl: false,
+          errorMessage: msg,
+        }),
+      };
+    } finally {
+      conversationsBusy = false;
+    }
+  }
+
   const {
     antigravityRoutingSnapshot,
     handleRefreshAntigravityRouting,
@@ -2524,6 +2886,8 @@ export function createMcpToolHandlers({
       'check_privacy',
       'set_history',
       'set_memory',
+      'count_conversations',
+      'clear_all_conversations',
       'enable_antigravity_routing',
       'disable_antigravity_routing',
       'refresh_antigravity_routing',
@@ -2537,6 +2901,8 @@ export function createMcpToolHandlers({
     if (action === 'check_privacy') return await handlePrivacyCheck({ signal });
     if (action === 'set_history') return await handleSetHistory(args, { signal });
     if (action === 'set_memory') return await handleSetMemory(args, { signal });
+    if (action === 'count_conversations') return await handleCountConversations({ signal });
+    if (action === 'clear_all_conversations') return await handleClearAllConversations(args, { signal });
     if (action === 'set_connection_mode') {
       const beforeSig = enabledToolsSignature();
       const mode = typeof args?.connection_mode === 'string' ? args.connection_mode.trim() : '';
@@ -2907,6 +3273,8 @@ export function createMcpToolHandlers({
         notice: 'Signed out of Google Gemini.',
         noticeKind: 'info',
       });
+      conversationsSnapshot = null;
+      conversationAutoCleanup.removeAccount(autoCleanupAccountId(st));
       return {
         content: [{ type: 'text', text: 'Signed out of Google Gemini.' }],
         structuredContent,
@@ -2952,6 +3320,7 @@ export function createMcpToolHandlers({
       const next = { ...result.structuredContent };
       if (!Object.hasOwn(next, 'history')) next.history = historyStatusSnapshot();
       if (!Object.hasOwn(next, 'memory')) next.memory = memoryStatusSnapshot();
+      if (!Object.hasOwn(next, 'conversations')) next.conversations = conversationsStatusSnapshot();
       if (!Object.hasOwn(next, 'antigravityRouting')) next.antigravityRouting = antigravityRoutingSnapshot();
       result.structuredContent = next;
     }

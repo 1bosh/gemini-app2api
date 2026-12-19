@@ -10,6 +10,8 @@ import {
   CANONICAL_IMAGE_COUNT,
   resolveNativeSearchMaxPromptBytes,
   fixedThinkingLevelFor,
+  MODEL_MODES,
+  temporaryChatForMode,
 } from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 import { resolvePromptToolLimits } from "../prompt-tool-schema.mjs";
@@ -30,6 +32,12 @@ import {
   GATEWAY_PRE_OUTPUT_CONTINUATION_FALLBACK_CODES,
   createContinuationTurn,
 } from "./continuation-turn.mjs";
+import {
+  listAllNativeConversations,
+  clearAllNativeConversations,
+  deleteNativeConversation,
+} from "./native-conversation-cleanup.mjs";
+import { createConversationAutoCleanup } from "./conversation-auto-cleanup.mjs";
 import { QUOTA_DOWNGRADE_REASONS, quotaDowngradeCode, isExplicitQuotaFailure } from "./quota-failover.mjs";
 import { fault } from "./state.mjs";
 import { resolveSessionIdentity, describeRequest } from "./request-identity.mjs";
@@ -408,6 +416,8 @@ export function createGateway({
   keepaliveHeadersDelayMs = 45000,
   maxInFlightBodyBytes = null,
   deleteConversation = undefined,
+  listAllConversations = listAllNativeConversations,
+  clearAllConversations = clearAllNativeConversations,
   queueWaitMs = undefined,
   queueMaxPending = undefined,
   maxQueuedRawBytes = DEFAULT_MAX_QUEUED_RAW_BYTES,
@@ -457,12 +467,34 @@ export function createGateway({
   const controllers = new Set(),
     inFlightTasks = new Set();
   let admission = null;
-  const continuationCache = new ContinuationCache(prefixCacheLimits);
+  const activeTurnConvIds = new Set();
+  const activeTurnsByAccount = new Map();
+  const activeClearAccounts = new Set();
+  const getAccountAccessToken = (accId) =>
+    typeof accounts?.getValidAccessToken === "function"
+      ? accounts.getValidAccessToken(accId)
+      : provider?.authManager?.getValidAccessToken?.(accId);
+  const effectiveDeleteConversation =
+    deleteConversation ??
+    (openTurn === openDirectTurn && !provider ? deleteNativeConversation : async () => ({ ok: true }));
+  const conversationAutoCleanup = createConversationAutoCleanup({
+    isEnabled: () => store.settings().autoDeleteConversations === true,
+    isActiveConvId: (accId, convId) =>
+      continuationCache.hasActiveConversation(accId, convId) || activeTurnConvIds.has(`${accId}:${convId}`),
+    deleteConversation: effectiveDeleteConversation,
+  });
+  const continuationCache = new ContinuationCache({
+    ...(prefixCacheLimits || {}),
+    onRetire: ({ accountId, conversationId }) => {
+      if (accountId && conversationId) conversationAutoCleanup.enqueue(accountId, conversationId);
+    },
+  });
   const auditEvent = (action, target = null) => {
     audit.unshift({ id: crypto.randomUUID(), at: Date.now(), action, target });
     audit.length = Math.min(audit.length, 200);
     if (target && ["account.updated", "account.removed", "account.login"].includes(action)) {
       continuationCache.evictByAccount(target);
+      if (action === "account.removed") conversationAutoCleanup.removeAccount(target);
     } else if (target && action === "key.revoked") {
       continuationCache.evictByOwner(target);
     }
@@ -594,7 +626,10 @@ export function createGateway({
         downgradeBackoffRetries: pool.downgradeBackoffRetries,
         ...admission.snapshot(),
       },
-      prefixCache: continuationCache.snapshot({ enabled: store.settings().prefixCacheEnabled === true }),
+      prefixCache: {
+        ...continuationCache.snapshot({ enabled: store.settings().prefixCacheEnabled === true }),
+        autoCleanup: conversationAutoCleanup.snapshot(),
+      },
       quotaRefresh: quotaRefreshJobs.summary(),
       ready: ready(),
       availability: availability(),
@@ -737,6 +772,7 @@ export function createGateway({
     let diagnostic = null;
     let continuationTurn = null;
     let prefixCacheCommitRejection = null;
+    const observedTurnConversations = [];
     res.setHeader("X-Request-ID", id);
     res.setHeader("X-Gemini-Provider-Attempts", "0");
     res.setHeader("X-Gemini-Failover-Count", "0");
@@ -832,12 +868,41 @@ export function createGateway({
                 else res.removeHeader?.("X-Gemini-Prefix-Cache-Reason");
               }
             },
-            dispatch: (wireOptions) => provider.runTurn(acc, canonical, event => delivery.accept(event), {
-              ...baseTurnOptions,
-              ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
-              ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
-              captureContinuation: wireOptions.captureContinuation,
-            }),
+            dispatch: async (wireOptions) => {
+              const isNonTemporaryTurn = !temporaryChatForMode(
+                canonical.model === "gemini-auto" ? null : MODEL_MODES[canonical.model],
+              );
+              if (isNonTemporaryTurn) {
+                activeTurnsByAccount.set(acc, (activeTurnsByAccount.get(acc) || 0) + 1);
+              }
+              const expectedConvId = wireOptions.continuation?.expectedConvId;
+              const inFlightConvKey = expectedConvId ? `${acc}:${expectedConvId}` : null;
+              if (inFlightConvKey) activeTurnConvIds.add(inFlightConvKey);
+              try {
+                const turnResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), {
+                  ...baseTurnOptions,
+                  ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
+                  ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
+                  captureContinuation: wireOptions.captureContinuation,
+                });
+                if (turnResult?.conversationId) {
+                  observedTurnConversations.push({ accountId: acc, conversationId: turnResult.conversationId });
+                }
+                return turnResult;
+              } catch (turnError) {
+                if (turnError?.conversationId) {
+                  observedTurnConversations.push({ accountId: acc, conversationId: turnError.conversationId });
+                }
+                throw turnError;
+              } finally {
+                if (inFlightConvKey) activeTurnConvIds.delete(inFlightConvKey);
+                if (isNonTemporaryTurn) {
+                  const next = (activeTurnsByAccount.get(acc) || 0) - 1;
+                  if (next > 0) activeTurnsByAccount.set(acc, next);
+                  else activeTurnsByAccount.delete(acc);
+                }
+              }
+            },
           });
           observeNative(attemptTiming, 'finish', true);
           return turnResult;
@@ -958,6 +1023,22 @@ export function createGateway({
       throw error;
     } finally {
       continuationTurn?.dispose();
+      let enqueuedRetired = false;
+      for (const item of observedTurnConversations) {
+        if (
+          item.accountId &&
+          item.conversationId &&
+          !continuationCache.hasActiveConversation(item.accountId, item.conversationId) &&
+          !activeTurnConvIds.has(`${item.accountId}:${item.conversationId}`)
+        ) {
+          if (conversationAutoCleanup.enqueue(item.accountId, item.conversationId)) {
+            enqueuedRetired = true;
+          }
+        }
+      }
+      if (!closing && (enqueuedRetired || (!accountTestId && !playground && !mcp))) {
+        void conversationAutoCleanup.triggerSweep({ getAccessToken: getAccountAccessToken });
+      }
       observeNative(diagnostic, 'finish', { status, errorCode, providerAttempts });
       if (grant) {
         releaseGrant();
@@ -1652,6 +1733,86 @@ export function createGateway({
             req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);
           }
         }
+        const accountConversationsCount = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/conversations\/count$/);
+        if (accountConversationsCount && req.method === "POST") {
+          const id = accountConversationsCount[1];
+          const body = await readJson(req, 4096);
+          if (req.aborted || res.destroyed) return;
+          only(body, []);
+          accounts.record(id);
+          const controller = new AbortController();
+          const cancel = () => { if (!res.writableEnded) controller.abort(); };
+          req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
+          if (req.aborted || res.destroyed) cancel();
+          try {
+            const token = await getAccountAccessToken(id);
+            const listed = await listAllConversations(token, {
+              maxPages: 20,
+              maxConversations: 2000,
+              signal: controller.signal,
+            });
+            return json(res, {
+              ok: listed.ok,
+              count: listed.conversations.length,
+              truncated: listed.truncated,
+              code: listed.code,
+            });
+          } finally {
+            req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);
+          }
+        }
+        const accountConversationsClearAll = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/conversations\/clear-all$/);
+        if (accountConversationsClearAll && req.method === "POST") {
+          const id = accountConversationsClearAll[1];
+          const body = await readJson(req, 4096);
+          if (req.aborted || res.destroyed) return;
+          only(body, ["confirmed"]);
+          if (body.confirmed !== true) throw fault("CONFIRMATION_REQUIRED", 400);
+          accounts.record(id);
+          if (activeClearAccounts.has(id)) throw fault("CLEAR_IN_PROGRESS", 409);
+          if ((activeTurnsByAccount.get(id) || 0) > 0) {
+            throw Object.assign(fault("ACCOUNT_BUSY", 409), {
+              publicMessage:
+                "Cannot clear all conversations while a generation is active on this account; wait for active turns to finish and retry.",
+            });
+          }
+          activeClearAccounts.add(id);
+          const controller = new AbortController();
+          const cancel = () => { if (!res.writableEnded) controller.abort(); };
+          req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
+          if (req.aborted || res.destroyed) cancel();
+          try {
+            continuationCache.evictByAccount(id);
+            conversationAutoCleanup.removeAccount(id);
+            const excludeIds = new Set();
+            const prefix = `${id}:`;
+            for (const key of activeTurnConvIds) {
+              if (key.startsWith(prefix)) excludeIds.add(key.slice(prefix.length));
+            }
+            const result = await clearAllConversations({
+              getAccessToken: () => getAccountAccessToken(id),
+              excludeIds,
+              shouldSkipId: (cid) => continuationCache.hasActiveConversation(id, cid) || activeTurnConvIds.has(`${id}:${cid}`),
+              signal: controller.signal,
+            });
+            auditEvent("conversations.cleared", id);
+            return json(res, {
+              ok: result.ok,
+              discovered: result.discovered,
+              attempted: result.attempted,
+              deleted: result.deleted,
+              skippedActive: result.skippedActive,
+              failed: result.failed,
+              remaining: result.remaining,
+              verified: result.verified,
+              truncated: result.truncated,
+              code: result.code,
+            });
+          } finally {
+            activeClearAccounts.delete(id);
+            req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);
+          }
+        }
         const accountTest = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/test$/);
         if (accountTest && req.method === "POST") {
           const input = await readJson(req, 4096);
@@ -1790,7 +1951,7 @@ export function createGateway({
             }
           }
           accountsList.sort((a, b) => b.entries - a.entries || a.accountId.localeCompare(b.accountId));
-          return { ...snap, accounts: accountsList };
+          return { ...snap, accounts: accountsList, autoCleanup: conversationAutoCleanup.snapshot() };
         };
         if (p === "/admin/api/prefix-cache" && req.method === "GET")
           return json(res, prefixCacheAdminSnapshot());
@@ -1887,6 +2048,7 @@ export function createGateway({
           req.method === "POST" &&
           ["/v1/chat/completions", "/v1/responses"].includes(p)
         ) {
+          void conversationAutoCleanup.triggerSweep({ getAccessToken: getAccountAccessToken });
           const settings = store.settings();
           const body = await readJson(req, settings.maxBodyBytes, { budget: bodyBudget });
           if (req.aborted || res.destroyed) return;
@@ -2658,6 +2820,15 @@ export function createGateway({
       for (const c of controllers) c.abort(fault('SERVER_SHUTDOWN', 503));
       resumption.close();
       await quotaRefreshJobs.close();
+      const shutdownTokens = new Map();
+      if (accounts?.access && typeof accounts.access.entries === "function") {
+        const nowMs = Date.now();
+        for (const [accId, entry] of accounts.access.entries()) {
+          if (typeof entry?.token === "string" && entry.token && entry.expiresAt > nowMs) {
+            shutdownTokens.set(accId, entry.token);
+          }
+        }
+      }
       const accountsDrain = Promise.resolve(accounts.close());
       server.closeIdleConnections();
       await new Promise((resolve) => {
@@ -2669,6 +2840,10 @@ export function createGateway({
         });
       });
       await Promise.allSettled([accountsDrain, ...inFlightTasks]);
+      await conversationAutoCleanup.flush({
+        getAccessToken: (accId) => shutdownTokens.get(accId) ?? null,
+        timeoutMs: 2500,
+      }).catch(() => {});
     },
   };
 }

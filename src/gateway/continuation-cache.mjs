@@ -338,6 +338,7 @@ export class ContinuationCache {
   #evictions = 0;
   #savedWireBytes = 0;
   #commitRejections = new Map();
+  #onRetire = null;
 
   constructor(options = undefined) {
     const resolvedLimits = resolvePrefixCacheLimits(options);
@@ -346,6 +347,7 @@ export class ContinuationCache {
       maxAgeMs = DEFAULT_CONTINUATION_MAX_AGE_MS,
       maxTurnsPerConversation = DEFAULT_MAX_TURNS_PER_CONVERSATION,
       now = Date.now,
+      onRetire = null,
     } = options ?? {};
     this.maxEntries = resolvedLimits.maxEntries;
     this.maxEntriesPerOwner = resolvedLimits.maxEntriesPerOwner;
@@ -353,6 +355,7 @@ export class ContinuationCache {
     this.maxAgeMs = maxAgeMs;
     this.maxTurnsPerConversation = maxTurnsPerConversation;
     this.now = now;
+    this.#onRetire = typeof onRetire === "function" ? onRetire : null;
   }
 
   get epoch() {
@@ -393,10 +396,21 @@ export class ContinuationCache {
     );
   }
 
-  #deleteEntry(entry, countEviction = false) {
+  #notifyRetire(accountId, conversationId, reason) {
+    if (!this.#onRetire || !accountId || !conversationId) return;
+    if (this.#byConvId.has(conversationId)) return;
+    try {
+      this.#onRetire({ accountId, conversationId, reason });
+    } catch {
+      // Best-effort retire hook must never disrupt cache state transitions.
+    }
+  }
+
+  #deleteEntry(entry, countEviction = false, reason = null, { suppressRetire = false } = {}) {
     const existed = this.#byKey.get(entry.key) === entry;
     if (existed) this.#byKey.delete(entry.key);
-    if (this.#byConvId.get(entry.convId) === entry) this.#byConvId.delete(entry.convId);
+    const removedConvId = this.#byConvId.get(entry.convId) === entry;
+    if (removedConvId) this.#byConvId.delete(entry.convId);
     if (existed) {
       const nextCount = (this.#ownerCounts.get(entry.owner) ?? 1) - 1;
       if (nextCount <= 0) this.#ownerCounts.delete(entry.owner);
@@ -404,12 +418,15 @@ export class ContinuationCache {
       if (countEviction) this.#evictions++;
     }
     entry.alive = false;
+    if (removedConvId && !suppressRetire && reason) {
+      this.#notifyRetire(entry.accountId, entry.convId, reason);
+    }
   }
 
   #purgeExpired(now = this.now()) {
     for (const entry of [...this.#byKey.values()]) {
       if (!entry.leased && this.#isExpired(entry, now)) {
-        this.#deleteEntry(entry, true);
+        this.#deleteEntry(entry, true, "expired");
       }
     }
   }
@@ -418,10 +435,19 @@ export class ContinuationCache {
     for (const entry of this.#byKey.values()) {
       if (entry.leased) continue;
       if (owner !== null && entry.owner !== owner) continue;
-      this.#deleteEntry(entry, true);
+      this.#deleteEntry(entry, true, "evicted");
       return true;
     }
     return false;
+  }
+
+  hasActiveConversation(accountId, convId) {
+    if (typeof convId !== "string" || !convId) return false;
+    const entry = this.#byConvId.get(convId);
+    if (!entry || !entry.alive) return false;
+    if (accountId !== undefined && accountId !== null && entry.accountId !== accountId) return false;
+    if (entry.leased) return true;
+    return !this.#isExpired(entry);
   }
 
   /**
@@ -459,7 +485,7 @@ export class ContinuationCache {
       return null;
     }
     if (this.#isExpired(entry, now)) {
-      this.#deleteEntry(entry, true);
+      this.#deleteEntry(entry, true, "expired");
       this.#misses++;
       return null;
     }
@@ -502,7 +528,7 @@ export class ContinuationCache {
               : !validHandle(nextConvId, nextContBytes) ? handleRejection(nextConvId, nextContBytes)
               : "conv_mismatch";
           if (entry.alive && entry.generation === generation) {
-            this.#deleteEntry(entry, false);
+            this.#deleteEntry(entry, false, "invalidated");
           }
           if (typeof onReject === "function") onReject(rejectReason);
           return false;
@@ -512,7 +538,7 @@ export class ContinuationCache {
         // Check expiry BEFORE removing old key from #byKey so #deleteEntry
         // accurately decrements #ownerCounts without leaking owner quota.
         if (commitNow - entry.createdAt > this.maxAgeMs || nextTurns >= this.maxTurnsPerConversation) {
-          this.#deleteEntry(entry, true);
+          this.#deleteEntry(entry, true, "expired");
           if (Number.isFinite(savedWireBytes) && savedWireBytes > 0) {
             this.#savedWireBytes += Math.floor(savedWireBytes);
           }
@@ -522,7 +548,7 @@ export class ContinuationCache {
         const nextKey = this.#hmac(owner, partition, nextPrefixHash);
         const collision = this.#byKey.get(nextKey);
         if (collision && collision !== entry) {
-          this.#deleteEntry(collision, true);
+          this.#deleteEntry(collision, true, "replaced");
         }
         this.#byKey.delete(entry.key);
         entry.key = nextKey;
@@ -540,7 +566,7 @@ export class ContinuationCache {
         if (finished) return;
         finished = true;
         if (entry.alive && entry.generation === generation) {
-          this.#deleteEntry(entry, false);
+          this.#deleteEntry(entry, false, "invalidated");
         }
       },
       releaseWithoutCommit: () => {
@@ -554,7 +580,11 @@ export class ContinuationCache {
   }
 
   commitSeed({ owner, partition, accountId, nextPrefixHash, contBytes, convId, enabledEpoch = null, guard = null, onReject = null }) {
+    let deletedExistingConv = null;
     const reject = (reason) => {
+      if (deletedExistingConv) {
+        this.#notifyRetire(deletedExistingConv.accountId, deletedExistingConv.convId, "invalidated");
+      }
       if (typeof onReject === "function") onReject(reason);
       return false;
     };
@@ -572,14 +602,15 @@ export class ContinuationCache {
     const existingConv = this.#byConvId.get(convId);
     if (existingConv) {
       if (existingConv.leased) return reject("conv_leased");
-      this.#deleteEntry(existingConv, false);
+      this.#deleteEntry(existingConv, false, null, { suppressRetire: true });
+      deletedExistingConv = existingConv;
     }
 
     const key = this.#hmac(owner, partition, nextPrefixHash);
     const existingKey = this.#byKey.get(key);
     if (existingKey) {
       if (existingKey.leased) return reject("prefix_leased");
-      this.#deleteEntry(existingKey, false);
+      this.#deleteEntry(existingKey, false, "replaced");
     }
 
     while ((this.#ownerCounts.get(owner) ?? 0) >= this.maxEntriesPerOwner) {
@@ -633,7 +664,7 @@ export class ContinuationCache {
     let removed = 0;
     for (const entry of [...this.#byKey.values()]) {
       if (entry.accountId === accountId) {
-        this.#deleteEntry(entry, true);
+        this.#deleteEntry(entry, true, "account_evicted");
         removed++;
       }
     }
@@ -646,7 +677,7 @@ export class ContinuationCache {
     let removed = 0;
     for (const entry of [...this.#byKey.values()]) {
       if (entry.owner === owner) {
-        this.#deleteEntry(entry, true);
+        this.#deleteEntry(entry, true, "owner_evicted");
         removed++;
       }
     }
@@ -656,10 +687,17 @@ export class ContinuationCache {
   clear() {
     this.#epoch++;
     const removed = this.#byKey.size;
+    const retired = [...this.#byConvId.values()].map((entry) => ({
+      accountId: entry.accountId,
+      convId: entry.convId,
+    }));
     for (const entry of this.#byKey.values()) entry.alive = false;
     this.#byKey.clear();
     this.#byConvId.clear();
     this.#ownerCounts.clear();
+    for (const item of retired) {
+      this.#notifyRetire(item.accountId, item.convId, "clear");
+    }
     return removed;
   }
 

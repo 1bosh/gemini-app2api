@@ -968,6 +968,51 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '離線 CLI 緊急還原（無需 LLM 或 Gateway 運行）：',
     'zh-CN': '离线 CLI 紧急恢复（无需 LLM 或 Gateway 运行）：',
   }),
+  clearConversationsSummary: Object.freeze({
+    en: 'Clear ALL Gemini Conversations',
+    'zh-HK': '清除所有 Gemini 對話',
+    'zh-CN': '清除所有 Gemini 对话',
+  }),
+  clearConversationsDesc: Object.freeze({
+    en: 'Check or permanently delete all Gemini conversations saved on this Google account across web, mobile, and API.',
+    'zh-HK': '查看或永久刪除此 Google 帳號在網頁、手機及 API 上的所有 Gemini 對話。',
+    'zh-CN': '查看或永久删除此 Google 账号在网页、手机及 API 上的所有 Gemini 对话。',
+  }),
+  checkConversationsCountBtn: Object.freeze({
+    en: 'Check Count',
+    'zh-HK': '檢查數量',
+    'zh-CN': '检查数量',
+  }),
+  conversationsCountText: Object.freeze({
+    en: 'Saved conversations: {count}',
+    'zh-HK': '已儲存對話數：{count}',
+    'zh-CN': '已保存对话数：{count}',
+  }),
+  conversationsCountTruncated: Object.freeze({
+    en: 'Saved conversations: {count}+ (truncated)',
+    'zh-HK': '已儲存對話數：{count}+（已截斷）',
+    'zh-CN': '已保存对话数：{count}+（已截断）',
+  }),
+  conversationsLastClearText: Object.freeze({
+    en: 'Last clear: deleted {deleted}, failed {failed}, remaining {remaining}',
+    'zh-HK': '上次清除：已刪除 {deleted}、失敗 {failed}、剩餘 {remaining}',
+    'zh-CN': '上次清除：已删除 {deleted}、失败 {failed}、剩余 {remaining}',
+  }),
+  clearConversationsBtn: Object.freeze({
+    en: 'Clear ALL',
+    'zh-HK': '全部清除',
+    'zh-CN': '全部清除',
+  }),
+  clearConversationsConfirmWarning: Object.freeze({
+    en: 'Danger: This permanently deletes ALL Gemini conversations on this Google account across web, mobile, and API. It cannot be undone.',
+    'zh-HK': '危險：這會永久刪除此 Google 帳號在網頁、手機及 API 上的所有 Gemini 對話，且無法復原。',
+    'zh-CN': '危险：这将永久删除此 Google 账号在网页、手机及 API 上的所有 Gemini 对话，且无法恢复。',
+  }),
+  clearConversationsConfirmBtn: Object.freeze({
+    en: 'Confirm Clear ALL',
+    'zh-HK': '確認全部清除',
+    'zh-CN': '确认全部清除',
+  }),
 });
 
 export const SERIALIZED_I18N = JSON.stringify(ACCOUNT_APP_I18N).replace(/<\//g, '<\\/');
