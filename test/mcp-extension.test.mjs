@@ -3720,6 +3720,33 @@ test('Issue #52: OAuth loopback and MCP auth classify timeout/proxy/network vs r
       bodyMatch: /invalid token response/i,
     },
     {
+      name: 'json_null_shape',
+      fetchImpl: async () => new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }),
+      expectedStatus: 502,
+      expectedCode: 'OAUTH_INVALID_RESPONSE',
+      bodyMatch: /invalid token response/i,
+    },
+    {
+      name: 'body_read_timeout',
+      fetchImpl: async (_url, init) => ({
+        ok: true,
+        status: 200,
+        text: () => new Promise((_resolve, reject) => {
+          if (init?.signal?.aborted) {
+            reject(init.signal.reason || new DOMException('Aborted', 'TimeoutError'));
+            return;
+          }
+          init?.signal?.addEventListener('abort', () => {
+            reject(init.signal.reason || new DOMException('Aborted', 'TimeoutError'));
+          }, { once: true });
+        }),
+      }),
+      deps: { timeoutMs: 25 },
+      expectedStatus: 504,
+      expectedCode: 'OAUTH_TIMEOUT',
+      bodyMatch: /timed out/i,
+    },
+    {
       name: 'invalid_grant',
       fetchImpl: async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'secret-detail' }), { status: 400 }),
       expectedStatus: 400,
@@ -3729,7 +3756,7 @@ test('Issue #52: OAuth loopback and MCP auth classify timeout/proxy/network vs r
   ];
 
   for (const c of cases) {
-    const session = await realStartLoopbackLogin(TEST_PROFILE, { fetchImpl: c.fetchImpl });
+    const session = await realStartLoopbackLogin(TEST_PROFILE, { ...(c.deps || {}), fetchImpl: c.fetchImpl });
     const stateParam = new URL(session.authorizationUrl).searchParams.get('state');
     const cbRes = await fetch(`${session.redirectUri}/?state=${encodeURIComponent(stateParam)}&code=test-code`);
     const cbText = await cbRes.text();
@@ -3737,6 +3764,29 @@ test('Issue #52: OAuth loopback and MCP auth classify timeout/proxy/network vs r
     assert.match(cbText, c.bodyMatch, `${c.name}: response body`);
     assert.ok(!cbText.includes('secret-detail'), `${c.name}: must never echo upstream body`);
     await assert.rejects(session.done, (err) => err?.code === c.expectedCode, `${c.name}: error code`);
+  }
+
+  // Caller abort during body read maps to LOGIN_ABORTED (not OAUTH_INVALID_RESPONSE or OAUTH_TIMEOUT).
+  {
+    const callerAc = new AbortController();
+    await assert.rejects(
+      realRefreshNativeCredential(TEST_PROFILE, 'refresh-tok', {
+        signal: callerAc.signal,
+        timeoutMs: 5000,
+        fetchImpl: async (_url, init) => ({
+          ok: true,
+          status: 200,
+          text: () => new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(init.signal.reason || new DOMException('Aborted', 'AbortError'));
+            }, { once: true });
+            setTimeout(() => callerAc.abort(), 15);
+          }),
+        }),
+      }),
+      (err) => err?.code === 'LOGIN_ABORTED',
+      'caller abort during body read',
+    );
   }
 
   // 2. MCP authManager surfaces OAUTH_TIMEOUT on completeLoginCallback instead of mislabeling INVALID_CALLBACK_URL.

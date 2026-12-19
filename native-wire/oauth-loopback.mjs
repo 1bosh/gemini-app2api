@@ -94,7 +94,35 @@ async function tokenRequest(body, config, { fetchImpl = fetchWithProxy, timeoutM
     throw classifyTokenFetchError(err, signal, boundedSignal);
   }
   let data;
-  try { data = await response.json(); } catch {
+  if (typeof response.text === 'function') {
+    let rawText;
+    try {
+      rawText = await response.text();
+    } catch (err) {
+      throw classifyTokenFetchError(err, signal, boundedSignal);
+    }
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
+        code: 'OAUTH_INVALID_RESPONSE',
+        httpStatus: 502,
+      });
+    }
+  } else {
+    try {
+      data = await response.json();
+    } catch (err) {
+      if (signal?.aborted || boundedSignal?.aborted || !(err instanceof SyntaxError)) {
+        throw classifyTokenFetchError(err, signal, boundedSignal);
+      }
+      throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
+        code: 'OAUTH_INVALID_RESPONSE',
+        httpStatus: 502,
+      });
+    }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
       code: 'OAUTH_INVALID_RESPONSE',
       httpStatus: 502,
