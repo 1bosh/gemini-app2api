@@ -5,6 +5,10 @@ import { decodeSubscription as defaultDecodeSubscription } from '../../src/gatew
 import { FREE_TIER_MODELS } from '../../src/openai-contract.mjs';
 import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.mjs';
 
+// Notice shown on login and on the first history-persisting turn (never on stdout/model text).
+export const GEMINI_HISTORY_HINT =
+  "Gemini History: ordinary chats on gemini-neon, gemini-helium or gemini-carbon can be saved to this Google account's Gemini history. Use a dedicated account and turn history off with /gemini-history off.";
+
 const FLEXIBLE_API_SCOPE = 'https://www.googleapis.com/auth/flexible-api';
 const FALLBACK_REFRESH_SCOPES = [
   'https://www.googleapis.com/auth/assistant',
@@ -177,6 +181,8 @@ export function createGeminiOAuthAuth({
             : `Detected Gemini subscription tier: ${subscriptionTier}.`,
       });
     }
+
+    interaction?.notify?.({ type: 'progress', message: GEMINI_HISTORY_HINT });
 
     return {
       type: 'oauth',

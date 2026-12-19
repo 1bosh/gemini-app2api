@@ -5,6 +5,9 @@ import {
   buildOpenClawProviderConfig,
   normalizeGeminiAppModelId,
   resolveDynamicGeminiAppModel,
+  GEMINI_HISTORY_PRIVACY_URL,
+  GEMINI_HISTORY_PRIVACY_NOTICE,
+  GEMINI_HISTORY_PRIVACY_HINT,
 } from './models.js';
 import { createOpenClawAuthHandlers } from './auth.js';
 import { createOpenClawUsageFetcher } from './usage.js';
@@ -44,6 +47,14 @@ export const EMPTY_CONFIG_SCHEMA = Object.freeze({
   properties: Object.freeze({}),
 });
 
+// The host may log asynchronously. A failed log must never break generation.
+function privacyLogger(source) {
+  if (typeof source === 'function') return source;
+  if (typeof source?.warn === 'function') return source.warn.bind(source);
+  if (typeof source?.info === 'function') return source.info.bind(source);
+  return null;
+}
+
 export function buildGeminiAppOpenClawProvider(deps = {}) {
   const {
     runOpenClawOAuthLogin,
@@ -51,7 +62,24 @@ export function buildGeminiAppOpenClawProvider(deps = {}) {
     loginOpenClawOAuthCallbacks,
   } = createOpenClawAuthHandlers(deps);
   const fetchUsageSnapshot = createOpenClawUsageFetcher(deps);
-  const createStreamFn = createOpenClawStreamFnFactory(deps);
+  const log = privacyLogger(deps.privacyNoticeLog ?? deps.logger);
+  let noticeShown = false;
+  const baseCreateStreamFn = createOpenClawStreamFnFactory(deps);
+  // First-use notice for already-signed-in users runs before stream setup and never alters
+  // the returned stream function, model output, or protocol events.
+  const createStreamFn = (ctx) => {
+    if (!noticeShown && log) {
+      noticeShown = true;
+      try { Promise.resolve(log(GEMINI_HISTORY_PRIVACY_NOTICE)).catch(() => {}); } catch {}
+    }
+    return baseCreateStreamFn(ctx);
+  };
+  // Sign-in already printed the full notice in the login notes; do not repeat it on first use.
+  const runOpenClawOAuthLoginWithNotice = async (ctx) => {
+    const result = await runOpenClawOAuthLogin(ctx);
+    noticeShown = true;
+    return result;
+  };
 
   return {
     id: PROVIDER_ID,
@@ -62,10 +90,10 @@ export function buildGeminiAppOpenClawProvider(deps = {}) {
       {
         id: 'oauth',
         label: 'Google Gemini account (OAuth)',
-        hint: 'Use your Google Gemini Pro / Ultra / Free subscription directly over native HTTP/2',
+        hint: `Use your Google Gemini Pro / Ultra / Free subscription directly over native HTTP/2. ${GEMINI_HISTORY_PRIVACY_HINT}`,
         kind: 'oauth',
         starterModel: `${PROVIDER_ID}/gemini-neon`,
-        run: runOpenClawOAuthLogin,
+        run: runOpenClawOAuthLoginWithNotice,
         wizard: {
           choiceId: 'gemini-app-oauth',
           choiceLabel: 'Gemini App (Google OAuth)',
@@ -156,7 +184,11 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
         deps.env ?? process.env,
         deps.prefixCache,
       );
-      api.registerProvider(buildGeminiAppOpenClawProvider({ ...deps, pluginConfig, prefixCache }));
+      // Only an explicitly available host log channel is used for the one-time first-use notice.
+      const privacyNoticeLog = deps.privacyNoticeLog ?? api.logger ?? api.log?.bind?.(api);
+      api.registerProvider(
+        buildGeminiAppOpenClawProvider({ ...deps, pluginConfig, prefixCache, privacyNoticeLog }),
+      );
 
       if (typeof api.registerCommand === 'function') {
         api.registerCommand({
@@ -199,5 +231,5 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
   };
 }
 
-export { OPENCLAW_MODELS, PROVIDER_ID };
+export { OPENCLAW_MODELS, PROVIDER_ID, GEMINI_HISTORY_PRIVACY_URL, GEMINI_HISTORY_PRIVACY_NOTICE, GEMINI_HISTORY_PRIVACY_HINT };
 export default createGeminiAppOpenClawPlugin();

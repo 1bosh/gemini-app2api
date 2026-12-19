@@ -60,6 +60,15 @@ The package automatically exposes OpenCode V2's server plugin on `./server` and 
 | `gemini-app/gemini-flash-lite` | `128,000` | Lightweight model for quick tasks |
 | `gemini-app/gemini-auto` | `128,000` | Dynamic routing (default for Free-tier Google accounts, which may also select `gemini-helium-low`) |
 
+## Privacy & Gemini History
+
+**Where your chats go:** explicit models (`gemini-app/gemini-neon`, `gemini-app/gemini-carbon`, `gemini-app/gemini-helium`, `gemini-app/gemini-helium-low`) run as ordinary Google Gemini chat, so prompts, source code, file contents, and tool results may be saved in the selected Google account's **Gemini History**. Only `gemini-app/gemini-auto` and mode-6 (`gemini-app/gemini-flash-lite`) requests use temporary chat, and temporary chat is not a guarantee of zero retention.
+
+- **Use a dedicated Google account** for coding agents.
+- **Turn off Gemini History** at <https://myactivity.google.com/product/gemini> — choose **Turn off** instead of **Turn off and delete activity** if you want to keep old conversations. Turning History off stops new saves; it does not delete existing chats and does not guarantee zero retention.
+- **Where the notice appears:** the full notice is appended to the `/connect` OAuth instructions (OpenCode V1 and V2). In OpenCode V1, an already-connected account also sees it once per plugin instance on first use via the host's toast UI (`client.tui.showToast`) when that host hook is available; there is no stdout/stderr fallback, so generation and stream output stay untouched. OpenCode V2 has no verified host toast/log channel here, so after upgrading, the notice is shown on the next `/connect` auth view; run `/connect` (or cancel it) to read it.
+- **No History management from this plugin:** the plugin never changes your Google account or History settings and never exposes a History tool the model can call. Manage History yourself at Google Activity, or — for the self-hosted gateway — in the Admin Panel.
+
 ## Features
 
 - **Dual OpenCode V2 + V1 & Magpie Host Support**: Ships native V2 (`./server` via `ctx.integration` / `ctx.provider` / `ctx.model` + authenticated in-process loopback bridge) and native V1 (`.` via `auth.loader` custom `fetch`) from one package, exposing `provider.api` / `baseURL`, reasoning effort `variants` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, honoring `x-magpie-effort` across V1 and V2), `auth.usage()` quota cards (`GetUsageInfo`), and an inlined provider icon.

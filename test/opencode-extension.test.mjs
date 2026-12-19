@@ -210,6 +210,10 @@ test('OpenCode auth methods perform real loopback OAuth + scoped exchange for bo
   const autoFlow = await hooks.auth.methods[0].authorize();
   assert.equal(autoFlow.method, 'auto');
   assert.match(autoFlow.instructions, /accept native Gemini Terms of Service/i);
+  assert.match(autoFlow.instructions, /Gemini History/);
+  assert.match(autoFlow.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.match(autoFlow.instructions, /dedicated Google account/i);
+  assert.match(autoFlow.instructions, /Turn off and delete activity/);
   assert.match(autoFlow.url, /^https:\/\/accounts\.google\.com\//);
   const autoUrl = new URL(autoFlow.url);
   const autoRedirect = autoUrl.searchParams.get('redirect_uri');
@@ -227,6 +231,7 @@ test('OpenCode auth methods perform real loopback OAuth + scoped exchange for bo
   const codeFlow = await hooks.auth.methods[1].authorize();
   assert.equal(codeFlow.method, 'code');
   assert.match(codeFlow.instructions, /accepts native Gemini Terms of Service/i);
+  assert.match(codeFlow.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
   const codeUrl = new URL(codeFlow.url);
   const codeRedirect = codeUrl.searchParams.get('redirect_uri');
   const codeState = codeUrl.searchParams.get('state');
@@ -251,12 +256,83 @@ test('OpenCode auth methods perform real loopback OAuth + scoped exchange for bo
   assert.doesNotMatch(optOutHooks.auth.methods[0].label, /accepts native Gemini Terms/i);
   const optOutFlow = await optOutHooks.auth.methods[1].authorize();
   assert.match(optOutFlow.instructions, /GEMINI_OPENCODE_ACCEPT_TERMS=0/);
+  assert.match(optOutFlow.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
   const optOutUrl = new URL(optOutFlow.url);
   const optOutResult = await optOutFlow.callback(
     `${optOutUrl.searchParams.get('redirect_uri')}?code=optout-code&state=${optOutUrl.searchParams.get('state')}`,
   );
   assert.equal(optOutResult.type, 'success');
   assert.equal(optOutTermsCalls, 0, 'GEMINI_OPENCODE_ACCEPT_TERMS=0 must skip acceptGoogleMainTerms');
+});
+
+test('OpenCode V1 shows the History privacy notice once on first use via host toast and never immediately after sign-in', async () => {
+  const toasts = [];
+  let lookupCalls = 0;
+  const plugin = createGeminiAppOpenCodePlugin({
+    client: {
+      tui: {
+        showToast: (arg) => {
+          toasts.push(arg);
+          return Promise.resolve();
+        },
+      },
+    },
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=synthetic',
+      done: Promise.resolve({ accessToken: 'initial-flex', refreshToken: 'oc-login-refresh', expiresInSeconds: 3600 }),
+      completeCallbackUrl: async () => {},
+      close() {},
+    }),
+    refreshNativeCredential: async () => ({ accessToken: 'oc-scoped', refreshToken: 'oc-login-refresh', expiresInSeconds: 3600 }),
+    acceptGoogleMainTerms: async () => {},
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.alloc(0) }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: async () => {
+      lookupCalls++;
+      return { email: 'dev@example.invalid' };
+    },
+  });
+  const hooks = await plugin({});
+
+  // Already-connected upgraded account (no sign-in yet in this plugin instance): toast once only.
+  const loader = hooks.auth.loader;
+  const legacyAuth = { type: 'oauth', refresh: 'oc-legacy-refresh', access: 'oc-legacy-access', expires: Date.now() + 3_600_000 };
+  const providerConfig = await loader(async () => legacyAuth, {});
+  assert.equal(typeof providerConfig.fetch, 'function');
+  assert.equal(toasts.length, 1, 'first use after upgrade shows the notice exactly once');
+  assert.equal(toasts[0].body.variant, 'warning');
+  assert.match(toasts[0].body.message, /Gemini History/);
+  assert.match(toasts[0].body.message, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.match(toasts[0].body.message, /dedicated Google account/i);
+  assert.match(toasts[0].body.message, /Turn off and delete activity/);
+  assert.equal(lookupCalls, 0, 'privacy notice must not trigger any account lookup');
+
+  // Repeated loader creation for the same credential stays silent (no spam).
+  await loader(async () => legacyAuth, {});
+  await loader(async () => ({ ...legacyAuth, access: 'oc-legacy-access-2' }), {});
+  assert.equal(toasts.length, 1);
+
+  // Sign-in already prints the full notice in /connect instructions, so the following loader is silent.
+  const loginFlow = await hooks.auth.methods[0].authorize();
+  assert.match(loginFlow.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  const loginRes = await loginFlow.callback();
+  assert.equal(loginRes.type, 'success');
+  const lookupsAfterLogin = lookupCalls;
+  await loader(async () => ({ type: 'oauth', refresh: loginRes.refresh, access: loginRes.access, expires: Date.now() + 3_600_000 }), {});
+  assert.equal(toasts.length, 1, 'post-sign-in first use must not repeat the notice');
+  assert.equal(lookupCalls, lookupsAfterLogin, 'privacy notice adds no lookup after sign-in');
+});
+
+test('OpenCode V1 privacy notice is a no-op when the host exposes no toast hook (no stdout/stderr writes)', async () => {
+  const plugin = createGeminiAppOpenCodePlugin({
+    env: { GEMINI_OPENCODE_ACCEPT_TERMS: '1' },
+  });
+  const hooks = await plugin({});
+  const providerConfig = await hooks.auth.loader(
+    async () => ({ type: 'oauth', refresh: 'oc-silent-refresh', access: 'oc-silent-access', expires: Date.now() + 3_600_000 }),
+    {},
+  );
+  assert.equal(typeof providerConfig.fetch, 'function');
 });
 
 test('OpenCode auth.loader returns in-process fetch supporting SSE streaming, tool calls, JSON, usage, refresh, and errors', async () => {
@@ -882,6 +958,10 @@ test('OpenCode V2 plugin registers integration, structuredClone-safe provider, a
     const authAttempt = await methods[0].authorize({});
     assert.equal(authAttempt.mode, 'auto');
     assert.match(authAttempt.instructions, /accepts native Gemini Terms of Service/i);
+    assert.match(authAttempt.instructions, /Gemini History/);
+    assert.match(authAttempt.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+    assert.match(authAttempt.instructions, /dedicated Google account/i);
+    assert.match(authAttempt.instructions, /Turn off and delete activity/);
     assert.match(authAttempt.url, /accounts\.google\.com/);
     await authAttempt.submit('http://127.0.0.1:43210/callback?code=v2-code&state=v2');
     const savedCred = await authAttempt.callback;

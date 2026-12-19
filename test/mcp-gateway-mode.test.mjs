@@ -19,7 +19,7 @@ import {
 import { buildGatewayPoolQuotaSummary, formatGatewayPoolQuotaSummary } from '../src/gateway/mcp-core.mjs';
 import { joinGatewayEndpoint, parseGatewayPoolQuotaSummary } from '../extensions/mcp/gateway-client.js';
 import { createMcpToolHandlers } from '../extensions/mcp/tools.js';
-import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
+import { ACCOUNT_APP_I18N, ACCOUNT_APP_LOCALES, renderAccountAppHtml } from '../extensions/mcp/account-app.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -1593,6 +1593,8 @@ test('Dual-review final hardening: OAuth action guard, quota mode-switch race, G
     ['gemini_account_ui_action', { action: 'logout', expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
     ['gemini_account_ui_action', { action: 'accept_terms', confirmed: true, expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
     ['gemini_account_ui_action', { action: 'complete_callback', callback_url: 'http://127.0.0.1/cb' }, { clientSupportsMcpApps: true }],
+    ['gemini_account_ui_action', { action: 'check_history' }, { clientSupportsMcpApps: true }],
+    ['gemini_account_ui_action', { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
   ]) {
     const res = await handlers.callTool(toolName, toolArgs, opts);
     assert.equal(res.isError, true, `${toolName}(${toolArgs.action}) must be rejected in Gateway mode`);
@@ -1706,4 +1708,79 @@ test('buildGatewayPoolQuotaSummary excludes disabled accounts from totals, tiers
   assert.equal(allDisabled.totalAccounts, 0);
   assert.equal(allDisabled.snapshotCount, 0);
   assert.deepEqual(allDisabled.tiers, []);
+});
+
+test('Gateway mode never reads or writes a private Google account’s Gemini History and only points at the Gateway admin', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-gw-history-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const featureSettings = createMcpFeatureSettingsStore({ settingsPath: path.join(tmpDir, 'settings.json'), profile: 'antigravity' });
+  featureSettings.setGatewayConfig({ url: 'http://127.0.0.1:18989', mode: CONNECTION_MODE_GATEWAY });
+
+  const calls = { credential: 0, fetch: 0, update: 0 };
+  const handlers = createMcpToolHandlers({
+    authManager: {
+      status: () => ({
+        signedIn: true,
+        accountEpoch: 2,
+        accountEmail: 'direct-protected@example.com',
+        subscriptionTier: 'pro',
+        subscriptionRpc: 'GetUserStatus',
+      }),
+      getValidCredential: async () => { calls.credential += 1; return { access: 'tok-direct', accountEpoch: 2 }; },
+    },
+    featureSettings,
+    fetchGoogleHistory: async () => { calls.fetch += 1; return true; },
+    updateGoogleHistory: async () => { calls.update += 1; },
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('usage') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('sub') }),
+    decodeUsageInfo: () => ({ usageRows: [] }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    gatewayFetch: async () => new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } }),
+    env: {},
+  });
+  t.after(() => handlers.dispose());
+
+  const app = { clientSupportsMcpApps: true };
+
+  // 1. Both history actions are refused in Gateway mode with admin guidance, without touching Google.
+  const check = await handlers.callTool('gemini_account_ui_action', { action: 'check_history' }, app);
+  assert.equal(check.isError, true);
+  assert.match(check.content[0].text, /GATEWAY_MODE_ACTIVE/);
+  assert.match(check.content[0].text, /Gateway administrator/i);
+  assert.match(check.content[0].text, /Admin Panel/);
+
+  const setRes = await handlers.callTool('gemini_account_ui_action', { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 2 }, app);
+  assert.equal(setRes.isError, true);
+  assert.match(setRes.content[0].text, /GATEWAY_MODE_ACTIVE/);
+  assert.match(setRes.content[0].text, /Gateway administrator/i);
+
+  assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 }, 'Gateway mode must not load Direct credentials or call Google History RPCs');
+  assert.equal(JSON.stringify([check, setRes]).includes('direct-protected@example.com'), false, 'Gateway-mode history results must not leak the preserved Direct account');
+
+  // 2. History state stays empty/unknown in Gateway mode across panel actions.
+  const poll = await handlers.callTool('gemini_account_ui_action', { action: 'poll' }, app);
+  assert.equal(poll.isError, undefined);
+  assert.deepEqual(poll.structuredContent.history, { checked: false, enabled: null, checkedAt: null });
+  assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 });
+
+  // 3. Corrupt settings fail closed for history actions too (no Google access).
+  fs.writeFileSync(path.join(tmpDir, 'settings.json'), '{corrupt', 'utf8');
+  for (const args of [
+    { action: 'check_history' },
+    { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 2 },
+  ]) {
+    const res = await handlers.callTool('gemini_account_ui_action', args, app);
+    assert.equal(res.isError, true, `${args.action} must fail closed on corrupt settings`);
+    assert.match(res.content[0].text, /SETTINGS_CORRUPT/);
+  }
+  assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 });
+
+  // 4. Gateway-mode panel copy points at the Gateway admin in all three locales and ships inside the app resource.
+  const html = renderAccountAppHtml();
+  const gatewayCopy = ACCOUNT_APP_I18N.historyGatewayBody;
+  for (const loc of ACCOUNT_APP_LOCALES) {
+    assert.match(gatewayCopy[loc], /Gateway/, `gateway history copy must name the Gateway (${loc})`);
+    assert.match(gatewayCopy[loc], /Accounts/, `gateway history copy must point at Admin Panel Accounts (${loc})`);
+    assert.ok(html.includes(gatewayCopy[loc]), `gateway history copy must ship in the MCP App resource (${loc})`);
+  }
 });

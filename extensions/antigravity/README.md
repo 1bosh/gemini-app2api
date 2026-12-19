@@ -14,6 +14,17 @@ Single-account, zero-server Antigravity plugin backed by [`mcp-gemini-app`](../m
 - **Automatic Capability Routing (`rules/AGENTS.md`)**: When a Tool Routing switch is **ON**, Antigravity routes that task to your Gemini App quota (`gemini_generate_image` instead of built-in `image-generator`, `gemini_generate_music` for native Lyria 3.5 music generation, `gemini_generate_video` for native Veo MP4/GIF video & image-to-video generation, `gemini_search` instead of `search_web`, `gemini_youtube` for YouTube URLs). Turn any switch **OFF** to hide/block that tool immediately and let Antigravity use its built-in tools. Ask Antigravity to use `gemini-app-worker` anytime for heavy reviews or long-context analysis.
 - **Works in `agy` CLI Too**: In terminal surfaces without HTML panes, call `gemini_account` with `action: "login"` to get a clickable Google OAuth URL (and `gemini_quota` for plain-text quota output), with no shell commands required.
 
+## Chat Privacy & Gemini History
+
+> **Your chats can be saved by Google.** `gemini-neon`, `gemini-helium` and `gemini-carbon` — and any ordinary chat that falls back to them — are **normal Gemini conversations, not temporary chats**. Google may store your prompts, code and tool results in **Gemini History** on the signed-in Google account.
+
+- Prefer a **dedicated Google account** for Antigravity coding work instead of your primary personal account.
+- The **Gemini App Bridge** panel shows this reminder in **EN / 繁體中文 / 简体中文** for new sign-ins and for already signed-in users after an upgrade, and lets you **Check history setting** (`On` / `Off` / `Unknown`, read at most once per 30 seconds, never on every request) and **Turn off / Turn on history** with an explicit click plus a second confirmation. A write needs a check that succeeded for the current account epoch and server instance (otherwise it is refused with `HISTORY_CHECK_REQUIRED`), and success is only shown after a Google read-back matches; a failed or unverifiable change reports `HISTORY_UPDATE_UNCONFIRMED` and is never retried automatically.
+- **Trust boundary:** the history check/write actions are app-only (`_meta.ui.visibility: ["app"]`), which is enforced by the **MCP host**, not cryptographically by this server. Only use Antigravity (or another MCP Apps host) that honours app-only tool visibility, and do not point other MCP clients at this server expecting the model to be unable to call `gemini_account_ui_action`.
+- Turning history off does not delete existing chats, some connected apps may stop working, and Google may still retain data. The setting affects the whole Google account. Gemini **Memory** is a separate Google setting this plugin never changes; manage it inside Gemini itself.
+- The reminder is **UI-only**: it is never added to tool text, tool JSON or MCP `stdio`. On Antigravity surfaces without HTML panes (for example plain `agy` CLI), open [Google Gemini Activity](https://myactivity.google.com/product/gemini) to check or turn the setting off; `npx mcp-gemini-app login` also prints the same reminder on **stderr** in the terminal (stdout stays machine-readable).
+- When this plugin talks to a **Gateway** (`POST /mcp`) instead of Direct OAuth, Gemini History belongs to the Gateway's pool accounts and is never read or changed from this panel. Ask your Gateway administrator to check or turn it off for every account in the Gateway **Admin Panel → Accounts**.
+
 ## Install
 
 Requires **Node.js `>= 22`** and `mcp-gemini-app >= 0.1.17` (for the interactive MCP App panel and `--profile` support).

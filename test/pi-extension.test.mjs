@@ -2532,3 +2532,355 @@ test('pi-gemini-app opt-in thought streaming: default OFF preserves retry, opt-i
   assert.ok(notices.some((n) => /enabled/i.test(n.msg)));
   assert.ok(notices.some((n) => /disabled/i.test(n.msg)));
 });
+
+// =============================================================================
+// Gemini History command (/gemini-history) + history notice (offline synthetic)
+// =============================================================================
+
+function makeHistoryFrame(text = 'reply') {
+  return buildNativeFrame(text, { mode: 3, complete: true });
+}
+
+test('/gemini-history reports ON/OFF/Unknown and only writes after an explicit command plus interactive confirmation', async () => {
+  const commands = new Map();
+  let provider = null;
+  const events = new Map();
+  const notices = [];
+  const stderrChunks = [];
+  const fakeStderr = { isTTY: true, write: (chunk) => { stderrChunks.push(String(chunk)); return true; } };
+  const calls = [];
+  let value = true;
+  let failRead = null;
+  let failWrite = null;
+  let readBackPin;
+  let token = 'history-token';
+
+  registerGeminiAppExtension(
+    {
+      registerProvider: (def) => { provider = def; },
+      registerCommand: (name, def) => { commands.set(name, def); },
+      on: (event, handler) => { events.set(event, handler); },
+    },
+    {
+      createProvider: (def) => def,
+      createAssistantMessageEventStream: () => new MockEventStream(),
+      ...systemHelpers,
+      env: {},
+      stderr: fakeStderr,
+      fetchGoogleHistory: async (tk, opts) => {
+        calls.push(['read', tk, opts?.timeoutMs]);
+        if (failRead) throw failRead;
+        return readBackPin !== undefined ? readBackPin : value;
+      },
+      updateGoogleHistory: async (tk, enabled, opts) => {
+        calls.push(['write', tk, enabled, opts?.timeoutMs]);
+        if (failWrite) throw failWrite;
+        value = enabled;
+      },
+    },
+  );
+
+  assert.ok(provider);
+  assert.ok(commands.has('gemini-history'));
+  const cmd = commands.get('gemini-history');
+
+  const uiCtx = (confirmResult, overrides = {}) => ({
+    hasUI: true,
+    modelRegistry: { getApiKeyForProvider: async (id) => { assert.equal(id, 'gemini-app'); return token; } },
+    ui: {
+      notify: (msg, level) => notices.push({ msg, level }),
+      confirm: async (title, message) => {
+        notices.push({ confirm: { title, message } });
+        return confirmResult;
+      },
+    },
+    ...overrides,
+  });
+
+  // 1. status (no arg and explicit): read-only, ON / OFF / Unknown.
+  await cmd.handler('', uiCtx(false));
+  assert.match(notices.at(-1).msg, /Gemini History: ON/);
+  value = false;
+  await cmd.handler('status', uiCtx(false));
+  assert.match(notices.at(-1).msg, /Gemini History: OFF/);
+  value = null; // absence of the flag is never treated as OFF
+  await cmd.handler('status', uiCtx(false));
+  assert.match(notices.at(-1).msg, /Gemini History: Unknown/);
+  assert.match(notices.at(-1).msg, /absence is not OFF/);
+  assert.deepEqual(calls, [['read', 'history-token', 10000], ['read', 'history-token', 10000], ['read', 'history-token', 10000]]);
+
+  // 2. Unsafe/unknown arguments never touch the account.
+  calls.length = 0;
+  await cmd.handler('yes please', uiCtx(true));
+  assert.match(notices.at(-1).msg, /Usage: \/gemini-history/);
+  assert.deepEqual(calls, []);
+
+  // 3. Non-UI modes (print/json: hasUI false) refuse to change and explain via stderr.
+  await cmd.handler('off', { hasUI: false, ui: { notify: () => { throw new Error('must not notify without UI'); } } });
+  assert.equal(calls.length, 0);
+  assert.match(stderrChunks.at(-1), /was not changed/);
+  assert.match(stderrChunks.at(-1), /no interactive confirmation UI/);
+
+  // 4. hasUI true but no confirm function fails closed as well.
+  await cmd.handler('on', { hasUI: true, ui: { notify: (m) => notices.push({ msg: m }) }, modelRegistry: uiCtx(false).modelRegistry });
+  assert.equal(calls.length, 0);
+  assert.match(notices.at(-1).msg, /was not changed/);
+
+  // 5. Declined confirmation changes nothing and never even resolves credentials.
+  let credentialCalls = 0;
+  const ctx = uiCtx(false);
+  ctx.modelRegistry = { getApiKeyForProvider: async () => { credentialCalls++; return 'history-token'; } };
+  await cmd.handler('off', ctx);
+  assert.equal(calls.length, 0);
+  assert.equal(credentialCalls, 0);
+  const declined = notices.find((n) => n.confirm);
+  assert.match(declined.confirm.title, /Turn Gemini History OFF\?/);
+  assert.match(declined.confirm.message, /signed-in account's Gemini Apps Activity setting/);
+  assert.match(declined.confirm.message, /chat contents are never read/);
+  assert.match(notices.at(-1).msg, /was not changed \(confirmation declined\)/);
+
+  // 6. Confirmed OFF writes the exact boolean, then reads back with the same token for the same account.
+  await cmd.handler('off', uiCtx(true));
+  assert.deepEqual(calls, [['write', 'history-token', false, 10000], ['read', 'history-token', 10000]]);
+  assert.match(notices.at(-1).msg, /Gemini History: OFF \(confirmed by read-back\)/);
+  assert.equal(value, false);
+
+  // 7. Read-back disagreement (stale OFF or absent flag) is reported as unconfirmed: exactly one
+  // write, no retry, and never reported as success.
+  for (const [requested, stale] of [['on', false], ['on', null], ['off', true]]) {
+    calls.length = 0;
+    value = stale === null ? null : !stale;
+    readBackPin = stale; // read back what Google still reports instead of the requested value
+    await cmd.handler(requested, uiCtx(true));
+    assert.deepEqual(calls, [['write', 'history-token', requested === 'on', 10000], ['read', 'history-token', 10000]]);
+    assert.equal(notices.at(-1).level, 'error');
+    const readLabel = stale === null ? 'Unknown' : stale ? 'ON' : 'OFF';
+    assert.match(
+      notices.at(-1).msg,
+      new RegExp(`read-back did not confirm ${requested.toUpperCase()} \\(read ${readLabel}\\)`),
+    );
+    assert.match(notices.at(-1).msg, /Nothing is retried/);
+  }
+  readBackPin = undefined;
+  value = false;
+  calls.length = 0;
+  await cmd.handler('on', uiCtx(true));
+  assert.deepEqual(calls, [['write', 'history-token', true, 10000], ['read', 'history-token', 10000]]);
+  assert.match(notices.at(-1).msg, /Gemini History: ON \(confirmed by read-back\)/);
+  assert.equal(value, true);
+
+  // 8. Write failure surfaces only a safe code, never the upstream message, and never retries.
+  calls.length = 0;
+  failWrite = Object.assign(new Error('PRIVATE_UPSTREAM_SECRET'), { code: 'SUBSCRIPTION_TIMEOUT' });
+  await cmd.handler('off', uiCtx(true));
+  assert.equal(calls.filter((c) => c[0] === 'write').length, 1);
+  assert.equal(calls.filter((c) => c[0] === 'read').length, 0);
+  assert.equal(notices.at(-1).level, 'error');
+  assert.match(notices.at(-1).msg, /SUBSCRIPTION_TIMEOUT/);
+  assert.match(notices.at(-1).msg, /nothing is retried/);
+  assert.doesNotMatch(notices.at(-1).msg, /PRIVATE_UPSTREAM_SECRET/);
+  failWrite = null;
+
+  // 9. Read failures in status report Unknown without leaking upstream details.
+  failRead = Object.assign(new Error('PRIVATE_UPSTREAM_SECRET'), { code: 'INVALID_HISTORY_PREFERENCE' });
+  await cmd.handler('status', uiCtx(false));
+  assert.match(notices.at(-1).msg, /Gemini History: Unknown/);
+  assert.match(notices.at(-1).msg, /INVALID_HISTORY_PREFERENCE/);
+  assert.doesNotMatch(notices.at(-1).msg, /PRIVATE_UPSTREAM_SECRET/);
+  failRead = null;
+
+  // 10. Missing token: no calls at all.
+  calls.length = 0;
+  token = null;
+  await cmd.handler('status', uiCtx(true));
+  assert.match(notices.at(-1).msg, /No active Gemini App token/);
+  assert.deepEqual(calls, []);
+});
+
+test('pi-gemini-app announces the Gemini History notice once on the first history-persisting turn, without polluting model text', async () => {
+  const events = new Map();
+  const notices = [];
+  const stderrChunks = [];
+  const fakeStderr = { isTTY: true, write: (chunk) => { stderrChunks.push(String(chunk)); return true; } };
+  let providerConfig = null;
+  const commands = new Map();
+
+  const register = (overrides = {}) =>
+    registerGeminiAppExtension(
+      {
+        registerProvider: (_id, cfg) => { providerConfig = cfg; },
+        registerCommand: (name, def) => { commands.set(name, def); },
+        on: (event, handler) => { events.set(event, handler); },
+      },
+      {
+        createAssistantMessageEventStream: () => new MockEventStream(),
+        ...systemHelpers,
+        env: {},
+        stderr: fakeStderr,
+        openTurn: (_token, config) => ({
+          cancel() {},
+          events: (async function* () {
+            const mode = config?.modeCategory ?? 6;
+            yield { type: 'frame', bytes: buildNativeFrame('clean model text', { mode, complete: true }) };
+            yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          })(),
+        }),
+        ...overrides,
+      },
+    );
+
+  const runTurn = async (modelId) => {
+    const model = providerConfig.models.find((item) => item.id === modelId);
+    assert.ok(model, `model ${modelId} must be registered`);
+    const context = { messages: [{ role: 'user', content: 'hello', timestamp: 1 }] };
+    return await providerConfig.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  };
+
+  register();
+  assert.ok(events.has('session_start'), 'hint needs a host-provided session context');
+  const uiCtx = {
+    hasUI: true,
+    ui: { notify: (msg, level) => notices.push({ msg, level }) },
+    modelRegistry: { getApiKeyForProvider: async () => 'fixture-token' },
+  };
+  await events.get('session_start')({ type: 'session_start', reason: 'startup' }, uiCtx);
+  assert.deepEqual(notices, [], 'no notice before any history-persisting turn');
+
+  // Auto-equivalent (temporary chat) turns never trigger the notice.
+  for (const id of ['gemini-auto', 'gemini-flash-lite']) {
+    const message = await runTurn(id);
+    assert.equal(message.stopReason, 'stop');
+  }
+  assert.deepEqual(notices, []);
+
+  // First explicit-mode turn announces once; model text stays untouched.
+  const first = await runTurn('gemini-neon');
+  assert.equal(first.stopReason, 'stop');
+  assert.deepEqual(first.content, [{ type: 'text', text: 'clean model text' }]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].level, 'warning');
+  assert.match(notices[0].msg, /Gemini History/);
+  assert.match(notices[0].msg, /gemini-neon, gemini-helium or gemini-carbon/);
+  assert.match(notices[0].msg, /dedicated account/);
+  assert.match(notices[0].msg, /\/gemini-history off/);
+  assert.deepEqual(stderrChunks, [], 'interactive UI mode never writes stderr');
+
+  // No repeat reminder on later turns in the same process.
+  await runTurn('gemini-carbon');
+  await runTurn('gemini-helium');
+  assert.equal(notices.length, 1);
+
+  // Non-UI host (print/json: hasUI === false) receives the notice on stderr once.
+  register();
+  notices.length = 0;
+  stderrChunks.length = 0;
+  await events.get('session_start')({ type: 'session_start', reason: 'startup' }, { hasUI: false, ui: { notify: () => { throw new Error('must not notify'); } } });
+  await runTurn('gemini-helium');
+  await runTurn('gemini-neon');
+  assert.equal(stderrChunks.length, 1);
+  assert.match(stderrChunks[0], /Gemini History/);
+  assert.equal(notices.length, 0);
+
+  // Host without a session context (no known UI): the notice is skipped rather than guessed.
+  register();
+  events.clear();
+  notices.length = 0;
+  stderrChunks.length = 0;
+  await runTurn('gemini-neon');
+  assert.deepEqual(notices, []);
+  assert.deepEqual(stderrChunks, []);
+
+  // Hosts without pi.on still stream normally.
+  providerConfig = null;
+  registerGeminiAppExtension(
+    { registerProvider: (_id, cfg) => { providerConfig = cfg; }, registerCommand: () => {} },
+    {
+      createAssistantMessageEventStream: () => new MockEventStream(),
+      ...systemHelpers,
+      env: {},
+      stderr: fakeStderr,
+      openTurn: () => ({
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeHistoryFrame('no-event-host reply') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      }),
+    },
+  );
+  const hostless = await runTurn('gemini-neon');
+  assert.deepEqual(hostless.content, [{ type: 'text', text: 'no-event-host reply' }]);
+});
+
+test('pi-gemini-app announces the Gemini History notice once on createProvider hosts too', async () => {
+  const notices = [];
+  const events = new Map();
+  let provider = null;
+  const fakeStderr = { isTTY: true, write: () => true };
+  registerGeminiAppExtension(
+    {
+      registerProvider: (def) => { provider = def; },
+      registerCommand: () => {},
+      on: (event, handler) => { events.set(event, handler); },
+    },
+    {
+      createProvider: (def) => def,
+      createAssistantMessageEventStream: () => new MockEventStream(),
+      ...systemHelpers,
+      env: {},
+      stderr: fakeStderr,
+      openTurn: () => ({
+        cancel() {},
+        events: (async function* () {
+          yield { type: 'frame', bytes: makeHistoryFrame('provider host reply') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      }),
+    },
+  );
+  assert.ok(provider.api.streamSimple);
+  await events.get('session_start')({ type: 'session_start', reason: 'startup' }, {
+    hasUI: true,
+    ui: { notify: (msg, level) => notices.push({ msg, level }) },
+  });
+  const model = provider.models.find((item) => item.id === 'gemini-neon');
+  const context = { messages: [{ role: 'user', content: 'hello', timestamp: 1 }] };
+  const first = await provider.api.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  assert.deepEqual(first.content, [{ type: 'text', text: 'provider host reply' }]);
+  const second = await provider.api.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  assert.equal(second.stopReason, 'stop');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].msg, /Gemini History/);
+});
+
+test('auth.login emits the Gemini History notice once as login progress', async () => {
+  const notifications = [];
+  const auth = createGeminiOAuthAuth({
+    defaultProfile: TEST_PROFILE,
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.example.test/auth',
+      done: Promise.resolve({ refreshToken: 'ref-hint', expiresInSeconds: 3600 }),
+      close() {},
+      completeCallbackUrl: async () => ({}),
+    }),
+    refreshNativeCredential: async () => ({
+      accessToken: 'scoped-hint-token',
+      refreshToken: null,
+      expiresInSeconds: 3600,
+    }),
+    acceptGoogleMainTerms: async () => ({ status: 'accepted' }),
+    fetchGoogleSubscription: async () => ({ payload: v(21, 2) }),
+  });
+  const cred = await auth.login({
+    signal: new AbortController().signal,
+    notify: (event) => notifications.push(event),
+  });
+  assert.equal(cred.access, 'scoped-hint-token');
+  const hintMessages = notifications.filter((e) => e.type === 'progress' && /Gemini History/.test(e.message));
+  assert.equal(hintMessages.length, 1);
+  assert.match(hintMessages[0].message, /gemini-neon, gemini-helium or gemini-carbon/);
+  assert.match(hintMessages[0].message, /dedicated account/);
+  assert.match(hintMessages[0].message, /\/gemini-history off/);
+  // Progress messages are the only channel: no stdout writes happen during login.
+  assert.equal(notifications.every((e) => typeof e.type === 'string'), true);
+});

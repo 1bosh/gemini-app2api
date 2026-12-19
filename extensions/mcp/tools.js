@@ -35,7 +35,11 @@ import {
 } from '../../src/image-input.mjs';
 import { createImageBlobCache } from '../../src/gateway/image-upload.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
-import { fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
+import {
+  fetchGoogleSubscription as defaultFetchGoogleSubscription,
+  fetchGoogleHistory as defaultFetchGoogleHistory,
+  updateGoogleHistory as defaultUpdateGoogleHistory,
+} from '../../src/gateway/subscription-transport.mjs';
 import { decodeUsageInfo as defaultDecodeUsageInfo, sortQuotaUsageRows } from '../../src/gateway/quota.mjs';
 import {
   decodeSubscription as defaultDecodeSubscription,
@@ -80,6 +84,15 @@ import { createGatewayClient } from './gateway-client.js';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
+// Gemini chat history: bounded, user-initiated reads/writes only. Never auto-queried,
+// never retried automatically, and never persisted to disk.
+// src/gateway/native-unary.mjs rejects a single account RPC above 15s, so every call
+// stays inside that cap; 30s is only the combined write + read-back deadline.
+const HISTORY_RPC_TIMEOUT_MS = 15_000;
+const HISTORY_CHECK_THROTTLE_MS = 30_000;
+const HISTORY_CHECK_DEADLINE_MS = 15_000;
+const HISTORY_UPDATE_DEADLINE_MS = 30_000;
+const GOOGLE_HISTORY_ACTIVITY_URL = 'https://myactivity.google.com/product/gemini';
 
 const ACCOUNT_UI_META = Object.freeze({
   ui: { resourceUri: ACCOUNT_APP_URI },
@@ -170,6 +183,8 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
               'save_gateway_config',
               'test_gateway_connection',
               'clear_gateway_config',
+              'check_history',
+              'set_history',
             ],
           },
           accept_terms: { type: 'boolean' },
@@ -183,6 +198,14 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
             enum: FEATURE_DEFINITIONS.map((f) => f.id),
           },
           enabled: { type: 'boolean' },
+          history_enabled: {
+            type: 'boolean',
+            description: 'Target Gemini chat history setting for action="set_history". Requires confirmed=true, expected_account_epoch, expected_server_instance_id, and expected_history_enabled matching a verified check for the current account.',
+          },
+          expected_history_enabled: {
+            type: 'boolean',
+            description: 'Observed Gemini chat history state the user is acting on (must match the last verified check for this account).',
+          },
           model: gatewayMode
             ? { type: 'string' }
             : {
@@ -754,9 +777,12 @@ export function createMcpToolHandlers({
   deleteConversation,
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
+  fetchGoogleHistory,
+  updateGoogleHistory,
   decodeUsageInfo = defaultDecodeUsageInfo,
   decodeSubscription = defaultDecodeSubscription,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  now = Date.now,
   enableYoutube = false,
   featureSettings,
   gatewayFetch,
@@ -764,6 +790,12 @@ export function createMcpToolHandlers({
   const youtubeEnabled = enableYoutube === true;
   const usageFetch = fetchGoogleUsageInfo || defaultFetchGoogleUsageInfo;
   const subFetch = fetchGoogleSubscription || (fetchGoogleUsageInfo ? null : defaultFetchGoogleSubscription);
+  const historyFetch = fetchGoogleHistory || defaultFetchGoogleHistory;
+  const historyUpdate = updateGoogleHistory || defaultUpdateGoogleHistory;
+  // Gemini History snapshot lives in memory only, scoped to one Direct account epoch.
+  let historySnapshot = null; // { accountEpoch, enabled: boolean|null, checkedAt: string }
+  let historyBusy = false;
+  let historyAttempt = null; // { accountEpoch, at } — throttles repeat Google reads
   const gatewayClient = createGatewayClient({ fetchImpl: gatewayFetch || fetch });
   const serverInstanceId = crypto.randomBytes(8).toString('hex');
   let accountStateSeq = 0;
@@ -2348,7 +2380,304 @@ export function createMcpToolHandlers({
     };
   }
 
-  async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
+  // ---- Gemini chat history (Direct OAuth only, app-UI-only boundary) ----
+  // The panel never reads or changes a Google account in Gateway mode, never queries
+  // history on ordinary requests, and never stores the setting on disk.
+  function historyStatusSnapshot() {
+    const settingsState = settingsStore.readState();
+    if (settingsState.corrupt || settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      return { checked: false, enabled: null, checkedAt: null };
+    }
+    const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
+    if (!st.signedIn) return { checked: false, enabled: null, checkedAt: null };
+    const epoch = Number.isSafeInteger(st.accountEpoch) ? st.accountEpoch : 0;
+    if (!historySnapshot || historySnapshot.accountEpoch !== epoch) {
+      return { checked: false, enabled: null, checkedAt: null };
+    }
+    return { checked: true, enabled: historySnapshot.enabled, checkedAt: historySnapshot.checkedAt };
+  }
+
+  function historyAccountEpoch() {
+    const st = typeof authManager.status === 'function' ? authManager.status({ includeLoginUrl: false }) : { signedIn: false };
+    return {
+      st,
+      epochKnown: Number.isSafeInteger(st?.accountEpoch),
+      epoch: Number.isSafeInteger(st?.accountEpoch) ? st.accountEpoch : 0,
+    };
+  }
+
+  function historyDirectRouteActive() {
+    const state = settingsStore.readState();
+    return !state.corrupt && state.connectionMode !== CONNECTION_MODE_GATEWAY;
+  }
+
+  function historyStopSignal(kind, signal) {
+    const deadline = AbortSignal.timeout(kind === 'set' ? HISTORY_UPDATE_DEADLINE_MS : HISTORY_CHECK_DEADLINE_MS);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  }
+
+  function gatewayHistoryResult(settingsState = settingsStore.readState()) {
+    const msg = `Gemini chat history for Gateway pool accounts is managed by your Gateway administrator in the Gateway Admin Panel → Accounts. While Gateway connection mode is active this panel does not read or change any Google account.`;
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[GATEWAY_MODE_ACTIVE] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  function historyBusyResult(settingsState) {
+    const msg = 'Another Gemini chat history request is still running. Wait for it to finish, then check the current setting again.';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[PREFERENCE_BUSY] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  function historyAccountChangedResult(message, settingsState) {
+    const msg = message || 'Active Google account or connection route changed. Review the signed-in account, then check the Gemini chat history setting again before making changes.';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[OAUTH_ACCOUNT_CHANGED] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  function historyUnconfirmedResult(message, settingsState) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[HISTORY_UPDATE_UNCONFIRMED] ${message}` }],
+      _meta: { retryable: false },
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: message }),
+    };
+  }
+
+  function historyCheckRequiredResult(settingsState) {
+    const msg = 'No verified Gemini chat history snapshot exists for the current account. Click "Check history setting" first, then confirm the change again.';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `[HISTORY_CHECK_REQUIRED] ${msg}` }],
+      structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+    };
+  }
+
+  function historyFailure(err, prefix, signal, stop) {
+    const cancelled = signal?.aborted === true;
+    const timedOut = !cancelled && stop?.aborted === true;
+    if (prefix === 'HISTORY_CHECK') {
+      if (cancelled) return Object.assign(new Error('Gemini chat history check was cancelled.'), { code: 'HISTORY_CHECK_CANCELLED', status: 499 });
+      if (timedOut) return Object.assign(new Error('Google did not answer the Gemini chat history check in time. Check again later.'), { code: 'HISTORY_CHECK_TIMEOUT', status: 504 });
+      return Object.assign(new Error('Google did not return the Gemini chat history setting. Check again later.'), { code: 'HISTORY_CHECK_FAILED', status: 502 });
+    }
+    if (cancelled) return Object.assign(new Error('Gemini chat history update was cancelled.'), { code: 'HISTORY_UPDATE_CANCELLED', status: 499 });
+    if (timedOut) return Object.assign(new Error('Google did not answer the Gemini chat history update in time. Check the current setting before trying again.'), { code: 'HISTORY_UPDATE_TIMEOUT', status: 504 });
+    return Object.assign(new Error('Google rejected the Gemini chat history update. Check the current setting before trying again.'), { code: 'HISTORY_UPDATE_FAILED', status: 502 });
+  }
+
+  async function handleHistoryCheck({ signal } = {}) {
+    const settingsState = settingsStore.readState();
+    if (!settingsState.corrupt && settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      return gatewayHistoryResult(settingsState);
+    }
+    assertDirectAccountActionAllowed('check_history');
+    const { st, epoch, epochKnown } = historyAccountEpoch();
+    if (!st.signedIn) {
+      const msg = 'Not signed in to Google Gemini, so the Gemini chat history setting cannot be checked.';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `[MCP_AUTH_REQUIRED] ${msg}` }],
+        structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
+      };
+    }
+    if (historyBusy) return historyBusyResult(settingsState);
+    const nowMs = now();
+    const withinThrottle = Boolean(
+      historyAttempt && historyAttempt.accountEpoch === epoch && nowMs - historyAttempt.at < HISTORY_CHECK_THROTTLE_MS,
+    );
+    if (withinThrottle) {
+      const cached = Boolean(historySnapshot && historySnapshot.accountEpoch === epoch);
+      const notice = cached
+        ? 'Showing the Gemini chat history status checked moments ago. Wait 30 seconds before querying Google again.'
+        : 'A Gemini chat history check was attempted moments ago. Wait 30 seconds before querying Google again.';
+      return {
+        content: [{ type: 'text', text: notice }],
+        structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, notice, noticeKind: 'info' }),
+      };
+    }
+    historyBusy = true;
+    historyAttempt = { accountEpoch: epoch, at: nowMs };
+    try {
+      const cred = await authManager.getValidCredential({ signal, ...(epochKnown ? { expectedAccountEpoch: epoch } : {}) });
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gemini chat history check was cancelled.'), { code: 'HISTORY_CHECK_CANCELLED', status: 499 });
+      }
+      const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && epochKnown && cred.accountEpoch !== epoch;
+      const before = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || (before.epochKnown && before.epoch !== epoch)) {
+        historySnapshot = null;
+        return historyAccountChangedResult(null, settingsStore.readState());
+      }
+      const stop = historyStopSignal('check', signal);
+      let enabled;
+      try {
+        enabled = await historyFetch(cred.access, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+      } catch (err) {
+        throw historyFailure(err, 'HISTORY_CHECK', signal, stop);
+      }
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gemini chat history check was cancelled.'), { code: 'HISTORY_CHECK_CANCELLED', status: 499 });
+      }
+      const after = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || (after.epochKnown && after.epoch !== epoch)) {
+        historySnapshot = null;
+        return historyAccountChangedResult(
+          'Active Google account or connection route changed while checking the Gemini chat history setting. Check the current account again.',
+          settingsStore.readState(),
+        );
+      }
+      const normalized = typeof enabled === 'boolean' ? enabled : null;
+      historySnapshot = { accountEpoch: epoch, enabled: normalized, checkedAt: new Date(now()).toISOString() };
+      const text = normalized === true
+        ? 'Gemini chat history is ON for the signed-in Google account.'
+        : normalized === false
+          ? 'Gemini chat history is OFF for the signed-in Google account.'
+          : 'Gemini chat history setting is unknown: Google did not report a saved preference for this account.';
+      return {
+        content: [{ type: 'text', text }],
+        structuredContent: buildAccountStructuredState({
+          settingsState: settingsStore.readState(),
+          includeLoginUrl: false,
+          notice: text,
+          noticeKind: normalized === false ? 'ok' : 'info',
+        }),
+      };
+    } finally {
+      historyBusy = false;
+    }
+  }
+
+  async function handleHistorySet(args = {}, { signal } = {}) {
+    const settingsState = settingsStore.readState();
+    if (!settingsState.corrupt && settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
+      return gatewayHistoryResult(settingsState);
+    }
+    assertDirectAccountActionAllowed('set_history');
+    if (args?.confirmed !== true) {
+      throw Object.assign(
+        new Error('Explicit user confirmation (`confirmed: true`) is required to change the Gemini chat history setting.'),
+        { code: 'CONFIRMATION_REQUIRED' },
+      );
+    }
+    const desired = args?.history_enabled;
+    if (typeof desired !== 'boolean') {
+      throw Object.assign(new Error('Invalid `history_enabled` value; expected true or false.'), { code: 'INVALID_HISTORY_SETTING' });
+    }
+    const expectedEpoch = args?.expected_account_epoch;
+    if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) {
+      throw Object.assign(
+        new Error('Expected account snapshot (`expected_account_epoch`) is required to change the Gemini chat history setting.'),
+        { code: 'INVALID_ACCOUNT_SNAPSHOT' },
+      );
+    }
+    const instanceId = args?.expected_server_instance_id;
+    if (typeof instanceId !== 'string' || !instanceId) {
+      throw Object.assign(
+        new Error('Expected server instance (`expected_server_instance_id`) is required to change the Gemini chat history setting.'),
+        { code: 'INVALID_ACCOUNT_SNAPSHOT' },
+      );
+    }
+    if (instanceId !== serverInstanceId) {
+      return historyAccountChangedResult(
+        'MCP server reconnected since this panel loaded. Review the active account and confirm the Gemini chat history change again if needed.',
+        settingsStore.readState(),
+      );
+    }
+    const observedBefore = args?.expected_history_enabled;
+    if (typeof observedBefore !== 'boolean') {
+      throw Object.assign(
+        new Error('Observed Gemini chat history state (`expected_history_enabled`) is required to change the setting.'),
+        { code: 'INVALID_ACCOUNT_SNAPSHOT' },
+      );
+    }
+    const { st, epochKnown } = historyAccountEpoch();
+    if (!st.signedIn || (epochKnown && st.accountEpoch !== expectedEpoch)) {
+      return historyAccountChangedResult(null, settingsStore.readState());
+    }
+    // A write is only possible against a setting that was successfully read for THIS
+    // account epoch and server instance, and that still matches what the user saw.
+    if (
+      !historySnapshot ||
+      historySnapshot.accountEpoch !== expectedEpoch ||
+      typeof historySnapshot.enabled !== 'boolean' ||
+      historySnapshot.enabled !== observedBefore
+    ) {
+      return historyCheckRequiredResult(settingsStore.readState());
+    }
+    if (historyBusy) return historyBusyResult(settingsStore.readState());
+    historyBusy = true;
+    historyAttempt = { accountEpoch: expectedEpoch, at: now() };
+    try {
+      const cred = await authManager.getValidCredential({ signal, expectedAccountEpoch: expectedEpoch });
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gemini chat history update was cancelled.'), { code: 'HISTORY_UPDATE_CANCELLED', status: 499 });
+      }
+      const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && cred.accountEpoch !== expectedEpoch;
+      const before = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || !before.epochKnown || before.epoch !== expectedEpoch) {
+        return historyAccountChangedResult(
+          'Active Google account or connection route changed before the Gemini chat history change was sent. Review the account and confirm again.',
+          settingsStore.readState(),
+        );
+      }
+      const stop = historyStopSignal('set', signal);
+      let readBack;
+      try {
+        // Only the single explicit setter writes; nothing is retried automatically.
+        await historyUpdate(cred.access, desired, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+        readBack = await historyFetch(cred.access, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+      } catch {
+        // After dispatch, a timeout, cancellation or error cannot prove Google did not apply it.
+        historySnapshot = null;
+        return historyUnconfirmedResult(
+          `The Gemini chat history change could not be verified${signal?.aborted ? ' (request cancelled)' : ''}. Check Google Gemini Activity (${GOOGLE_HISTORY_ACTIVITY_URL}) before trying again; this panel never retries automatically.`,
+          settingsStore.readState(),
+        );
+      }
+      if (readBack !== desired) {
+        historySnapshot = null;
+        return historyUnconfirmedResult(
+          `Google did not report the requested Gemini chat history setting when checked back. Check Google Gemini Activity (${GOOGLE_HISTORY_ACTIVITY_URL}) before trying again; this panel never retries automatically.`,
+          settingsStore.readState(),
+        );
+      }
+      const after = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || !after.epochKnown || after.epoch !== expectedEpoch) {
+        historySnapshot = null;
+        return historyUnconfirmedResult(
+          `Active Google account or connection route changed while the Gemini chat history change was being verified. Check Google Gemini Activity (${GOOGLE_HISTORY_ACTIVITY_URL}) before trying again.`,
+          settingsStore.readState(),
+        );
+      }
+      historySnapshot = { accountEpoch: expectedEpoch, enabled: desired, checkedAt: new Date(now()).toISOString() };
+      historyAttempt = { accountEpoch: expectedEpoch, at: now() };
+      const text = desired
+        ? 'Gemini chat history turned on for the signed-in Google account (verified by read-back).'
+        : 'Gemini chat history turned off for the signed-in Google account (verified by read-back). Existing chats were not deleted.';
+      return {
+        content: [{ type: 'text', text }],
+        structuredContent: buildAccountStructuredState({
+          settingsState: settingsStore.readState(),
+          includeLoginUrl: false,
+          notice: text,
+          noticeKind: 'ok',
+        }),
+      };
+    } finally {
+      historyBusy = false;
+    }
+  }
+
+  async function runAccountUiAction(args = {}, { signal } = {}) {
     const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : '';
     if (![
       'poll',
@@ -2365,9 +2694,13 @@ export function createMcpToolHandlers({
       'save_gateway_config',
       'test_gateway_connection',
       'clear_gateway_config',
+      'check_history',
+      'set_history',
     ].includes(action)) {
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
     }
+    if (action === 'check_history') return await handleHistoryCheck({ signal });
+    if (action === 'set_history') return await handleHistorySet(args, { signal });
     if (action === 'set_connection_mode') {
       const beforeSig = enabledToolsSignature();
       const mode = typeof args?.connection_mode === 'string' ? args.connection_mode.trim() : '';
@@ -2759,6 +3092,23 @@ export function createMcpToolHandlers({
       ],
       structuredContent,
     };
+  }
+
+  // App-only boundary: every `gemini_account_ui_action` result carries the in-memory
+  // Gemini History snapshot for the panel UI. Ordinary model-callable tools
+  // (`gemini_account`, `gemini_quota`, generation tools) never include it.
+  async function handleGeminiAccountUiAction(args = {}, { signal } = {}) {
+    const result = await runAccountUiAction(args, { signal });
+    if (
+      result &&
+      typeof result === 'object' &&
+      result.structuredContent &&
+      typeof result.structuredContent === 'object' &&
+      !Object.hasOwn(result.structuredContent, 'history')
+    ) {
+      result.structuredContent = { ...result.structuredContent, history: historyStatusSnapshot() };
+    }
+    return result;
   }
 
   function featureDisabledResult(toolName) {

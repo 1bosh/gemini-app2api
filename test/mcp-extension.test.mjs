@@ -12,7 +12,7 @@ import { createMcpAuthManager, writeStoredCredential } from '../extensions/mcp/a
 import { createMcpFeatureSettingsStore } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers, MCP_TOOL_DEFINITIONS } from '../extensions/mcp/tools.js';
 import { createMcpServer } from '../extensions/mcp/server.js';
-import { runMcpCli } from '../extensions/mcp/cli.js';
+import { runMcpCli, LOGIN_CHAT_PRIVACY_NOTICE } from '../extensions/mcp/cli.js';
 import {
   ACCOUNT_APP_I18N,
   ACCOUNT_APP_LOCALES,
@@ -710,6 +710,53 @@ test('MCP CLI login validates flags strictly so malformed opt-out flags fail clo
     assert.match(res.err, /Unknown argument for `login`/);
   }
   assert.equal(calls.length, 3, 'invalid or conflicting login flags must never invoke auth.login');
+});
+
+test('MCP CLI chat-privacy reminder goes to stderr only, keeping stdout machine-readable (pipeline/JSON safe)', async () => {
+  const run = async (argv, authManager, env = {}) => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let out = '', err = '';
+    stdout.on('data', (c) => { out += c.toString('utf8'); });
+    stderr.on('data', (c) => { err += c.toString('utf8'); });
+    const code = await runMcpCli(argv, { stdout, stderr, env, authManager });
+    return { code, out, err };
+  };
+
+  // 1. login: reminder on stderr, stdout keeps exactly the one signed-in line.
+  const loginAuth = {
+    login: async () => ({ subscriptionTier: 'pro', accountEmail: 'dev@example.com', authPath: '/tmp/auth.json' }),
+  };
+  const login = await run(['login'], loginAuth);
+  assert.equal(login.code, 0);
+  assert.equal(login.out.split('\n').filter(Boolean).length, 1, 'stdout must stay a single machine-readable line');
+  assert.match(login.out, /^Signed in to Google Gemini.*Credentials saved to \/tmp\/auth\.json\n$/);
+  for (const needle of ['Chat privacy', '私隱提醒', '隐私提醒', 'myactivity.google.com', 'Neon / Helium / Carbon']) {
+    assert.equal(login.out.includes(needle), false, `stdout must not contain the reminder (${needle})`);
+  }
+  // Full trilingual notice is delivered on stderr, byte-identical to the exported constant.
+  assert.ok(login.err.endsWith(LOGIN_CHAT_PRIVACY_NOTICE), 'login reminder must be written to stderr');
+  assert.match(login.err, /Neon \/ Helium \/ Carbon/);
+  assert.match(login.err, /dedicated Google account/);
+  assert.match(login.err, /私隱提醒：Neon \/ Helium \/ Carbon/);
+  assert.match(login.err, /隐私提醒：Neon \/ Helium \/ Carbon/);
+  assert.match(login.err, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.equal(LOGIN_CHAT_PRIVACY_NOTICE.includes('dev@example.com'), false, 'reminder must never embed the account email');
+
+  // 2. `login --remote` behaves identically.
+  const remote = await run(['login', '--remote', '--no-accept-terms'], loginAuth);
+  assert.equal(remote.code, 0);
+  assert.equal(remote.out.split('\n').filter(Boolean).length, 1);
+  assert.equal(remote.out.includes('Chat privacy'), false);
+  assert.ok(remote.err.includes(LOGIN_CHAT_PRIVACY_NOTICE));
+
+  // 3. `status` keeps stdout as pure JSON (no reminder injected).
+  const statusAuth = { status: () => ({ signedIn: true, mode: 'direct', accountEmail: 'dev@example.com' }) };
+  const status = await run(['status'], statusAuth);
+  assert.equal(status.code, 0);
+  assert.deepEqual(JSON.parse(status.out), { signedIn: true, mode: 'direct', accountEmail: 'dev@example.com' });
+  assert.equal(status.err, '', 'status must not print any reminder to stderr');
+  assert.equal(status.out.includes('Chat privacy'), false);
 });
 
 test('MCP gemini_quota retries GetUserStatus once on SUBSCRIPTION_AUTH_REJECTED and auth refresh drops un-provenanced legacy tier on outage', async (t) => {
@@ -2975,4 +3022,585 @@ test('ask_gemini defers thinking validation until the effective model is known: 
   const neon = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'gemini-neon', thinking_level: 3 });
   assert.equal(neon.isError, true);
   assert.match(neon.content?.[0]?.text ?? '', /Invalid `thinking_level`/);
+});
+
+test('MCP Gemini History Direct-OAuth flow: bounded check/throttle, verified-snapshot confirmed write, read-back verification, epoch/route guards, no auto-retry, no model-visible leakage', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-history-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  const featureSettings = createMcpFeatureSettingsStore({ settingsPath, profile: 'antigravity' });
+
+  let epoch = 4;
+  let signedIn = true;
+  let credentialCalls = 0;
+  let credentialEpochMismatch = false;
+  let fakeNow = Date.parse('2026-12-13T20:00:00Z');
+  const advance = (ms) => { fakeNow += ms; };
+  const google = {
+    checked: 0,
+    updated: [],
+    fetchTimeouts: [],
+    updateTimeouts: [],
+    current: true,
+    pendingReadBack: undefined,
+    pendingReadBackError: null,
+    onUpdate: null,
+  };
+
+  const authManager = {
+    status: () => ({
+      signedIn,
+      accountEpoch: epoch,
+      accountEmail: 'history-test@example.com',
+      subscriptionTier: 'pro',
+      subscriptionRpc: 'GetUserStatus',
+      termsAccepted: true,
+    }),
+    getValidCredential: async ({ expectedAccountEpoch } = {}) => {
+      credentialCalls++;
+      if (credentialEpochMismatch) throw Object.assign(new Error('Google Gemini account changed before retry; aborting to prevent cross-account replay.'), { code: 'OAUTH_ACCOUNT_CHANGED' });
+      if (expectedAccountEpoch !== undefined && expectedAccountEpoch !== epoch) {
+        throw Object.assign(new Error('Google Gemini account changed before retry; aborting to prevent cross-account replay.'), { code: 'OAUTH_ACCOUNT_CHANGED' });
+      }
+      return { access: 'tok-history', accountEpoch: epoch };
+    },
+    ensureAccountEmail: async () => null,
+    recordVerifiedSubscription: () => true,
+  };
+
+  const handlers = createMcpToolHandlers({
+    authManager,
+    featureSettings,
+    now: () => fakeNow,
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('usage') }),
+    fetchGoogleSubscription: async () => ({ payload: Buffer.from('sub') }),
+    decodeUsageInfo: () => ({ usageRows: [] }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    fetchGoogleHistory: async (accessToken, options) => {
+      assert.equal(accessToken, 'tok-history');
+      google.checked++;
+      google.fetchTimeouts.push(options?.timeoutMs);
+      if (google.pendingReadBackError) {
+        const err = google.pendingReadBackError;
+        google.pendingReadBackError = null;
+        throw err;
+      }
+      if (google.pendingReadBack !== undefined) {
+        const next = google.pendingReadBack;
+        google.pendingReadBack = undefined;
+        return next;
+      }
+      return google.current;
+    },
+    updateGoogleHistory: async (accessToken, enabled, options) => {
+      assert.equal(accessToken, 'tok-history');
+      google.updated.push(enabled);
+      google.updateTimeouts.push(options?.timeoutMs);
+      if (google.onUpdate) await google.onUpdate(enabled);
+      google.current = enabled;
+    },
+  });
+  t.after(() => handlers.dispose());
+
+  const ui = { clientSupportsMcpApps: true };
+  const uiCall = (args) => handlers.callTool('gemini_account_ui_action', args, ui);
+  const SERVER_ID = (await uiCall({ action: 'poll' })).structuredContent.serverInstanceId;
+  assert.equal(typeof SERVER_ID, 'string');
+  assert.ok(SERVER_ID.length > 0);
+  const setHistory = (desired, observed, extra = {}) => uiCall({
+    action: 'set_history',
+    history_enabled: desired,
+    expected_history_enabled: observed,
+    confirmed: true,
+    expected_account_epoch: epoch,
+    expected_server_instance_id: SERVER_ID,
+    ...extra,
+  });
+  const freshCheck = async () => {
+    advance(31_000);
+    const res = await uiCall({ action: 'check_history' });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text);
+    return res;
+  };
+
+  // 1. Model-visible surfaces never expose, query, or mention Gemini History / the reminder.
+  const statusRes = await handlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(statusRes.isError, undefined);
+  assert.equal(Object.hasOwn(statusRes.structuredContent, 'history'), false, 'gemini_account must stay history-free');
+  assert.equal(google.checked, 0, 'status must never query Google Gemini History');
+  assert.equal(google.updated.length, 0);
+  const modelVisible = JSON.stringify([
+    statusRes,
+    await handlers.callTool('gemini_quota', {}),
+    handlers.getTools(),
+  ]);
+  assert.doesNotMatch(modelVisible, /dedicated Google account/i, 'reminder must not leak into model text/JSON');
+  assert.doesNotMatch(modelVisible, /Neon, Helium and Carbon —/);
+  assert.doesNotMatch(modelVisible, /myactivity\.google\.com/);
+
+  // 2. History writes are impossible through any model-callable tool.
+  const modelWriteAttempt = await handlers.callTool('gemini_account', { action: 'set_history', confirmed: true, history_enabled: false, expected_account_epoch: 4 });
+  assert.equal(modelWriteAttempt.isError, true);
+  assert.match(modelWriteAttempt.content[0].text, /Invalid gemini_account action/);
+  const nonAppUiWrite = await handlers.callTool('gemini_account_ui_action', { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 4 });
+  assert.equal(nonAppUiWrite.isError, true);
+  assert.match(nonAppUiWrite.content[0].text, /interactive MCP App UI/);
+  assert.equal(google.updated.length, 0, 'no history write without the app-UI boundary');
+
+  // 3. Explicit confirmation + full snapshot checks fail closed before any write.
+  const noConfirm = await uiCall({ action: 'set_history', history_enabled: false, expected_history_enabled: true, expected_account_epoch: 4, expected_server_instance_id: SERVER_ID });
+  assert.equal(noConfirm.isError, true);
+  assert.match(noConfirm.content[0].text, /CONFIRMATION_REQUIRED/);
+  const badSetting = await setHistory('off', true);
+  assert.equal(badSetting.isError, true);
+  assert.match(badSetting.content[0].text, /INVALID_HISTORY_SETTING/);
+  const noSnapshot = await uiCall({ action: 'set_history', history_enabled: false, expected_history_enabled: true, confirmed: true });
+  assert.equal(noSnapshot.isError, true);
+  assert.match(noSnapshot.content[0].text, /INVALID_ACCOUNT_SNAPSHOT/);
+  const noServerInstance = await uiCall({ action: 'set_history', history_enabled: false, expected_history_enabled: true, confirmed: true, expected_account_epoch: 4 });
+  assert.equal(noServerInstance.isError, true);
+  assert.match(noServerInstance.content[0].text, /INVALID_ACCOUNT_SNAPSHOT/, 'expected_server_instance_id is mandatory');
+  const noObservedState = await uiCall({ action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 4, expected_server_instance_id: SERVER_ID });
+  assert.equal(noObservedState.isError, true);
+  assert.match(noObservedState.content[0].text, /INVALID_ACCOUNT_SNAPSHOT/, 'expected_history_enabled is mandatory');
+  const staleEpoch = await setHistory(false, true, { expected_account_epoch: 3 });
+  assert.equal(staleEpoch.isError, true);
+  assert.match(staleEpoch.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  const staleServer = await setHistory(false, true, { expected_server_instance_id: 'other-instance' });
+  assert.equal(staleServer.isError, true);
+  assert.match(staleServer.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.equal(google.updated.length, 0, 'failed guards must never dispatch a write');
+
+  // 4. No verified snapshot for this account yet -> write refused until a check succeeds.
+  const blindWrite = await setHistory(false, true);
+  assert.equal(blindWrite.isError, true);
+  assert.match(blindWrite.content[0].text, /HISTORY_CHECK_REQUIRED/);
+  assert.equal(google.checked, 0, 'refusing a blind write must not query Google either');
+  assert.equal(google.updated.length, 0);
+
+  // 5. Explicit check reports ON/OFF/Unknown and is throttled (never queried on every action).
+  const checkOn = await uiCall({ action: 'check_history' });
+  assert.equal(checkOn.isError, undefined);
+  assert.equal(checkOn.structuredContent.history.checked, true);
+  assert.equal(checkOn.structuredContent.history.enabled, true);
+  assert.equal(checkOn.structuredContent.history.checkedAt, new Date(fakeNow).toISOString());
+  assert.equal(google.checked, 1);
+  const throttled = await uiCall({ action: 'check_history' });
+  assert.equal(throttled.isError, undefined);
+  assert.equal(google.checked, 1, 'repeat check inside 30s must not hit Google again');
+  assert.match(throttled.structuredContent.notice, /30 seconds/);
+  assert.equal(throttled.structuredContent.history.enabled, true, 'cached status is kept while throttled');
+  const polled = await uiCall({ action: 'poll' });
+  assert.equal(polled.isError, undefined);
+  assert.equal(polled.structuredContent.history.enabled, true);
+  assert.equal(google.checked, 1, 'poll must never trigger a Google History query');
+  assert.equal(google.updated.length, 0);
+
+  // 6. The caller's observed state must match the verified snapshot.
+  const observedMismatch = await setHistory(false, false);
+  assert.equal(observedMismatch.isError, true);
+  assert.match(observedMismatch.content[0].text, /HISTORY_CHECK_REQUIRED/);
+  assert.equal(google.updated.length, 0);
+
+  // 7. Credential re-verification failures also abort before dispatch.
+  credentialEpochMismatch = true;
+  const credMismatch = await setHistory(false, true);
+  assert.equal(credMismatch.isError, true);
+  assert.match(credMismatch.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  credentialEpochMismatch = false;
+  assert.equal(google.updated.length, 0);
+
+  // 8. Unconfirmed write: Google's read-back disagrees -> error, snapshot dropped, exactly one dispatch.
+  google.pendingReadBack = true; // Google still reports ON after the OFF update
+  const mismatch = await setHistory(false, true);
+  assert.equal(mismatch.isError, true);
+  assert.match(mismatch.content[0].text, /HISTORY_UPDATE_UNCONFIRMED/);
+  assert.deepEqual(google.updated, [false], 'unconfirmed write must never be retried automatically');
+  assert.equal(mismatch._meta?.retryable, false);
+  assert.deepEqual(mismatch.structuredContent.history, { checked: false, enabled: null, checkedAt: null });
+
+  // 9. After an unconfirmed write the panel must re-check before another write, and the
+  //    re-check is still rate-limited (no tight check/write loop against Google).
+  google.current = true;
+  const writeAfterUnconfirmed = await setHistory(false, true);
+  assert.equal(writeAfterUnconfirmed.isError, true);
+  assert.match(writeAfterUnconfirmed.content[0].text, /HISTORY_CHECK_REQUIRED/);
+  assert.equal(google.updated.length, 1);
+  const immediateRecheck = await uiCall({ action: 'check_history' });
+  assert.equal(immediateRecheck.isError, undefined);
+  assert.match(immediateRecheck.structuredContent.notice, /30 seconds/);
+  assert.equal(google.checked, 2, 'only the earlier check plus one read-back so far');
+  const rechecked = await freshCheck();
+  assert.equal(rechecked.structuredContent.history.enabled, true);
+
+  // 10. Post-dispatch error cannot be distinguished from "applied": again unconfirmed, single dispatch, no cache.
+  google.onUpdate = () => { throw new Error('socket hang up'); };
+  const dispatchFailure = await setHistory(false, true);
+  google.onUpdate = null;
+  assert.equal(dispatchFailure.isError, true);
+  assert.match(dispatchFailure.content[0].text, /HISTORY_UPDATE_UNCONFIRMED/);
+  assert.deepEqual(google.updated, [false, false], 'no automatic retry after a post-dispatch error');
+  assert.deepEqual(dispatchFailure.structuredContent.history, { checked: false, enabled: null, checkedAt: null });
+
+  // 11. Read-back transport failure is also unconfirmed (never reported as success, never retried).
+  google.current = true;
+  await freshCheck();
+  google.pendingReadBackError = new Error('rpc reset');
+  const readBackFailure = await setHistory(false, true);
+  assert.equal(readBackFailure.isError, true);
+  assert.match(readBackFailure.content[0].text, /HISTORY_UPDATE_UNCONFIRMED/);
+  assert.equal(google.updated.length, 3);
+
+  // 12. Account epoch changing mid-flight invalidates the result (fail closed, never cached).
+  google.current = true;
+  await freshCheck();
+  google.onUpdate = () => { epoch = 5; };
+  const epochRace = await setHistory(false, true);
+  google.onUpdate = null;
+  assert.equal(epochRace.isError, true);
+  assert.match(epochRace.content[0].text, /HISTORY_UPDATE_UNCONFIRMED/);
+  assert.deepEqual(epochRace.structuredContent.history, { checked: false, enabled: null, checkedAt: null });
+  assert.equal(google.updated.length, 4);
+
+  // 13. Cross-epoch snapshot is dropped without any Google query, and the new epoch needs its own check.
+  google.current = false;
+  const otherAccount = await uiCall({ action: 'poll' });
+  assert.deepEqual(otherAccount.structuredContent.history, { checked: false, enabled: null, checkedAt: null });
+  const checkedBeforeFresh = google.checked;
+  const crossEpochWrite = await setHistory(false, false);
+  assert.equal(crossEpochWrite.isError, true);
+  assert.match(crossEpochWrite.content[0].text, /HISTORY_CHECK_REQUIRED/);
+  assert.equal(google.updated.length, 4);
+
+  // 14. Verified write on the new epoch: read-back matches -> success only after verification.
+  const freshEpochCheck = await freshCheck();
+  assert.equal(freshEpochCheck.structuredContent.history.enabled, false);
+  assert.equal(freshEpochCheck.structuredContent.history.checked, true);
+  const verified = await setHistory(false, false);
+  assert.equal(verified.isError, undefined, verified.content?.[0]?.text);
+  assert.match(verified.content[0].text, /verified by read-back/i);
+  assert.equal(verified.structuredContent.history.checked, true);
+  assert.equal(verified.structuredContent.history.enabled, false);
+  assert.equal(google.checked, checkedBeforeFresh + 2, 'one check + one read-back, no extra probing');
+  assert.equal(google.updated.at(-1), false);
+
+  // 15. Unknown upstream preference is surfaced as null (not "off") on a fresh check.
+  epoch = 6;
+  google.current = null;
+  const unknownRes = await freshCheck();
+  assert.equal(unknownRes.structuredContent.history.checked, true);
+  assert.equal(unknownRes.structuredContent.history.enabled, null);
+  assert.match(unknownRes.content[0].text, /unknown/i);
+
+  // 16. Every Google history RPC stays inside the shared 15s per-call transport cap.
+  assert.ok(google.fetchTimeouts.length > 0 && google.updateTimeouts.length > 0);
+  for (const ms of [...google.fetchTimeouts, ...google.updateTimeouts]) {
+    assert.equal(Number.isInteger(ms), true, `history RPC timeoutMs must be an integer, got ${ms}`);
+    assert.ok(ms >= 1 && ms <= 15000, `history RPC timeoutMs ${ms} exceeds the 15s native-unary cap`);
+  }
+
+  // 17. Gateway mode: no private Google account access at all, only admin guidance.
+  const checkedBeforeGateway = google.checked;
+  const updatesBeforeGateway = google.updated.length;
+  const credentialsBeforeGateway = credentialCalls;
+  featureSettings.setConnectionMode('gateway');
+  const gwCheck = await uiCall({ action: 'check_history' });
+  assert.equal(gwCheck.isError, true);
+  assert.match(gwCheck.content[0].text, /GATEWAY_MODE_ACTIVE/);
+  assert.match(gwCheck.content[0].text, /Gateway administrator/i);
+  assert.match(gwCheck.content[0].text, /Admin Panel/);
+  const gwSet = await setHistory(false, false);
+  assert.equal(gwSet.isError, true);
+  assert.match(gwSet.content[0].text, /GATEWAY_MODE_ACTIVE/);
+  assert.equal(google.checked, checkedBeforeGateway, 'Gateway mode must not query a private Google account');
+  assert.equal(google.updated.length, updatesBeforeGateway, 'Gateway mode must not write a private Google account');
+  assert.equal(credentialCalls, credentialsBeforeGateway, 'Gateway mode must not even load Direct OAuth credentials');
+  assert.equal(gwCheck.structuredContent.history.checked, false);
+
+  // 18. Signed-out Direct mode refuses history actions without touching Google.
+  featureSettings.setConnectionMode('direct');
+  signedIn = false;
+  const signedOutCheck = await uiCall({ action: 'check_history' });
+  assert.equal(signedOutCheck.isError, true);
+  assert.match(signedOutCheck.content[0].text, /MCP_AUTH_REQUIRED/);
+  assert.equal(google.checked, checkedBeforeGateway);
+});
+
+test('MCP App UI trilingual chat-privacy reminder + Gemini History controls (Direct OAuth only, two-step confirm, Gateway admin guidance)', async (t) => {
+  const vm = await import('node:vm');
+  const html = renderAccountAppHtml();
+
+  // 1. Reminder copy exists in all three locales and states the core facts.
+  for (const key of ['privacyNoticeHeadline', 'privacyNoticeBody', 'privacyNoticeFoot', 'historyGatewayHeadline', 'historyGatewayBody', 'historyConfirmOffDesc', 'historyConfirmOnDesc']) {
+    const entry = ACCOUNT_APP_I18N[key];
+    assert.ok(entry, `missing i18n key ${key}`);
+    for (const loc of ACCOUNT_APP_LOCALES) {
+      assert.ok(entry[loc] && entry[loc].trim().length > 0, `${key}.${loc} must be present`);
+      assert.doesNotMatch(entry[loc], /\{/, `${key}.${loc} must not contain stray placeholders`);
+    }
+  }
+  for (const loc of ACCOUNT_APP_LOCALES) {
+    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Neon/, `reminder must name Neon (${loc})`);
+    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Helium/, `reminder must name Helium (${loc})`);
+    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Carbon/, `reminder must name Carbon (${loc})`);
+    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Google/, `reminder must mention Google saving data (${loc})`);
+    assert.match(ACCOUNT_APP_I18N.historyGatewayBody[loc], /Gateway/, `gateway guidance must name the Gateway admin path (${loc})`);
+  }
+  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody.en, /prompts, code and tool results/);
+  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody.en, /dedicated Google account/);
+  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody['zh-HK'], /專用/);
+  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody['zh-CN'], /专用/);
+  // Reminder ships inside the MCP App resource only (never in stdio/tool JSON) and only opens the fixed Google Activity page.
+  assert.ok(html.includes('https://myactivity.google.com/product/gemini'));
+  assert.doesNotMatch(html, /localStorage/);
+  assert.doesNotMatch(html, /innerHTML/);
+
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'account-app HTML must contain inline script');
+
+  const createHarness = () => {
+    class FakeNode {
+      constructor(tag) {
+        this.tagName = tag.toUpperCase();
+        this.attrs = new Map();
+        this.children = [];
+        this.listeners = new Map();
+        this.parentNode = null;
+        this.style = { setProperty() {} };
+        this.value = '';
+        this.className = '';
+        this.disabled = false;
+        this.checked = false;
+        this.open = false;
+        this.selected = false;
+      }
+      set textContent(v) { this.children = v ? [{ nodeType: 3, textContent: String(v) }] : []; }
+      get textContent() { return this.children.map((c) => c.textContent || '').join(''); }
+      setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'open') this.open = true; }
+      getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+      addEventListener(ev, fn) {
+        const list = this.listeners.get(ev) || [];
+        list.push(fn);
+        this.listeners.set(ev, list);
+      }
+      async trigger(ev, eventObj = {}) {
+        for (const fn of this.listeners.get(ev) || []) await fn({ target: this, preventDefault() {}, ...eventObj });
+      }
+      appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
+      focus() {}
+      getBoundingClientRect() { return { width: 420, height: 300 }; }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (!(c instanceof FakeNode)) continue;
+            const roleMatch = sel.match(/^\[data-role="([^"]+)"\]$/);
+            if (roleMatch && c.getAttribute('data-role') === roleMatch[1]) out.push(c);
+            else if (c.tagName.toLowerCase() === sel.toLowerCase()) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+    const rootEl = new FakeNode('div');
+    const bodyEl = new FakeNode('body');
+    bodyEl.scrollHeight = 300;
+    bodyEl.appendChild(rootEl);
+    const doc = {
+      documentElement: new FakeNode('html'),
+      body: bodyEl,
+      activeElement: null,
+      getElementById: (id) => (id === 'root' ? rootEl : null),
+      createElement: (tag) => new FakeNode(tag),
+      createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    };
+    const windowListeners = new Map();
+    const posted = [];
+    let toolHandler = null;
+    const dispatchMessage = (data) => {
+      for (const fn of windowListeners.get('message') || []) fn({ source: parentObj, origin: 'https://host.local', data });
+    };
+    const parentObj = {
+      postMessage(payload) {
+        posted.push(payload);
+        if (payload.method === 'ui/initialize') {
+          queueMicrotask(() => dispatchMessage({ jsonrpc: '2.0', id: payload.id, result: { hostContext: {} } }));
+        } else if (payload.method === 'ui/open-link') {
+          queueMicrotask(() => dispatchMessage({ jsonrpc: '2.0', id: payload.id, result: {} }));
+        } else if (payload.method === 'tools/call' && toolHandler) {
+          Promise.resolve(toolHandler(payload.params)).then((result) => {
+            dispatchMessage({ jsonrpc: '2.0', id: payload.id, result });
+          });
+        }
+      },
+    };
+    const ctx = {
+      document: doc,
+      window: {
+        parent: parentObj,
+        addEventListener(ev, fn) {
+          const list = windowListeners.get(ev) || [];
+          list.push(fn);
+          windowListeners.set(ev, list);
+        },
+      },
+      navigator: {},
+      URL,
+      setTimeout,
+      clearTimeout,
+      crypto: globalThis.crypto,
+    };
+    vm.runInNewContext(scriptMatch[1], ctx);
+    return {
+      rootEl,
+      posted,
+      setToolHandler: (fn) => { toolHandler = fn; },
+      sendNotification: (method, params) => dispatchMessage({ jsonrpc: '2.0', method, params }),
+      toolCalls: () => posted.filter((p) => p.method === 'tools/call').map((p) => JSON.parse(JSON.stringify(p.params))),
+      teardown: () => { for (const fn of windowListeners.get('pagehide') || []) fn(); },
+    };
+  };
+  const flush = () => new Promise((r) => setTimeout(r, 25));
+
+  const SIGNED_IN_ON = {
+    connectionMode: 'direct',
+    signedIn: true,
+    accountEpoch: 7,
+    serverInstanceId: 'srv-1',
+    accountEmail: 'u@example.com',
+    termsAccepted: true,
+    tierLabel: 'AI Pro',
+    subscriptionTier: 'pro',
+    tierConfirmed: true,
+    eligibleModels: ['gemini-neon'],
+    quotaIncluded: false,
+    quotaRows: [],
+    history: { checked: true, enabled: true, checkedAt: '2026-12-13T20:00:00Z' },
+  };
+
+  const h = createHarness();
+  t.after(() => h.teardown());
+  let nextHistory = SIGNED_IN_ON.history;
+  h.setToolHandler((params) => {
+    if (params.arguments?.action === 'check_history') return { structuredContent: { ...SIGNED_IN_ON, history: nextHistory, notice: 'checked' } };
+    if (params.arguments?.action === 'set_history') {
+      return {
+        content: [{ type: 'text', text: 'Gemini chat history turned off for the signed-in Google account (verified by read-back).' }],
+        structuredContent: { ...SIGNED_IN_ON, history: { checked: true, enabled: params.arguments.history_enabled, checkedAt: '2026-12-13T20:05:00Z' }, notice: 'updated', noticeKind: 'ok' },
+      };
+    }
+    if (params.arguments?.action === 'poll') return { structuredContent: { ...SIGNED_IN_ON, history: nextHistory } };
+    return { structuredContent: SIGNED_IN_ON };
+  });
+  h.sendNotification('ui/notifications/tool-result', { structuredContent: SIGNED_IN_ON });
+  await flush();
+
+  // 2. Prominent reminder card is rendered above the account cards for already-signed-in users.
+  const card = h.rootEl.querySelector('[data-role="privacy-card"]');
+  assert.ok(card, 'privacy card must render in Direct OAuth mode');
+  const noticeText = h.rootEl.querySelector('[data-role="history-notice"]')?.textContent || '';
+  assert.match(noticeText, /Neon, Helium and Carbon/);
+  assert.match(noticeText, /dedicated Google account/);
+  assert.match(noticeText, /not temporary chats/);
+  assert.match(h.rootEl.querySelector('[data-role="history-status"]')?.textContent || '', /History on/);
+  assert.match(h.rootEl.querySelector('[data-role="history-status-line"]')?.textContent || '', /Last checked/);
+
+  // 3. Check button is the only way to read the setting from Google.
+  const checkBtn = h.rootEl.querySelector('[data-role="history-check-btn"]');
+  assert.ok(checkBtn);
+  assert.equal(h.toolCalls().filter((c) => c.arguments?.action === 'check_history').length, 0, 'panel must not auto-query Gemini History');
+  await checkBtn.trigger('click');
+  await flush();
+  assert.deepEqual(h.toolCalls().at(-1), { name: 'gemini_account_ui_action', arguments: { action: 'check_history' } });
+
+  // 4. Turning history off requires a second explicit confirmation in the panel.
+  const toggleBtn = h.rootEl.querySelector('[data-role="history-toggle-btn"]');
+  assert.equal(toggleBtn?.textContent, 'Turn off history');
+  await toggleBtn.trigger('click');
+  await flush();
+  assert.equal(h.toolCalls().filter((c) => c.arguments?.action === 'set_history').length, 0, 'first click only arms the confirmation');
+  const armedBtn = h.rootEl.querySelector('[data-role="history-toggle-btn"]');
+  assert.equal(armedBtn?.textContent, 'Confirm: turn off history');
+  assert.match(h.rootEl.querySelector('[data-role="history-confirm-note"]')?.textContent || '', /Existing chats are not deleted/);
+  assert.ok(h.rootEl.querySelector('[data-role="history-toggle-cancel-btn"]'));
+
+  // Cancelling the confirmation never sends a write.
+  await h.rootEl.querySelector('[data-role="history-toggle-cancel-btn"]').trigger('click');
+  await flush();
+  assert.equal(h.toolCalls().filter((c) => c.arguments?.action === 'set_history').length, 0);
+  assert.equal(h.rootEl.querySelector('[data-role="history-toggle-btn"]')?.textContent, 'Turn off history');
+
+  // Confirmed write carries the account snapshot and server instance.
+  await h.rootEl.querySelector('[data-role="history-toggle-btn"]').trigger('click');
+  await flush();
+  await h.rootEl.querySelector('[data-role="history-toggle-btn"]').trigger('click');
+  await flush();
+  const setCalls = h.toolCalls().filter((c) => c.arguments?.action === 'set_history');
+  assert.equal(setCalls.length, 1);
+  assert.deepEqual(setCalls[0].arguments, {
+    action: 'set_history',
+    history_enabled: false,
+    expected_history_enabled: true,
+    confirmed: true,
+    expected_account_epoch: 7,
+    expected_server_instance_id: 'srv-1',
+  });
+  assert.match(h.rootEl.querySelector('[data-role="history-status"]')?.textContent || '', /History off/);
+  assert.equal(h.rootEl.querySelector('[data-role="history-toggle-btn"]')?.textContent, 'Turn on history');
+
+  // 5. Official Google Activity page opens through ui/open-link with the fixed URL only.
+  await h.rootEl.querySelector('[data-role="history-activity-btn"]').trigger('click');
+  await flush();
+  const openCalls = h.posted.filter((p) => p.method === 'ui/open-link').map((p) => JSON.parse(JSON.stringify(p.params)));
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0].url, 'https://myactivity.google.com/product/gemini');
+
+  // 6. Stale snapshot (account epoch changed) disarms a pending confirmation.
+  await h.rootEl.querySelector('[data-role="history-toggle-btn"]').trigger('click');
+  await flush();
+  assert.equal(h.rootEl.querySelector('[data-role="history-toggle-btn"]')?.textContent, 'Confirm: turn on history');
+  nextHistory = { checked: true, enabled: false, checkedAt: '2026-12-13T20:06:00Z' };
+  h.sendNotification('ui/notifications/tool-result', {
+    structuredContent: { ...SIGNED_IN_ON, accountEpoch: 8, history: { checked: true, enabled: false, checkedAt: '2026-12-13T20:06:00Z' } },
+  });
+  await flush();
+  assert.equal(h.rootEl.querySelector('[data-role="history-confirm-note"]'), null, 'epoch change must disarm the confirmation');
+  assert.equal(h.toolCalls().filter((c) => c.arguments?.action === 'set_history').length, 1);
+
+  // 7. Gateway mode: reminder only, managed by the Gateway admin, zero history controls.
+  const gwHarness = createHarness();
+  t.after(() => gwHarness.teardown());
+  gwHarness.setToolHandler(() => ({ structuredContent: { connectionMode: 'gateway', signedIn: false, gateway: { configured: true, url: 'http://127.0.0.1:18989', connected: true, models: ['gemini-neon'] }, history: { checked: false, enabled: null, checkedAt: null } } }));
+  gwHarness.sendNotification('ui/notifications/tool-result', {
+    structuredContent: {
+      connectionMode: 'gateway',
+      signedIn: false,
+      accountEpoch: 0,
+      gateway: { configured: true, url: 'http://127.0.0.1:18989', connected: true, models: ['gemini-neon'] },
+      history: { checked: false, enabled: null, checkedAt: null },
+    },
+  });
+  await flush();
+  const gwNotice = gwHarness.rootEl.querySelector('[data-role="history-notice"]')?.textContent || '';
+  assert.match(gwNotice, /Gateway/);
+  assert.match(gwNotice, /Gateway Admin Panel → Accounts/);
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-check-btn"]'), null, 'Gateway mode must not offer Google account history checks');
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-toggle-btn"]'), null, 'Gateway mode must not offer Google account history writes');
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-status"]'), null);
+  assert.equal(gwHarness.toolCalls().filter((c) => c.arguments?.action === 'check_history' || c.arguments?.action === 'set_history').length, 0);
+
+  // 8. Signed-out Direct mode still shows the reminder, with no write control.
+  const outHarness = createHarness();
+  t.after(() => outHarness.teardown());
+  outHarness.setToolHandler(() => ({ structuredContent: { connectionMode: 'direct', signedIn: false, history: { checked: false, enabled: null, checkedAt: null } } }));
+  outHarness.sendNotification('ui/notifications/tool-result', {
+    structuredContent: { connectionMode: 'direct', signedIn: false, accountEpoch: 0, history: { checked: false, enabled: null, checkedAt: null } },
+  });
+  await flush();
+  assert.match(outHarness.rootEl.querySelector('[data-role="history-notice"]')?.textContent || '', /Neon, Helium and Carbon/);
+  assert.equal(outHarness.rootEl.querySelector('[data-role="history-toggle-btn"]'), null);
+  assert.equal(outHarness.rootEl.querySelector('[data-role="history-check-btn"]')?.disabled, true);
 });

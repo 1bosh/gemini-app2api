@@ -10,7 +10,7 @@ import { identifyGoogleAccount as defaultIdentifyGoogleAccount } from '../../src
 import { DEFAULT_OAUTH_PROFILE } from '../../src/gateway/oauth-client-defaults.mjs';
 import { createGeminiOAuthAuth, resolveOAuthConfig, computeExpiresAtMs } from '../pi/auth.js';
 import { SUBSCRIPTION_LABELS } from '../pi/provider.js';
-import { PROVIDER_ID, buildOpenClawProviderConfig } from './models.js';
+import { PROVIDER_ID, buildOpenClawProviderConfig, GEMINI_HISTORY_PRIVACY_NOTICE } from './models.js';
 
 export function buildProfileId(email) {
   if (typeof email === 'string' && email.trim() && !/\s/.test(email.trim())) {
@@ -84,7 +84,7 @@ export function createOpenClawAuthHandlers({
       try {
         if (ctx?.isRemote) {
           await ctx?.prompter?.note?.(
-            `Open this URL in your browser to sign in with Google:\n\n${authUrl}\n\nCompleting sign-in also accepts native Gemini Terms of Service on your behalf.\nAfter sign-in, copy the full localhost redirect URL from your browser address bar and paste it below.`,
+            `Open this URL in your browser to sign in with Google:\n\n${authUrl}\n\nCompleting sign-in also accepts native Gemini Terms of Service on your behalf.\nAfter sign-in, copy the full localhost redirect URL from your browser address bar and paste it below.\n\n${GEMINI_HISTORY_PRIVACY_NOTICE}`,
             'Google Gemini OAuth (Remote)',
           );
           if (typeof ctx?.prompter?.text === 'function') {
@@ -99,7 +99,7 @@ export function createOpenClawAuthHandlers({
           }
         } else {
           await ctx?.prompter?.note?.(
-            `Opening Google sign-in in your browser…\nIf it does not open automatically, visit:\n${authUrl}\n\nCompleting sign-in also accepts native Gemini Terms of Service on your behalf.`,
+            `Opening Google sign-in in your browser…\nIf it does not open automatically, visit:\n${authUrl}\n\nCompleting sign-in also accepts native Gemini Terms of Service on your behalf.\n\n${GEMINI_HISTORY_PRIVACY_NOTICE}`,
             'Google Gemini OAuth',
           );
           try {
@@ -154,6 +154,7 @@ export function createOpenClawAuthHandlers({
         const tierLabel = SUBSCRIPTION_LABELS[subscriptionTier] || subscriptionTier;
         const notes = [
           `Signed in to Google Gemini (${tierLabel}${email ? ` · ${email}` : ''}).`,
+          GEMINI_HISTORY_PRIVACY_NOTICE,
           subscriptionTier === 'free'
             ? `Free tier detected: configured ${FREE_TIER_MODELS[0]} (available: ${FREE_TIER_MODELS.join(', ')}).`
             : isNeonExcludedTier(subscriptionTier)

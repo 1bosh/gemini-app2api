@@ -165,8 +165,102 @@ test('plugin register(api) registers gemini-app provider and /gemini-quota comma
   assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-neon' }), true);
   assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-flash-lite' }), false);
   assert.equal(providers[0].formatApiKey({ type: 'oauth', access: 'tok_123' }), 'tok_123');
-  assert.equal(commands.length, 1);
-  assert.equal(commands[0].name, 'gemini-quota');
+  assert.deepEqual(commands.map((c) => c.name), ['gemini-quota']);
+});
+
+test('OpenClaw privacy notice appears in auth hint and login notes without extra account lookups', async () => {
+  let identityCalls = 0;
+  const provider = buildGeminiAppOpenClawProvider({
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=synthetic',
+      done: Promise.resolve({ accessToken: 'tok_initial', refreshToken: 'tok_refresh_1', expiresInSeconds: 3600 }),
+      completeCallbackUrl: async () => {},
+      close() {},
+    }),
+    acceptGoogleMainTerms: async () => ({ accepted: true }),
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('synthetic') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: async () => { identityCalls++; return { email: 'Dev@Example.com', subject: 'sub_1' }; },
+    refreshNativeCredential: async () => ({ accessToken: 'tok_scoped', refreshToken: 'tok_refresh_1', expiresInSeconds: 3600 }),
+  });
+  assert.match(provider.auth[0].hint, /Privacy: Neon\/Carbon\/Helium use ordinary Gemini chat/i);
+  assert.match(provider.auth[0].hint, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.match(provider.auth[0].hint, /dedicated Google account/i);
+  assert.match(provider.auth[0].hint, /Turn off/);
+
+  const promptNotes = [];
+  const res = await provider.auth[0].run({
+    isRemote: false,
+    openUrl: async () => {},
+    prompter: { note: async (msg) => { promptNotes.push(msg); }, progress: () => ({ update() {}, stop() {} }) },
+  });
+  assert.match(promptNotes[0], /Gemini History/);
+  assert.match(promptNotes[0], /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.equal(res.notes.some((n) => /Gemini History/.test(n) && /myactivity\.google\.com\/product\/gemini/.test(n)), true);
+  assert.equal(res.notes.some((n) => /Turn off and delete activity/.test(n)), true);
+  assert.equal(identityCalls, 1, 'privacy notice must not add any account lookup');
+});
+
+test('OpenClaw first-use privacy notice logs once per host log channel and never after sign-in', () => {
+  const logs = [];
+  const provider = buildGeminiAppOpenClawProvider({
+    privacyNoticeLog: (msg) => logs.push(msg),
+    openTurn: () => { throw new Error('stream must not be started'); },
+  });
+  const fnA = provider.createStreamFn({ modelId: 'gemini-neon' });
+  assert.equal(typeof fnA, 'function');
+  const fnB = provider.createStreamFn({ modelId: 'gemini-neon' });
+  assert.equal(typeof fnB, 'function');
+  provider.createStreamFn({ modelId: 'gemini-neon' });
+  assert.equal(logs.length, 1, 'first-use notice must not spam across provider uses');
+  assert.match(logs[0], /Gemini History/);
+  assert.match(logs[0], /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.match(logs[0], /dedicated Google account/i);
+  assert.match(logs[0], /Turn off and delete activity/);
+
+  // register(api) passes the OpenClaw host logger through and never writes to stdout/stderr.
+  const registerLogs = [];
+  const providers = [];
+  const commands = [];
+  const pluginLogs = [];
+  createGeminiAppOpenClawPlugin({ openTurn: () => { throw new Error('stream must not be started'); } }).register({
+    logger: { warn: (msg) => registerLogs.push(msg), info: (msg) => pluginLogs.push(msg) },
+    registerProvider: (p) => providers.push(p),
+    registerCommand: (c) => commands.push(c),
+  });
+  providers[0].createStreamFn({ modelId: 'gemini-neon' });
+  providers[0].createStreamFn({ modelId: 'gemini-helium' });
+  assert.equal(registerLogs.length, 1, 'host logger receives one warning per provider instance');
+  assert.equal(pluginLogs.length, 0);
+  assert.match(registerLogs[0], /https:\/\/myactivity\.google\.com\/product\/gemini/);
+});
+
+test('OpenClaw no log channel and post-login stream setup stay silent (no notice repeat)', async () => {
+  const logs = [];
+  const provider = buildGeminiAppOpenClawProvider({
+    privacyNoticeLog: (msg) => logs.push(msg),
+    startLoopbackLogin: async () => ({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=synthetic',
+      done: Promise.resolve({ accessToken: 'tok_initial', refreshToken: 'tok_refresh_1', expiresInSeconds: 3600 }),
+      completeCallbackUrl: async () => {},
+      close() {},
+    }),
+    acceptGoogleMainTerms: async () => ({ accepted: true }),
+    fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('synthetic') }),
+    decodeSubscription: () => ({ tier: 'pro' }),
+    identifyGoogleAccount: async () => ({ email: 'Dev@Example.com', subject: 'sub_1' }),
+    refreshNativeCredential: async () => ({ accessToken: 'tok_scoped', refreshToken: 'tok_refresh_1', expiresInSeconds: 3600 }),
+  });
+  await provider.auth[0].run({
+    isRemote: false,
+    openUrl: async () => {},
+    prompter: { note: async () => {}, progress: () => ({ update() {}, stop() {} }) },
+  });
+  provider.createStreamFn({ modelId: 'gemini-neon' });
+  assert.equal(logs.length, 0, 'sign-in notes already displayed the notice, so no duplicate log line');
+
+  const silent = buildGeminiAppOpenClawProvider({ openTurn: () => { throw new Error('stream must not be started'); } });
+  assert.equal(typeof silent.createStreamFn({ modelId: 'gemini-neon' }), 'function');
 });
 
 test('OAuth login supports local browser flow, remote VPS callback flow, scoped exchange, and real refreshOAuth', async () => {

@@ -46,6 +46,15 @@ Once authenticated, select any `gemini-app/*` model in OpenClaw:
 | `gemini-app/gemini-flash-lite` | `128,000` | Lightweight model for quick tasks |
 | `gemini-app/gemini-auto` | `128,000` | Dynamic routing (default for Free-tier Google accounts, which may also select `gemini-helium-low`) |
 
+## Privacy & Gemini History
+
+**Where your chats go:** explicit models (`gemini-app/gemini-neon`, `gemini-app/gemini-carbon`, `gemini-app/gemini-helium`, `gemini-app/gemini-helium-low`) run as ordinary Google Gemini chat, so prompts, source code, file contents, and tool results may be saved in the selected Google account's **Gemini History**. Only `gemini-app/gemini-auto` and mode-6 (`gemini-app/gemini-flash-lite`) requests use temporary chat, and temporary chat is not a guarantee of zero retention.
+
+- **Use a dedicated Google account** for coding agents.
+- **Turn off Gemini History** at <https://myactivity.google.com/product/gemini> — choose **Turn off** instead of **Turn off and delete activity** if you want to keep old conversations. Turning History off stops new saves; it does not delete existing chats and does not guarantee zero retention.
+- **Where the notice appears:** the full notice is included in the sign-in notes and in the `gemini-app` auth hint (`openclaw models auth login --provider gemini-app` / auth wizard). For an already signed-in account on first use after upgrading, the notice is logged once per host process **only** when the host exposes `api.logger` (`warn`/`info`); no host log channel means no log line is written (stdout and stream output are never touched, and the login notes already display the full notice, so it is never repeated right after sign-in). This plugin deliberately registers only its existing `/gemini-quota` host command — the privacy notice is not an extra command and is not exposed to the model as a tool.
+- **No History management from this plugin:** the plugin never changes your Google account or History settings and never exposes a History tool the model can call. Manage History yourself at Google Activity, or — for the self-hosted gateway — in the Admin Panel.
+
 ## Features
 
 - **Native HTTP/2 gRPC transport**: Direct in-process connection with 15s HTTP/2 `PING` + TCP keepalives and bounded automatic recovery.

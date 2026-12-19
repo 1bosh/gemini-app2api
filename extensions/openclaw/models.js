@@ -6,6 +6,15 @@ export const PROVIDER_ID = 'gemini-app';
 export const BASE_URL = 'https://robinfrontend-pa.googleapis.com';
 export const PROVIDER_API = 'openai-completions';
 
+// Single source of truth for the Gemini History privacy disclosure. User-facing only:
+// never sent to the upstream model, never a tool the model can call, and never triggers
+// an account/history lookup. Google's own Activity page is the only place History is managed.
+export const GEMINI_HISTORY_PRIVACY_URL = 'https://myactivity.google.com/product/gemini';
+export const GEMINI_HISTORY_PRIVACY_NOTICE =
+  'Privacy notice: explicit Gemini models (Neon, Helium, Carbon) use ordinary Google Gemini chat, so prompts, source code, file contents, and tool results may be saved in your Google account\'s Gemini History. Use a dedicated Google account for coding agents. To stop new history, turn off Gemini History at https://myactivity.google.com/product/gemini — choose "Turn off" instead of "Turn off and delete activity" if you want to keep old conversations. Only Auto / mode-6 requests use temporary chat. This plugin never changes your Google account settings.';
+export const GEMINI_HISTORY_PRIVACY_HINT =
+  'Privacy: Neon/Carbon/Helium use ordinary Gemini chat (code and tool results may be saved in Gemini History). Use a dedicated Google account and turn off history at https://myactivity.google.com/product/gemini — choose "Turn off" instead of deleting old chats.';
+
 export const MODEL_ALIASES = Object.freeze({
   'gemini-argon': 'gemini-neon',
   neon: 'gemini-neon',
