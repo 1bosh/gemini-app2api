@@ -21,18 +21,37 @@ import {
   DEFAULT_VIDEO_GEN_TIMEOUT_MS,
   MAX_VIDEO_GEN_REFERENCE_IMAGES,
 } from '../../src/gateway/native-video-generation.mjs';
-import { NATIVE_ATTACHMENT_EXTENSIONS } from '../../native-wire/robin-current.mjs';
 import { automaticRecoveryKind } from '../../src/gateway/automatic-recovery.mjs';
 import { FREE_TIER_MODELS, MODEL_SPECS, canonicalModel, freeTierEffectiveModel } from '../../src/openai-contract.mjs';
 import {
   createValidatedImageCache,
-  decodeDocumentDataUrl,
-  decodeImageBytes,
-  decodeImageDataUrl,
-  decodeMediaBytes,
-  MAX_IMAGE_BYTES,
-  MAX_TOTAL_IMAGE_BYTES,
 } from '../../src/image-input.mjs';
+import {
+  detectImageMime,
+  readLocalImageBounded,
+  readLocalImageBoundedAsync,
+  validateImageEntryList,
+  parseImageEntry,
+  createAttachmentByteBudget,
+  consumeAttachmentBytes,
+  loadLocalOrInlineImageParts,
+  loadLocalOrInlineImagePartsAsync,
+  validateDocumentEntryList,
+  parseDocumentEntry,
+  loadLocalOrInlineDocumentParts,
+  loadLocalOrInlineDocumentPartsAsync,
+  loadReferenceImagesAsync,
+  preflightGeneratedImageOutputPath,
+  saveGeneratedMediaFile,
+  saveGeneratedImageFile,
+} from './tools-attachments.js';
+import { createAntigravityUiActions } from './tools-antigravity.js';
+
+export {
+  preflightGeneratedImageOutputPath,
+  saveGeneratedMediaFile,
+  saveGeneratedImageFile,
+} from './tools-attachments.js';
 import { createImageBlobCache } from '../../src/gateway/image-upload.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
 import {
@@ -295,351 +314,6 @@ export function parseMcpNativeYoutubeEnv(raw) {
   );
 }
 
-function detectImageMime(bytes, filePath) {
-  if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
-    return 'image/png';
-  }
-  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
-    return 'image/jpeg';
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes.toString('latin1', 0, 4) === 'RIFF' &&
-    bytes.toString('latin1', 8, 12) === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-  if (
-    bytes.length >= 6 &&
-    (bytes.toString('latin1', 0, 6) === 'GIF87a' || bytes.toString('latin1', 0, 6) === 'GIF89a')
-  ) {
-    return 'image/gif';
-  }
-  const ext = path.extname(filePath || '').toLowerCase();
-  if (ext === '.png') return 'image/png';
-  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
-  if (ext === '.webp') return 'image/webp';
-  if (ext === '.gif') return 'image/gif';
-  throw Object.assign(new Error('Unsupported image format; only PNG, JPEG, WebP, and GIF are supported.'), {
-    code: 'UNSUPPORTED_IMAGE_FORMAT',
-  });
-}
-
-function readLocalImageBounded(filePath, byteBudget = null) {
-  const resolved = path.resolve(filePath);
-  // Use O_NONBLOCK alongside O_NOFOLLOW so a FIFO path cannot stall the event loop before fstatSync rejects it.
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd;
-  try {
-    fd = fs.openSync(resolved, flags);
-  } catch (err) {
-    throw Object.assign(new Error(`Image file not found or symlink refused: ${filePath}`), {
-      code: 'INVALID_IMAGE_PATH',
-      cause: err,
-    });
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) {
-      throw Object.assign(new Error(`Image path is not a regular file: ${filePath}`), {
-        code: 'INVALID_IMAGE_PATH',
-      });
-    }
-    if (stat.size <= 0 || stat.size > MAX_IMAGE_BYTES) {
-      throw Object.assign(new Error(`Image file size must be between 1 byte and ${MAX_IMAGE_BYTES} bytes`), {
-        code: 'IMAGE_TOO_LARGE',
-      });
-    }
-    if (byteBudget && byteBudget.usedBytes + stat.size > byteBudget.maxTotalBytes) {
-      throw Object.assign(
-        new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
-        { code: 'IMAGES_TOO_LARGE', status: 413 },
-      );
-    }
-    // Bounded read directly from the validated fd to prevent TOCTOU swaps/growth.
-    const chunks = [];
-    let total = 0;
-    const buf = Buffer.allocUnsafe(64 * 1024);
-    while (true) {
-      const n = fs.readSync(fd, buf, 0, buf.length, null);
-      if (n === 0) break;
-      total += n;
-      if (total > MAX_IMAGE_BYTES) {
-        throw Object.assign(new Error(`Image file exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`), {
-          code: 'IMAGE_TOO_LARGE',
-        });
-      }
-      if (byteBudget && byteBudget.usedBytes + total > byteBudget.maxTotalBytes) {
-        throw Object.assign(
-          new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
-          { code: 'IMAGES_TOO_LARGE', status: 413 },
-        );
-      }
-      chunks.push(Buffer.from(buf.subarray(0, n)));
-    }
-    if (total === 0) {
-      throw Object.assign(new Error('Image file is empty'), { code: 'INVALID_IMAGE_BYTES' });
-    }
-    return Buffer.concat(chunks, total);
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
-  }
-}
-
-async function readLocalImageBoundedAsync(filePath, byteBudget = null) {
-  const resolved = path.resolve(filePath);
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let handle;
-  try {
-    handle = await fs.promises.open(resolved, flags);
-  } catch (err) {
-    throw Object.assign(new Error(`Image file not found or symlink refused: ${filePath}`), {
-      code: 'INVALID_IMAGE_PATH',
-      cause: err,
-    });
-  }
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      throw Object.assign(new Error(`Image path is not a regular file: ${filePath}`), {
-        code: 'INVALID_IMAGE_PATH',
-      });
-    }
-    if (stat.size <= 0 || stat.size > MAX_IMAGE_BYTES) {
-      throw Object.assign(new Error(`Image file size must be between 1 byte and ${MAX_IMAGE_BYTES} bytes`), {
-        code: 'IMAGE_TOO_LARGE',
-      });
-    }
-    if (byteBudget && byteBudget.usedBytes + stat.size > byteBudget.maxTotalBytes) {
-      throw Object.assign(
-        new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
-        { code: 'IMAGES_TOO_LARGE', status: 413 },
-      );
-    }
-    // Bounded read directly from the validated FileHandle to prevent TOCTOU swaps/growth.
-    const chunks = [];
-    let total = 0;
-    const buf = Buffer.allocUnsafe(64 * 1024);
-    while (true) {
-      const { bytesRead } = await handle.read(buf, 0, buf.length, null);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_IMAGE_BYTES) {
-        throw Object.assign(new Error(`Image file exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`), {
-          code: 'IMAGE_TOO_LARGE',
-        });
-      }
-      if (byteBudget && byteBudget.usedBytes + total > byteBudget.maxTotalBytes) {
-        throw Object.assign(
-          new Error(`Total attachments size exceeds maximum budget (${byteBudget.maxTotalBytes} bytes)`),
-          { code: 'IMAGES_TOO_LARGE', status: 413 },
-        );
-      }
-      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
-    }
-    if (total === 0) {
-      throw Object.assign(new Error('Image file is empty'), { code: 'INVALID_IMAGE_BYTES' });
-    }
-    return Buffer.concat(chunks, total);
-  } finally {
-    try {
-      await handle.close();
-    } catch {}
-  }
-}
-
-function validateImageEntryList(images, { maxImages = MAX_MCP_TOOL_IMAGES } = {}) {
-  if (images === undefined) return null;
-  if (!Array.isArray(images)) {
-    throw Object.assign(new Error('`images` must be an array'), { code: 'INVALID_ARGUMENTS' });
-  }
-  if (images.length > maxImages) {
-    throw Object.assign(new Error(`Too many images (max ${maxImages})`), { code: 'IMAGE_COUNT_EXCEEDED' });
-  }
-  return images;
-}
-
-function parseImageEntry(item) {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) {
-    throw Object.assign(new Error('Each image entry must be an object with `path` or `url`'), {
-      code: 'INVALID_ARGUMENTS',
-    });
-  }
-  const hasPath = typeof item.path === 'string' && item.path.trim().length > 0;
-  const hasUrl = typeof item.url === 'string' && item.url.trim().length > 0;
-  if (hasPath === hasUrl) {
-    throw Object.assign(new Error('Each image entry must specify exactly one of `path` or `url`'), {
-      code: 'INVALID_ARGUMENTS',
-    });
-  }
-  return hasUrl ? { kind: 'url', value: item.url.trim() } : { kind: 'path', value: item.path.trim() };
-}
-
-function createAttachmentByteBudget(maxTotalBytes = MAX_TOTAL_IMAGE_BYTES) {
-  return { usedBytes: 0, maxTotalBytes };
-}
-
-function consumeAttachmentBytes(budget, bytes, label = 'attachments') {
-  if (!budget) return;
-  budget.usedBytes += bytes;
-  if (budget.usedBytes > budget.maxTotalBytes) {
-    throw Object.assign(
-      new Error(`Total ${label} size exceeds maximum budget (${budget.maxTotalBytes} bytes)`),
-      { code: 'IMAGES_TOO_LARGE', status: 413 },
-    );
-  }
-}
-
-function loadLocalOrInlineImageParts(images, { imageCache, byteBudget } = {}) {
-  const list = validateImageEntryList(images);
-  if (!list) return [];
-  const budget = byteBudget ?? createAttachmentByteBudget();
-  const parts = [];
-  for (const item of list) {
-    const entry = parseImageEntry(item);
-    if (entry.kind === 'url') {
-      const decoded = decodeImageDataUrl(entry.value);
-      consumeAttachmentBytes(budget, decoded.data.length);
-      const url = imageCache ? imageCache.decodeDataUrl(decoded.url).url : decoded.url;
-      parts.push({ type: 'image_url', image_url: { url, detail: 'auto' } });
-      continue;
-    }
-    const bytes = readLocalImageBounded(entry.value, budget);
-    consumeAttachmentBytes(budget, bytes.length);
-    const mimeType = detectImageMime(bytes, entry.value);
-    const url = imageCache
-      ? imageCache.encodeBytes(bytes, mimeType).url
-      : `data:${mimeType};base64,${decodeImageBytes(bytes, mimeType).data.toString('base64')}`;
-    parts.push({
-      type: 'image_url',
-      image_url: { url, detail: 'auto' },
-    });
-  }
-  return parts;
-}
-
-async function loadLocalOrInlineImagePartsAsync(images, { imageCache, byteBudget } = {}) {
-  const list = validateImageEntryList(images);
-  if (!list) return [];
-  const budget = byteBudget ?? createAttachmentByteBudget();
-  const parts = [];
-  for (const item of list) {
-    const entry = parseImageEntry(item);
-    if (entry.kind === 'url') {
-      const decoded = decodeImageDataUrl(entry.value);
-      consumeAttachmentBytes(budget, decoded.data.length);
-      const url = imageCache ? imageCache.decodeDataUrl(decoded.url).url : decoded.url;
-      parts.push({ type: 'image_url', image_url: { url, detail: 'auto' } });
-      continue;
-    }
-    const bytes = await readLocalImageBoundedAsync(entry.value, budget);
-    consumeAttachmentBytes(budget, bytes.length);
-    const mimeType = detectImageMime(bytes, entry.value);
-    const url = imageCache
-      ? imageCache.encodeBytes(bytes, mimeType).url
-      : `data:${mimeType};base64,${decodeImageBytes(bytes, mimeType).data.toString('base64')}`;
-    parts.push({
-      type: 'image_url',
-      image_url: { url, detail: 'auto' },
-    });
-  }
-  return parts;
-}
-
-function validateDocumentEntryList(documents, { maxDocuments = MAX_MCP_TOOL_IMAGES } = {}) {
-  if (documents === undefined) return null;
-  if (!Array.isArray(documents)) {
-    throw Object.assign(new Error('`documents` must be an array'), { code: 'INVALID_ARGUMENTS' });
-  }
-  if (documents.length > maxDocuments) {
-    throw Object.assign(new Error(`Too many documents (max ${maxDocuments})`), { code: 'IMAGE_COUNT_EXCEEDED' });
-  }
-  return documents;
-}
-
-function parseDocumentEntry(item) {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) {
-    throw Object.assign(new Error('Each document entry must be an object with `path` or `url`'), {
-      code: 'INVALID_ARGUMENTS',
-    });
-  }
-  const hasPath = typeof item.path === 'string' && item.path.trim().length > 0;
-  const hasUrl = typeof item.url === 'string' && item.url.trim().length > 0;
-  if (hasPath === hasUrl) {
-    throw Object.assign(new Error('Each document entry must specify exactly one of `path` or `url`'), {
-      code: 'INVALID_ARGUMENTS',
-    });
-  }
-  return hasUrl ? { kind: 'url', value: item.url.trim() } : { kind: 'path', value: item.path.trim() };
-}
-
-function loadLocalOrInlineDocumentParts(documents, { imageCache, byteBudget } = {}) {
-  const list = validateDocumentEntryList(documents);
-  if (!list) return [];
-  const budget = byteBudget ?? createAttachmentByteBudget();
-  const parts = [];
-  for (const item of list) {
-    const entry = parseDocumentEntry(item);
-    if (entry.kind === 'url') {
-      const decoded = decodeDocumentDataUrl(entry.value, imageCache);
-      consumeAttachmentBytes(budget, decoded.data.length);
-      parts.push({ type: 'file', file: { file_data: decoded.url } });
-      continue;
-    }
-    const bytes = readLocalImageBounded(entry.value, budget);
-    consumeAttachmentBytes(budget, bytes.length);
-    const url = imageCache
-      ? imageCache.encodeDocumentBytes(bytes, 'application/pdf').url
-      : (decodeMediaBytes(bytes, 'application/pdf'), `data:application/pdf;base64,${bytes.toString('base64')}`);
-    parts.push({ type: 'file', file: { file_data: url } });
-  }
-  return parts;
-}
-
-async function loadLocalOrInlineDocumentPartsAsync(documents, { imageCache, byteBudget } = {}) {
-  const list = validateDocumentEntryList(documents);
-  if (!list) return [];
-  const budget = byteBudget ?? createAttachmentByteBudget();
-  const parts = [];
-  for (const item of list) {
-    const entry = parseDocumentEntry(item);
-    if (entry.kind === 'url') {
-      const decoded = decodeDocumentDataUrl(entry.value, imageCache);
-      consumeAttachmentBytes(budget, decoded.data.length);
-      parts.push({ type: 'file', file: { file_data: decoded.url } });
-      continue;
-    }
-    const bytes = await readLocalImageBoundedAsync(entry.value, budget);
-    consumeAttachmentBytes(budget, bytes.length);
-    const url = imageCache
-      ? imageCache.encodeDocumentBytes(bytes, 'application/pdf').url
-      : (decodeMediaBytes(bytes, 'application/pdf'), `data:application/pdf;base64,${bytes.toString('base64')}`);
-    parts.push({ type: 'file', file: { file_data: url } });
-  }
-  return parts;
-}
-
-async function loadReferenceImagesAsync(rawImages, maxImages) {
-  if (rawImages === undefined) return undefined;
-  const list = validateImageEntryList(rawImages, { maxImages });
-  const budget = createAttachmentByteBudget();
-  const loaded = [];
-  for (const item of list) {
-    const entry = parseImageEntry(item);
-    if (entry.kind === 'url') {
-      loaded.push(entry.value);
-    } else {
-      const bytes = await readLocalImageBoundedAsync(entry.value, budget);
-      consumeAttachmentBytes(budget, bytes.length);
-      const mimeType = detectImageMime(bytes, entry.value);
-      loaded.push({ data: bytes, mimeType });
-    }
-  }
-  return loaded;
-}
-
 function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') {
   const code = err?.code || '';
   if (code === 'MCP_AUTH_REQUIRED') {
@@ -675,100 +349,6 @@ function formatFriendlyMcpError(err, loginCommand = 'npx mcp-gemini-app login') 
 }
 
 const MAX_INLINE_MCP_IMAGE_BYTES = 512 * 1024;
-
-export function preflightGeneratedImageOutputPath(requestedPath, baseDir = process.cwd()) {
-  if (!requestedPath) return null;
-  if (typeof requestedPath !== 'string' || requestedPath.includes('\0')) {
-    throw Object.assign(new Error('Invalid `output_path`: contains NUL byte'), { code: 'INVALID_OUTPUT_PATH' });
-  }
-  const targetPath = path.resolve(baseDir, requestedPath);
-  const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false });
-  if (existing) {
-    throw Object.assign(
-      new Error(`Refusing to overwrite existing file at ${targetPath}; choose a new output_path.`),
-      { code: 'OUTPUT_FILE_EXISTS' },
-    );
-  }
-  return targetPath;
-}
-
-export async function saveGeneratedMediaFile(
-  bytes,
-  mimeType,
-  requestedPath,
-  defaultDir,
-  {
-    filenamePrefix = 'gemini-media',
-    createDefaultDirMode = 0o700,
-    baseDir = process.cwd(),
-    mediaLabel = 'media',
-    saveErrorCode = 'MEDIA_SAVE_FAILED',
-  } = {},
-) {
-  const ext = NATIVE_ATTACHMENT_EXTENSIONS[mimeType] || 'bin';
-  const noFollow = fs.constants.O_NOFOLLOW || 0;
-  const nonBlock = fs.constants.O_NONBLOCK || 0;
-  // Create-only semantics (O_EXCL) prevent truncating or overwriting existing files,
-  // hard-linked files, symlinks, or blocking on special files like FIFOs.
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow | nonBlock;
-  let targetPath;
-  if (requestedPath) {
-    if (requestedPath.includes('\0')) {
-      throw Object.assign(new Error('Invalid `output_path`: contains NUL byte'), { code: 'INVALID_OUTPUT_PATH' });
-    }
-    targetPath = path.resolve(baseDir, requestedPath);
-    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
-  } else {
-    await fs.promises.mkdir(defaultDir, { recursive: true, mode: createDefaultDirMode });
-    const stamp = Date.now();
-    const rand = crypto.randomBytes(4).toString('hex');
-    targetPath = path.join(defaultDir, `${filenamePrefix}-${stamp}-${rand}.${ext}`);
-  }
-  let handle;
-  try {
-    handle = await fs.promises.open(targetPath, flags, 0o600);
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      throw Object.assign(new Error(`Output path is not a regular file: ${targetPath}`), {
-        code: 'INVALID_OUTPUT_PATH',
-      });
-    }
-    await handle.writeFile(bytes);
-    return targetPath;
-  } catch (err) {
-    if (err?.code === 'INVALID_OUTPUT_PATH') throw err;
-    if (err?.code === 'EEXIST') {
-      throw Object.assign(
-        new Error(`Refusing to overwrite existing file at ${targetPath}; choose a new output_path.`),
-        { code: 'OUTPUT_FILE_EXISTS', cause: err },
-      );
-    }
-    throw Object.assign(new Error(`Failed to save generated ${mediaLabel} to ${targetPath}: ${err?.message || err}`), {
-      code: saveErrorCode,
-      cause: err,
-    });
-  } finally {
-    try {
-      await handle?.close();
-    } catch {}
-  }
-}
-
-export async function saveGeneratedImageFile(
-  bytes,
-  mimeType,
-  requestedPath,
-  defaultDir,
-  { filenamePrefix = 'gemini-img', createDefaultDirMode = 0o700, baseDir = process.cwd() } = {},
-) {
-  return await saveGeneratedMediaFile(bytes, mimeType, requestedPath, defaultDir, {
-    filenamePrefix,
-    createDefaultDirMode,
-    baseDir,
-    mediaLabel: 'image',
-    saveErrorCode: 'IMAGE_SAVE_FAILED',
-  });
-}
 
 export function createMcpToolHandlers({
   authManager,
@@ -2904,6 +2484,25 @@ export function createMcpToolHandlers({
     );
   }
 
+  const {
+    antigravityRoutingSnapshot,
+    handleRefreshAntigravityRouting,
+    handleEnableAntigravityRouting,
+    handleDisableAntigravityRouting,
+  } = createAntigravityUiActions({
+    routingManager,
+    settingsStore,
+    serverInstanceId,
+    gatewayConfigFingerprint,
+    resolveRequestRoute,
+    probeActiveGateway,
+    assertRouteUnchanged,
+    buildAccountStructuredState,
+    formatFriendlyMcpError,
+    loginCommand,
+    validateAntigravityGatewayUrl,
+  });
+
   async function runAccountUiAction(args = {}, { signal } = {}) {
     const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : '';
     if (![
@@ -2931,238 +2530,9 @@ export function createMcpToolHandlers({
     ].includes(action)) {
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
     }
-    if (action === 'refresh_antigravity_routing') {
-      const structuredContent = buildAccountStructuredState({ includeLoginUrl: true });
-      const agy = antigravityRoutingSnapshot();
-      structuredContent.antigravityRouting = agy;
-      return {
-        content: [
-          {
-            type: 'text',
-            text: agy.enabled
-              ? `Antigravity Gateway routing is configured (${agy.configuredUrl || 'unknown URL'}).`
-              : 'Antigravity Gateway routing is disabled.',
-          },
-        ],
-        structuredContent,
-      };
-    }
-    if (action === 'enable_antigravity_routing') {
-      if (args?.confirmed !== true) {
-        throw Object.assign(
-          new Error('Explicit user confirmation (`confirmed: true`) is required before writing ~/.gemini/config/config.json.'),
-          { code: 'ANTIGRAVITY_CONFIRMATION_REQUIRED' },
-        );
-      }
-      if (
-        args?.expected_server_instance_id !== undefined &&
-        args.expected_server_instance_id !== serverInstanceId
-      ) {
-        const msg = '[ANTIGRAVITY_STATE_CHANGED] MCP server reconnected since this panel loaded. Review Antigravity routing and try again.';
-        const structuredContent = buildAccountStructuredState({
-          errorMessage: msg,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text: msg }],
-          structuredContent,
-        };
-      }
-      const settingsState = settingsStore.readState();
-      if (settingsState.corrupt) {
-        const code = settingsState.corruptKind === 'unsupported_version' ? 'SETTINGS_UNSUPPORTED_VERSION' : 'SETTINGS_CORRUPT';
-        throw Object.assign(
-          new Error(settingsState.errorMessage || 'Settings file is unreadable or corrupt; reset settings first.'),
-          { code },
-        );
-      }
-      if (settingsState.connectionMode !== CONNECTION_MODE_GATEWAY) {
-        throw Object.assign(
-          new Error('Switch to Gateway Mode and configure your Gateway URL + API key before enabling Antigravity model routing.'),
-          { code: 'GATEWAY_MODE_REQUIRED' },
-        );
-      }
-      if (!settingsState.gateway?.url) {
-        throw Object.assign(
-          new Error('Configure and save your Gateway URL before enabling Antigravity model routing.'),
-          { code: 'GATEWAY_NOT_CONFIGURED' },
-        );
-      }
-      if (!settingsState.gateway?.apiKey) {
-        throw Object.assign(
-          new Error('Save a Gateway API key (a dedicated revocable key is recommended) before enabling Antigravity model routing.'),
-          { code: 'ANTIGRAVITY_API_KEY_REQUIRED' },
-        );
-      }
-      // Validate Antigravity's stricter URL policy (HTTPS or loopback HTTP) before probing.
-      validateAntigravityGatewayUrl(settingsState.gateway.url);
-      const route = resolveRequestRoute(settingsState);
-      if (
-        args?.expected_gateway_fingerprint !== undefined &&
-        args.expected_gateway_fingerprint !== route.gateway.fingerprint
-      ) {
-        const msg = '[ANTIGRAVITY_STATE_CHANGED] Gateway configuration changed since confirmation. Review Antigravity routing and try again.';
-        const structuredContent = buildAccountStructuredState({
-          errorMessage: msg,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text: msg }],
-          structuredContent,
-        };
-      }
-      let probe;
-      try {
-        probe = await probeActiveGateway({ gw: route.gateway, signal, timeoutMs: 10_000 });
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        const friendly = formatFriendlyMcpError(err, loginCommand);
-        const structuredContent = buildAccountStructuredState({
-          gatewayError: friendly,
-          errorMessage: `Cannot enable Antigravity routing because the Gateway check failed: ${friendly}`,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text: structuredContent.errorMessage }],
-          structuredContent,
-        };
-      }
-      assertRouteUnchanged(route);
-      if (probe.mcpQuotaStatus === 'unavailable') {
-        const text = '[GATEWAY_ELIGIBILITY_UNAVAILABLE] Cannot verify live Gateway model eligibility because /mcp returned an error or timed out. Retry after the Gateway is healthy.';
-        const structuredContent = buildAccountStructuredState({
-          gatewayProbe: probe,
-          errorMessage: text,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text }],
-          structuredContent,
-        };
-      }
-      if (probe.mcpQuotaStatus === 'legacy_ok' && (probe.quotaParsed?.ready === false || probe.quotaParsed?.eligibleAccounts === 0)) {
-        const text = '[NO_ROUTABLE_GATEWAY_MODELS] The Gateway reports zero ready accounts right now. Sign in and verify at least one account on the Gateway before enabling Antigravity routing.';
-        const structuredContent = buildAccountStructuredState({
-          gatewayProbe: probe,
-          errorMessage: text,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text }],
-          structuredContent,
-        };
-      }
-      let enabledRes;
-      try {
-        enabledRes = routingManager.enable({
-          url: route.gateway.url,
-          apiKey: route.gateway.apiKey,
-          routableModels: Array.isArray(probe.routableModels) ? probe.routableModels : null,
-          discoveredModels: Array.isArray(probe.models) ? probe.models : [],
-          preferredDefaultModel:
-            route.gateway.defaultModel && route.gateway.defaultModel !== DEFAULT_WORKER_MODEL_AUTO
-              ? route.gateway.defaultModel
-              : null,
-          expectedManagedFingerprint: typeof args?.expected_managed_fingerprint === 'string' ? args.expected_managed_fingerprint : undefined,
-          expectedOwnershipState: typeof args?.expected_ownership_state === 'string' ? args.expected_ownership_state : undefined,
-        });
-      } catch (err) {
-        const msg = err?.code ? `[${err.code}] ${err.message}` : (err?.message || 'Failed to update Antigravity config.json.');
-        const structuredContent = buildAccountStructuredState({
-          gatewayProbe: probe,
-          errorMessage: msg,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text: msg }],
-          structuredContent,
-        };
-      }
-      const modelCount = enabledRes.status.modelIds.length;
-      const defaultId = enabledRes.status.defaultModelId || 'auto';
-      const notice = `Antigravity model routing configured (${modelCount} model(s), default: ${defaultId}). Restart Antigravity to apply.`;
-      const structuredContent = buildAccountStructuredState({
-        gatewayProbe: probe,
-        notice,
-        noticeKind: 'ok',
-        includeLoginUrl: true,
-      });
-      structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-      return {
-        content: [{ type: 'text', text: notice }],
-        structuredContent,
-      };
-    }
-    if (action === 'disable_antigravity_routing') {
-      const force = args?.force === true;
-      if (force && args?.confirmed !== true) {
-        throw Object.assign(
-          new Error('Explicit user confirmation (`confirmed: true`) is required for Force Restore.'),
-          { code: 'ANTIGRAVITY_CONFIRMATION_REQUIRED' },
-        );
-      }
-      if (
-        args?.expected_server_instance_id !== undefined &&
-        args.expected_server_instance_id !== serverInstanceId
-      ) {
-        const msg = '[ANTIGRAVITY_STATE_CHANGED] MCP server reconnected since this panel loaded. Review Antigravity routing and try again.';
-        const structuredContent = buildAccountStructuredState({
-          errorMessage: msg,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text: msg }],
-          structuredContent,
-        };
-      }
-      let disabledRes;
-      try {
-        disabledRes = routingManager.disable({
-          force,
-          expectedManagedFingerprint: typeof args?.expected_managed_fingerprint === 'string' ? args.expected_managed_fingerprint : undefined,
-          expectedOwnershipState: typeof args?.expected_ownership_state === 'string' ? args.expected_ownership_state : undefined,
-        });
-      } catch (err) {
-        const msg = err?.code ? `[${err.code}] ${err.message}` : (err?.message || 'Failed to restore Antigravity config.json.');
-        const structuredContent = buildAccountStructuredState({
-          errorMessage: msg,
-          includeLoginUrl: true,
-        });
-        structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-        return {
-          isError: true,
-          content: [{ type: 'text', text: msg }],
-          structuredContent,
-        };
-      }
-      const notice = disabledRes.alreadyDisabled
-        ? 'Antigravity Gateway routing is already disabled.'
-        : 'Antigravity Gateway routing disabled and previous config restored. Restart Antigravity to apply.';
-      const structuredContent = buildAccountStructuredState({
-        notice,
-        noticeKind: disabledRes.alreadyDisabled ? 'info' : 'ok',
-        includeLoginUrl: true,
-      });
-      structuredContent.antigravityRouting = antigravityRoutingSnapshot();
-      return {
-        content: [{ type: 'text', text: notice }],
-        structuredContent,
-      };
-    }
+    if (action === 'refresh_antigravity_routing') return await handleRefreshAntigravityRouting(args, { signal });
+    if (action === 'enable_antigravity_routing') return await handleEnableAntigravityRouting(args, { signal });
+    if (action === 'disable_antigravity_routing') return await handleDisableAntigravityRouting(args, { signal });
     if (action === 'check_history') return await handleHistoryCheck({ signal });
     if (action === 'check_privacy') return await handlePrivacyCheck({ signal });
     if (action === 'set_history') return await handleSetHistory(args, { signal });
@@ -3557,53 +2927,6 @@ export function createMcpToolHandlers({
         },
       ],
       structuredContent,
-    };
-  }
-
-  function antigravityRoutingSnapshot(settingsState = settingsStore.readState()) {
-    const status = routingManager.getStatus();
-    const profileName = settingsState?.profile || settingsStore.profile || 'default';
-    const supported = Boolean(profileName === 'antigravity' || status.ownershipState !== 'unmanaged');
-    if (!supported) {
-      return { supported: false };
-    }
-    const gatewayFingerprint = gatewayConfigFingerprint(settingsState?.gateway) || null;
-    let urlEligible = false;
-    let urlErrorCode = null;
-    let urlErrorMessage = null;
-    if (settingsState?.gateway?.url) {
-      try {
-        validateAntigravityGatewayUrl(settingsState.gateway.url);
-        urlEligible = true;
-      } catch (err) {
-        urlEligible = false;
-        urlErrorCode = err?.code || 'INVALID_GATEWAY_URL';
-        urlErrorMessage = err?.message || 'Gateway URL is not eligible for Antigravity routing.';
-      }
-    }
-    const hasGatewayApiKey = Boolean(settingsState?.gateway?.apiKey);
-    const gatewayModeActive = Boolean(!settingsState?.corrupt && settingsState?.connectionMode === CONNECTION_MODE_GATEWAY);
-    const canEnable = Boolean(
-      gatewayModeActive &&
-      settingsState?.gateway?.url &&
-      urlEligible &&
-      hasGatewayApiKey &&
-      !status.configCorrupt &&
-      !status.unmanagedConflict &&
-      !status.externallyModified &&
-      !status.ownershipCorrupt &&
-      !status.ownershipMismatch,
-    );
-    return {
-      supported: true,
-      ...status,
-      gatewayFingerprint,
-      canEnable,
-      urlEligible,
-      urlErrorCode,
-      urlErrorMessage,
-      hasGatewayApiKey,
-      gatewayModeActive,
     };
   }
 
