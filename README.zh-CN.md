@@ -35,19 +35,17 @@
 ## 快速开始
 
 <a id="account-privacy"></a>
-### 登录前：保护你的 Google 账户
+### 登录前：建议自用与账户隐私
 
-使用明确指定模型（**Neon（默认）、Carbon 或 Helium**）聊天及可选 **YouTube 视频分析** 时，账户必须开启 **Gemini 历史记录**，且系统会创建普通对话，而非临时对话。Google 可能会将提示词、源代码、工具执行结果和附件保存在该账户的 Gemini 历史记录中。即使你设置了 `store: false` 或关闭前缀缓存，Google 的历史记录设置也不会改变。**Auto、Google 搜索、Nano Banana 生图、Lyria 3.5 音乐与 Veo 视频／GIF** 均使用临时对话。
+**建议个人自建自用，并使用专用 Google 账户（勿用主力私人账户）。** 明确指定模型（**Neon（默认）、Carbon、Helium**）及可选 **YouTube 视频分析** 必须开启 **Gemini 历史记录**，并会创建普通（非临时）对话；提示词、源代码、工具结果与附件均会保存在该 Google 账户的历史记录中，**账户持有人可直接查看全部对话**。共用同一个 Google 账户时，API 密钥**无法**隔离不同用户；`store: false` 或关闭前缀复用也不会改变 Google 的保留设置。（**Auto、搜索、生图、音乐、视频／GIF** 均维持临时对话。）
 
-建议使用**专用 Google 账户**，**不要使用你的主力私人账户**。同时建议**自建自用**，请只将账户接入你自己掌控且完全信任的网关实例。如有多个账户，请逐一检查，包括备用账户。以下设置也会影响你平时使用的 Gemini 应用。公司或学校账户的部分选项可能由管理员控制。
+请逐一检查账户池中**每个账户**（含备用账户）：
 
-1. **指定模型需要开启 Gemini 历史记录。** 若在 [Google Gemini 活动记录](https://myactivity.google.com/product/gemini) 关闭记录，Google 会强制使用 Auto 模型，导致明确指定模型（`gemini-neon`、`gemini-helium`、`gemini-carbon`）与 YouTube 摘要失败（`gemini-auto`、搜索、生图、音乐与视频等临时对话功能仍可正常工作）。网关与各扩展绝不会更改你的 Google 历史记录设置，仅提供只读状态检查以便找出已关闭记录的账户。即使关闭记录，[Google 仍可能保留数据](https://support.google.com/gemini/answer/13278892?hl=zh-CN)。
-2. **不想让过去的对话影响回答？** 在 Gemini 的“设置 → [个性化智能服务](https://support.google.com/gemini/answer/16598625?hl=zh-CN)”中关闭“记忆功能”。另请检查“你向 Gemini 提供的指令”，停用不适用于 API 的个人指令。
-3. **不想让 Gemini 访问私人数据？** 在“自定义 → 连接器”中[解除不必要的应用关联](https://support.google.com/gemini/answer/13695044?hl=zh-CN)，尤其是 Gmail、云端硬盘、日历和相册。只允许受信任的用户启用 YouTube 视频分析等原生工具。即使网关拦截了回答，也无法撤销 Google 已执行的操作。
+1. **保持历史记录开启并设置自动删除：** 关闭历史记录会导致明确指定模型失败；请保持开启，并在 [Google Gemini 活动记录](https://myactivity.google.com/product/gemini) 设置官方**自动删除期限**（例如 3 个月）（网关绝不会修改历史记录设置；详见 [Google 数据保留说明](https://support.google.com/gemini/answer/13278892?hl=zh-CN)）。
+2. **关闭记忆与个人指令：** 关闭**记忆功能**（可在管理台或 MCP App 一键关闭，或在“设置 → [个性化智能服务](https://support.google.com/gemini/answer/16598625?hl=zh-CN)”手动关闭），并检查“你向 Gemini 提供的指令”。
+3. **断开私人应用关联：** 在“自定义 → 连接器”中[移除 Gmail、云端硬盘、日历与相册](https://support.google.com/gemini/answer/13695044?hl=zh-CN)；仅对受信任调用方开启 `native_youtube`。
 
-发送前，请先移除提示词、附件和工具输出中的密码或密钥。自托管网关时，请勿公开管理台。不用 MCP 就停用 `/mcp`。每个受信任的客户端应使用独立的 API 密钥，但如果共用同一个 Google 账户，密钥不能隔离账户内的数据。详见[安全策略](SECURITY.md)。
-
-每次生成都会要求 Gemini 停用个性化内容，但不会更改账户设置，也不保证完全隔离。网页搜索请使用 `native_search: true`。搜索无需选择模型：一律以 Auto 运行，即使请求写了 `gemini-neon` 或 `gemini-helium` 也一样，答案会标示为 `gemini-auto`。普通对话如果指定模型而 Google 改用 Auto，网关仍会拒绝回答。
+发送前请移除密码与密钥，管理台切勿公开，不用 MCP 请停用 `/mcp`。另注：`native_search: true` 一律以 `gemini-auto` 运行。详见[安全策略](SECURITY.md)。
 
 ### 路线 A — 独立原生插件与 CLI（无需启动网关服务器）
 

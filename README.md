@@ -35,19 +35,17 @@ Use your eligible Google Gemini accounts in **Antigravity**, **Pi**, **OpenClaw*
 ## Quick Start
 
 <a id="account-privacy"></a>
-### Before signing in: protect your Google account
+### Before signing in: personal use & account privacy
 
-Ordinary chats using explicit models (**Neon (the default), Carbon or Helium**) and opt-in **YouTube analysis** require **Gemini History ON** and run as normal Gemini conversations, not temporary chats. Google may save prompts, code, tool results and attachments in the selected account’s history. Neither `store: false` nor disabling the prefix cache changes Google’s retention settings. **Auto, Google Search, Nano Banana image, Lyria 3.5 music, and Veo video/GIF** use temporary chat.
+**Recommended for personal, self-hosted use on dedicated Google accounts.** Explicit models (**Neon (default), Carbon, Helium**) and opt-in **YouTube analysis** require **Gemini History ON** and run as regular (non-temporary) chats, so prompts, code, tool results, and attachments are saved in that Google account’s History and **visible to the Google account owner**. API keys do **not** isolate users sharing the same Google account, and neither `store: false` nor disabling the prefix cache changes Google’s retention. (**Auto, Search, Image, Music, and Video/GIF** stay temporary chat.)
 
-Use a **dedicated Google account** rather than your primary personal account for coding agents or a gateway. Self-host and use your own instance: only connect accounts to a gateway you control and trust. Check **every account** in the pool, including failover accounts. These settings affect the whole account. Available controls vary by account and may be managed by your organization.
+Check **every account** in your pool (including failover accounts):
 
-1. **Keep Gemini History on for explicit models.** Turning **Gemini History** off at [Google Gemini Activity](https://myactivity.google.com/product/gemini) causes Google to force Auto model selection, so explicit models (`gemini-neon`, `gemini-helium`, `gemini-carbon`) and YouTube summary will fail (temporary-chat flows like `gemini-auto`, Search, Image, Music and Video still work). The gateway and extensions never change your Google History setting — they only offer a read-only status check so you can spot accounts where History is off. Even when History is off, [Google may still retain data](https://support.google.com/gemini/answer/13278892?hl=en).
-2. **Limit personalization.** Under **Settings → [Personal Intelligence](https://support.google.com/gemini/answer/16598625?hl=en)**, turn off **Memory** and review **Instructions for Gemini** separately. Disable personal instructions you don’t want applied to API calls.
-3. **Limit app access.** Under **Customize → Connectors**, [disconnect unused apps](https://support.google.com/gemini/answer/13695044?hl=en), especially Gmail, Drive, Calendar and Photos. Only allow trusted callers to use native tools such as YouTube analysis. Rejecting a tool result cannot undo an action Google already performed.
+1. **Keep History ON & set auto-delete:** Explicit models fail if History is off. Keep it on and configure Google’s native **auto-delete** (e.g. 3 months) at [Google Gemini Activity](https://myactivity.google.com/product/gemini) (the gateway never changes History; [Google retention notice](https://support.google.com/gemini/answer/13278892?hl=en)).
+2. **Turn off Memory & personal instructions:** Turn off **Memory** (1-click in Admin Panel / MCP App, or under **Settings → [Personal Intelligence](https://support.google.com/gemini/answer/16598625?hl=en)**) and disable personal **Instructions for Gemini** you don’t want on API calls.
+3. **Disconnect personal apps:** Remove Gmail, Drive, Calendar, and Photos under **Customize → Connectors** ([guide](https://support.google.com/gemini/answer/13695044?hl=en)); enable `native_youtube` only for trusted callers.
 
-Keep secrets out of prompts, attachments and tool output. For a gateway, keep Admin private, use a separate API key per trusted client and disable `/mcp` if unused. API keys do not isolate users within a Google account. See [Security](SECURITY.md).
-
-Generation requests ask Gemini to disable personal context without changing your account settings. This does not guarantee isolation. For web search, use `native_search: true`. There is no model to choose for search: it always runs on Auto, even if the request names `gemini-neon` or `gemini-helium`, and the answer is labelled `gemini-auto`. In ordinary chat, a named model still rejects an upstream Auto substitution.
+Keep secrets out of prompts, keep Admin private, and disable `/mcp` if unused. Note: `native_search: true` always runs on `gemini-auto`. See [Security](SECURITY.md).
 
 ### Path A — Standalone Native Plugins & CLI (No Server Required)
 

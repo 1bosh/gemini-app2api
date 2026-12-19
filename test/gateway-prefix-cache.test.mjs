@@ -2091,3 +2091,213 @@ test("admission queue falls back to the session affinity account when the prefix
   // Honouring the fallback preference is not a routing deviation: no extra failover event.
   assert.equal(f.app.pool.failovers.length, failoversBefore);
 });
+
+test("ContinuationCache snapshot purges expired entries, aggregates per-account counts, and returns clear() count", () => {
+  let now = 1_000_000;
+  const cache = new ContinuationCache({ now: () => now, idleTtlMs: 10_000, maxAgeMs: 60_000 });
+
+  assert.equal(cache.commitSeed({ owner: "owner-1", partition: "p1", accountId: "acc-0", nextPrefixHash: "h_a1", contBytes: Buffer.from("tok_a1"), convId: "c_a1", enabledEpoch: cache.epoch }), true);
+  assert.equal(cache.commitSeed({ owner: "owner-1", partition: "p1", accountId: "acc-0", nextPrefixHash: "h_a2", contBytes: Buffer.from("tok_a2"), convId: "c_a2", enabledEpoch: cache.epoch }), true);
+  assert.equal(cache.commitSeed({ owner: "owner-1", partition: "p1", accountId: "acc-1", nextPrefixHash: "h_b1", contBytes: Buffer.from("tok_b1"), convId: "c_b1", enabledEpoch: cache.epoch }), true);
+
+  // Advance a1 by 1 turn so turns differ across entries, then lease a1 so available/leased split is exercised.
+  const firstLease = cache.acquireLease({ owner: "owner-1", partition: "p1", prefixHash: "h_a1" });
+  assert.ok(firstLease);
+  assert.equal(firstLease.commit({ nextPrefixHash: "h_a1_t2", nextContBytes: Buffer.from("tok_a1_t2"), nextConvId: "c_a1" }), true);
+  const leased = cache.acquireLease({ owner: "owner-1", partition: "p1", prefixHash: "h_a1_t2" });
+  assert.ok(leased);
+
+  // includeAccounts: false omits accounts array (keeps /overview and /diagnostics contract unchanged).
+  const basic = cache.snapshot({ enabled: true });
+  assert.equal(basic.accounts, undefined);
+  assert.equal(basic.entries, 3);
+  assert.equal(basic.available, 2);
+  assert.equal(basic.leased, 1);
+  assert.equal(basic.available + basic.leased, basic.entries);
+  assert.equal(basic.idleTtlMs, 10_000);
+  assert.equal(basic.maxAgeMs, 60_000);
+
+  // includeAccounts: true returns sorted per-account aggregates matching global totals.
+  const detailed = cache.snapshot({ enabled: true, includeAccounts: true });
+  assert.deepEqual(detailed.accounts, [
+    { accountId: "acc-0", entries: 2, available: 1, leased: 1, turns: 3 },
+    { accountId: "acc-1", entries: 1, available: 1, leased: 0, turns: 1 },
+  ]);
+
+  // Advance past idle TTL: snapshot() must eagerly purge expired non-leased entries before reporting.
+  now += 15_000;
+  const afterExpiry = cache.snapshot({ enabled: true, includeAccounts: true });
+  assert.equal(afterExpiry.entries, 1);
+  assert.equal(afterExpiry.available, 0);
+  assert.equal(afterExpiry.leased, 1);
+  assert.deepEqual(afterExpiry.accounts, [
+    { accountId: "acc-0", entries: 1, available: 0, leased: 1, turns: 2 },
+  ]);
+
+  // clear() returns exact evicted count.
+  assert.equal(cache.clear(), 1);
+  assert.equal(cache.clear(), 0);
+  assert.equal(cache.snapshot({ enabled: true, includeAccounts: true }).entries, 0);
+});
+
+test("Admin /admin/api/prefix-cache inspect & manual clear: per-account isolation, leased safety, validation, CSRF, and zero convId leakage", async (t) => {
+  const f = await fixture({ accountCount: 3 });
+  t.after(f.close);
+  f.store.updateSettings({ prefixCacheEnabled: true });
+
+  let seq = 0;
+  let gateForNextTurn = null;
+  let releaseGate = null;
+  const openTurnCalls = [];
+  f.app.provider.openTurn = (_token, opts) => {
+    const idx = ++seq;
+    const match = Buffer.isBuffer(opts.continuation) ? opts.continuation.toString("utf8").match(/c_secret_conv_\d+/) : null;
+    const convId = match ? match[0] : `c_secret_conv_${idx}`;
+    openTurnCalls.push({ idx, hasContinuation: Buffer.isBuffer(opts.continuation) });
+    const myGate = gateForNextTurn;
+    gateForNextTurn = null;
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          if (myGate) await myGate;
+          yield { type: "frame", bytes: contFrame(convId, `tok_secret_${idx}`) };
+          yield { type: "frame", bytes: responseFrame(`Reply #${idx}`, { convId }) };
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() {},
+    };
+  };
+
+  // Unauthenticated access rejected with 401.
+  const unauthGet = await fetch(`${f.base}/admin/api/prefix-cache`);
+  assert.equal(unauthGet.status, 401);
+  const unauthClear = await fetch(`${f.base}/admin/api/prefix-cache/clear`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: f.base },
+    body: JSON.stringify({ scope: "all" }),
+  });
+  assert.equal(unauthClear.status, 401);
+
+  // Missing CSRF rejected with 403.
+  const noCsrf = await fetch(`${f.base}/admin/api/prefix-cache/clear`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: f.cookie, Origin: f.base },
+    body: JSON.stringify({ scope: "all" }),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  // Seed two conversations on two distinct accounts by temporarily disabling the others during seed.
+  const setEnabled = (id, enabled) => {
+    const a = f.store.data.accounts.find((x) => x.id === id);
+    a.enabled = enabled;
+    a.status = enabled ? "ready" : "disabled";
+    f.store.save();
+  };
+  setEnabled("acc-1", false);
+  setEnabled("acc-2", false);
+  const rSeed0 = await sendChat(f, { model: "gemini-neon", messages: [{ role: "user", content: "Hello acc-0" }] });
+  assert.equal(rSeed0.status, 200);
+  assert.equal(rSeed0.headers.get("x-gemini-prefix-cache"), "seed");
+
+  setEnabled("acc-0", false);
+  setEnabled("acc-1", true);
+  const rSeed1 = await sendChat(f, { model: "gemini-neon", messages: [{ role: "user", content: "Hello acc-1" }] });
+  assert.equal(rSeed1.status, 200);
+  assert.equal(rSeed1.headers.get("x-gemini-prefix-cache"), "seed");
+
+  // Re-enable all 3 accounts (acc-2 stays at 0 entries).
+  setEnabled("acc-0", true);
+  setEnabled("acc-2", true);
+
+  // Inspect GET /admin/api/prefix-cache: shows all 3 pool accounts and never leaks convId/tokens.
+  const getRes = await f.admin("prefix-cache");
+  assert.equal(getRes.status, 200);
+  const pc = await getRes.json();
+  const rawText = JSON.stringify(pc);
+  assert.doesNotMatch(rawText, /c_secret_conv|tok_secret|prefixHash|contBytes|@/);
+  assert.equal(pc.enabled, true);
+  assert.equal(pc.entries, 2);
+  assert.equal(pc.available, 2);
+  assert.equal(pc.leased, 0);
+  assert.equal(pc.accounts.length, 3);
+  const byId = new Map(pc.accounts.map((a) => [a.accountId, a]));
+  assert.equal(byId.get("acc-0").entries, 1);
+  assert.equal(byId.get("acc-1").entries, 1);
+  assert.equal(byId.get("acc-2").entries, 0);
+
+  // Strict scope/accountId validation (never treats missing accountId as "all").
+  for (const [badBody, expectedCode] of [
+    [{}, "INVALID_PREFIX_CACHE_CLEAR"],
+    [{ scope: "invalid" }, "INVALID_PREFIX_CACHE_CLEAR"],
+    [{ scope: "all", accountId: "acc-0" }, "INVALID_PREFIX_CACHE_CLEAR"],
+    [{ scope: "account" }, "INVALID_PREFIX_CACHE_CLEAR"],
+    [{ scope: "account", accountId: "" }, "INVALID_PREFIX_CACHE_CLEAR"],
+    [{ scope: "account", accountId: "../bad" }, "INVALID_PREFIX_CACHE_CLEAR"],
+    [{ scope: "all", extra: true }, "UNSUPPORTED_PARAMETER"],
+  ]) {
+    const res = await f.admin("prefix-cache/clear", { method: "POST", body: badBody });
+    assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(badBody)}`);
+    const err = await res.json();
+    assert.equal(err.error.code, expectedCode);
+  }
+
+  // Unknown accountId returns 404.
+  const notFound = await f.admin("prefix-cache/clear", { method: "POST", body: { scope: "account", accountId: "acc-does-not-exist" } });
+  assert.equal(notFound.status, 404);
+  assert.equal((await notFound.json()).error.code, "ACCOUNT_NOT_FOUND");
+
+  // Clear ONLY acc-0: zero Google RPCs fired, acc-1 stays intact!
+  const callsBeforeClear = openTurnCalls.length;
+  const clearOne = await f.admin("prefix-cache/clear", { method: "POST", body: { scope: "account", accountId: "acc-0" } });
+  assert.equal(clearOne.status, 200);
+  const clearOneJson = await clearOne.json();
+  assert.equal(clearOneJson.ok, true);
+  assert.equal(clearOneJson.scope, "account");
+  assert.equal(clearOneJson.accountId, "acc-0");
+  assert.equal(clearOneJson.cleared, 1);
+  assert.equal(clearOneJson.prefixCache.entries, 1);
+  assert.equal(openTurnCalls.length, callsBeforeClear);
+  assert.equal(f.app.overview().audit[0].action, "prefix_cache.cleared");
+  assert.equal(f.app.overview().audit[0].target, "acc-0");
+
+  // Leased safety: start a turn-2 hit on acc-1 that stays in-flight, clear acc-1 while leased,
+  // verify the in-flight request still completes 200 OK AND does not resurrect the cleared entry.
+  const gate = gateControl();
+  gateForNextTurn = gate.promise;
+  releaseGate = gate.release;
+  const inFlightPromise = sendChat(f, {
+    model: "gemini-neon",
+    messages: [
+      { role: "user", content: "Hello acc-1" },
+      { role: "assistant", content: "Reply #2" },
+      { role: "user", content: "Follow up on acc-1" },
+    ],
+  });
+  // Wait until the turn-2 request enters openTurn (entry is now leased).
+  while (openTurnCalls.length === callsBeforeClear) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const midSnap = await (await f.admin("prefix-cache")).json();
+  assert.equal(midSnap.entries, 1);
+  assert.equal(midSnap.leased, 1);
+  assert.equal(midSnap.available, 0);
+
+  // Clear all while acc-1 is leased: succeeds without aborting in-flight request.
+  const clearAll = await f.admin("prefix-cache/clear", { method: "POST", body: { scope: "all" } });
+  assert.equal(clearAll.status, 200);
+  const clearAllJson = await clearAll.json();
+  assert.equal(clearAllJson.scope, "all");
+  assert.equal(clearAllJson.cleared, 1);
+  assert.equal(clearAllJson.prefixCache.entries, 0);
+  assert.equal(f.app.overview().audit[0].action, "prefix_cache.cleared");
+  assert.equal(f.app.overview().audit[0].target, "all");
+
+  // Release the in-flight request: must still finish 200 OK, and late commit must NOT resurrect entry.
+  releaseGate();
+  const inFlightRes = await inFlightPromise;
+  assert.equal(inFlightRes.status, 200);
+  assert.equal(inFlightRes.headers.get("x-gemini-prefix-cache"), "hit");
+  const afterSnap = await (await f.admin("prefix-cache")).json();
+  assert.equal(afterSnap.entries, 0);
+});

@@ -35,19 +35,17 @@
 ## 快速開始
 
 <a id="account-privacy"></a>
-### 登入前：保護你的 Google 帳戶
+### 登入前：建議自用與帳戶私隱
 
-使用明確指定模型（**Neon（預設）、Carbon 或 Helium**）聊天及選用 **YouTube 影片分析** 時，帳戶必須開啟 **Gemini 對話記錄**，且系統會建立一般對話，而非臨時對話。Google 可能會將提示詞、原始碼、工具執行結果和附件儲存在該帳戶的 Gemini 對話記錄中。即使你設定了 `store: false` 或關閉前綴快取，Google 的記錄設定也不會改變。**Auto、Google 搜尋、Nano Banana 生圖、Lyria 3.5 音樂與 Veo 影片／GIF** 均使用臨時對話。
+**建議個人自建自用，並使用專用 Google 帳戶（勿用主力私人帳戶）。** 明確指定模型（**Neon（預設）、Carbon、Helium**）及選用 **YouTube 影片分析** 必須開啟 **Gemini 對話記錄**，並會建立一般（非臨時）對話；提示詞、原始碼、工具結果與附件均會保存在該 Google 帳戶的歷史紀錄中，**帳戶持有人可直接檢視全部對話**。共用同一個 Google 帳戶時，API 金鑰**無法**隔離不同使用者；`store: false` 或關閉前綴重用亦不會改變 Google 的保留設定。（**Auto、搜尋、生圖、音樂、影片／GIF** 均維持臨時對話。）
 
-建議使用**專用 Google 帳戶**，**不要使用你的主力私人帳戶**。同時建議**自建自用**，請只將帳戶接入你自己掌控且完全信任的閘道實例。如有多個帳戶，請逐一檢查，別漏了備用帳戶。以下設定也會影響你平日使用的 Gemini App。公司或學校帳戶的部分選項可能由管理員控制。
+請逐一檢查帳戶池中**每個帳戶**（含備用帳戶）：
 
-1. **指定模型需要開啟 Gemini 記錄。** 若在 [Google Gemini 活動記錄](https://myactivity.google.com/product/gemini) 關閉記錄，Google 會強制改用 Auto 模型，導致明確指定模型（`gemini-neon`、`gemini-helium`、`gemini-carbon`）與 YouTube 摘要失敗（`gemini-auto`、搜尋、生圖、音樂與影片等臨時對話功能仍可正常運作）。閘道與各擴充套件絕不會更改你的 Google 記錄設定，僅提供唯讀狀態檢查以便找出已關閉記錄的帳戶。即使關閉記錄，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
-2. **不想讓過往對話影響回覆？** 在 Gemini 的「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」關閉「記憶」。另請檢查「給 Gemini 的指令」，停用不適用於 API 的個人指令。
-3. **不想讓 Gemini 存取私人資料？** 在「自訂 → 連接工具」[移除不需要的連結](https://support.google.com/gemini/answer/13695044?hl=zh-HK)，尤其是 Gmail、雲端硬碟、日曆和相簿。只讓受信任的使用者啟用 YouTube 影片分析等原生工具。即使閘道攔截了回覆，也無法撤銷 Google 已執行的操作。
+1. **維持記錄開啟並設定自動刪除：** 關閉記錄會導致明確指定模型失敗；請保持開啟，並於 [Google Gemini 活動記錄](https://myactivity.google.com/product/gemini) 設定官方**自動刪除期限**（例如 3 個月）（閘道絕不會修改記錄設定；詳見 [Google 資料保留說明](https://support.google.com/gemini/answer/13278892?hl=zh-HK)）。
+2. **關閉記憶與個人指令：** 關閉**記憶**（可於管理台或 MCP App 一鍵關閉，或在「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」手動關閉），並檢查「給 Gemini 的指令」。
+3. **中斷私人應用連結：** 於「自訂 → 連接工具」[移除 Gmail、雲端硬碟、日曆與相簿](https://support.google.com/gemini/answer/13695044?hl=zh-HK)；只為受信任呼叫端開啟 `native_youtube`。
 
-送出前，請先移除提示詞、附件和工具輸出中的密碼或金鑰。自架閘道時，請勿公開管理台。不用 MCP 就停用 `/mcp`。每個受信任的客戶端應使用獨立的 API 金鑰，但如果共用同一個 Google 帳戶，金鑰不能隔離帳戶內的資料。詳見[安全政策](SECURITY.md)。
-
-每次生成都會要求 Gemini 停用個人化內容，但不會更改帳戶設定，亦不保證完全隔離。網頁搜尋請用 `native_search: true`。搜尋毋須選擇模型：一律以 Auto 執行，即使請求寫了 `gemini-neon` 或 `gemini-helium` 也一樣，答案會標示為 `gemini-auto`。一般對話若指定模型而 Google 改用 Auto，閘道仍會拒絕回覆。
+送出前請移除密碼與金鑰，管理台切勿公開，不用 MCP 請停用 `/mcp`。另註：`native_search: true` 一律以 `gemini-auto` 執行。詳見[安全政策](SECURITY.md)。
 
 ### 路線 A — 獨立原生插件與 CLI（免啟動閘道伺服器）
 

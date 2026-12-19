@@ -1747,6 +1747,65 @@ export function createGateway({
         }
         if (p === "/admin/api/settings" && req.method === "GET")
           return json(res, effectiveSettings());
+        const prefixCacheAdminSnapshot = () => {
+          const snap = continuationCache.snapshot({
+            enabled: store.settings().prefixCacheEnabled === true,
+            includeAccounts: true,
+          });
+          const byId = new Map((snap.accounts || []).map((row) => [row.accountId, row]));
+          const knownIds = new Set();
+          const accountsList = store.data.accounts.map((a) => {
+            knownIds.add(a.id);
+            const stats = byId.get(a.id);
+            return {
+              accountId: a.id,
+              entries: stats?.entries ?? 0,
+              available: stats?.available ?? 0,
+              leased: stats?.leased ?? 0,
+              turns: stats?.turns ?? 0,
+            };
+          });
+          for (const [accountId, stats] of byId.entries()) {
+            if (!knownIds.has(accountId)) {
+              accountsList.push({
+                accountId,
+                entries: stats.entries,
+                available: stats.available,
+                leased: stats.leased,
+                turns: stats.turns,
+              });
+            }
+          }
+          accountsList.sort((a, b) => b.entries - a.entries || a.accountId.localeCompare(b.accountId));
+          return { ...snap, accounts: accountsList };
+        };
+        if (p === "/admin/api/prefix-cache" && req.method === "GET")
+          return json(res, prefixCacheAdminSnapshot());
+        if (p === "/admin/api/prefix-cache/clear" && req.method === "POST") {
+          const body = await readJson(req, 4096);
+          if (req.aborted || res.destroyed) return;
+          only(body, ["scope", "accountId"]);
+          if (body.scope === "all") {
+            if (body.accountId !== undefined) throw fault("INVALID_PREFIX_CACHE_CLEAR", 400);
+            const cleared = continuationCache.clear();
+            auditEvent("prefix_cache.cleared", "all");
+            return json(res, { ok: true, scope: "all", cleared, prefixCache: prefixCacheAdminSnapshot() });
+          }
+          if (body.scope === "account") {
+            if (typeof body.accountId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.accountId)) {
+              throw fault("INVALID_PREFIX_CACHE_CLEAR", 400);
+            }
+            const known = store.data.accounts.some((a) => a.id === body.accountId);
+            const liveBefore = continuationCache
+              .snapshot({ enabled: true, includeAccounts: true })
+              .accounts?.some((a) => a.accountId === body.accountId);
+            if (!known && !liveBefore) throw fault("ACCOUNT_NOT_FOUND", 404);
+            const cleared = continuationCache.evictByAccount(body.accountId);
+            auditEvent("prefix_cache.cleared", body.accountId);
+            return json(res, { ok: true, scope: "account", accountId: body.accountId, cleared, prefixCache: prefixCacheAdminSnapshot() });
+          }
+          throw fault("INVALID_PREFIX_CACHE_CLEAR", 400);
+        }
         if (p === "/admin/api/settings" && req.method === "PATCH") {
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
