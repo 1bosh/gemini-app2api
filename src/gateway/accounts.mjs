@@ -2,7 +2,7 @@ import { acceptGoogleMainTerms, termsFailureCode, safeTerms, safeTermsEvidence }
 import { fetchGoogleUsageInfo } from "./quota-transport.mjs";
 import { decodeUsageInfo, safeQuota, quotaFailureCode, mergeQuotaObservation } from "./quota.mjs";
 import {
-  fetchGoogleHistory, fetchGoogleSubscription, updateGoogleHistory,
+  fetchGoogleHistory, fetchGoogleSubscription,
 } from "./subscription-transport.mjs";
 import { decodeSubscription, safeSubscription, subscriptionFailureCode } from "./subscription.mjs";
 import crypto from "node:crypto";
@@ -39,7 +39,6 @@ export class Accounts {
       quotaFetch = fetchGoogleUsageInfo,
       subscriptionFetch = fetchGoogleSubscription,
       historyFetch = fetchGoogleHistory,
-      historyUpdate = updateGoogleHistory,
       termsAccept = acceptGoogleMainTerms,
       termsTimeoutMs = 35000,
       refreshRetryDelayMs = 150,
@@ -57,7 +56,6 @@ export class Accounts {
     this.quotaFetch = quotaFetch;
     this.subscriptionFetch = subscriptionFetch;
     this.historyFetch = historyFetch;
-    this.historyUpdate = historyUpdate;
     this.subscriptionPending = new Map();
     this.subscriptionAttempts = new Map();
     this.subscriptionControllers = new Map();
@@ -685,52 +683,33 @@ export class Accounts {
     this.#trackBackground(task);
     return this.#awaitSingleFlight(entry, signal, 'QUOTA_CANCELLED');
   }
-  // No access to chat contents or unrelated Google preferences.
-  async updateHistory(id, { enabled, confirmed, signal, onDispatch } = {}) {
-    if (confirmed !== true) throw fault('CONFIRMATION_REQUIRED', 400);
-    if (typeof enabled !== 'boolean') throw fault('INVALID_HISTORY_SETTING', 400);
-    return this.#history(id, signal, { enabled, onDispatch });
-  }
-  checkHistory(id, { signal } = {}) {
-    return this.#history(id, signal);
-  }
-  async #history(id, signal, change = null) {
+  // Read-only diagnostic check for bard_activity_enabled (no chat contents, no writes).
+  async checkHistory(id, { signal } = {}) {
     const account = this.record(id);
     if (!account.enabled) throw fault('ACCOUNT_DISABLED', 409);
     if (!account.refreshToken || account.status === 'auth_error') throw fault('ACCOUNT_LOGIN_REQUIRED', 401);
-    const prefix = change ? 'HISTORY_UPDATE' : 'HISTORY_CHECK';
-    const deadline = AbortSignal.timeout(change ? 30000 : 15000);
+    const deadline = AbortSignal.timeout(15000);
     const stop = AbortSignal.any([this.shutdownController.signal, deadline, ...(signal ? [signal] : [])]);
-    const cancelled = () => deadline.aborted ? fault(prefix + '_TIMEOUT', 504) : fault(prefix + '_CANCELLED', 499);
+    const cancelled = () => deadline.aborted ? fault('HISTORY_CHECK_TIMEOUT', 504) : fault('HISTORY_CHECK_CANCELLED', 499);
     const valid = () => !stop.aborted && account.enabled && this.store.data.accounts.includes(account);
     if (!valid()) throw cancelled();
     const previous = this.#historyChecks.get(account);
     if (previous?.busy) throw fault('PREFERENCE_BUSY', 409);
     const now = this.now();
-    if (!change && now - (previous?.last ?? -Infinity) < 30000) throw fault(prefix + '_THROTTLED', 429);
-    const check = { busy: true, last: change ? undefined : now };
+    if (now - (previous?.last ?? -Infinity) < 30000) throw fault('HISTORY_CHECK_THROTTLED', 429);
+    const check = { busy: true, last: now };
     this.#historyChecks.set(account, check);
     const bounded = task => this.#raceShutdown(this.#trackBackground(task), cancelled, stop);
-    let dispatched = false;
     try {
       const token = await this.#raceShutdown(this.getValidAccessToken(id), cancelled, stop);
       if (!valid()) throw cancelled();
-      if (change) {
-        change.onDispatch?.();
-        dispatched = true;
-        await bounded(this.historyUpdate(token, change.enabled, { signal: stop }));
-        if (!valid()) throw cancelled();
-      }
       const enabled = await bounded(this.historyFetch(token, { signal: stop }));
       if (!valid()) throw cancelled();
-      if (change && enabled !== change.enabled) throw fault(prefix + '_UNCONFIRMED', 502);
       return { enabled: typeof enabled === 'boolean' ? enabled : null, checkedAt: new Date(this.now()).toISOString() };
     } catch (error) {
-      // Once sent, a timeout or cancellation cannot prove that Google did not apply it.
-      if (dispatched) throw fault(prefix + '_UNCONFIRMED', 502);
       if (!valid()) throw cancelled();
-      if (error?.status === 504) throw fault(prefix + '_TIMEOUT', 504);
-      throw fault(prefix + '_FAILED', error?.status === 429 ? 429 : 502);
+      if (error?.status === 504) throw fault('HISTORY_CHECK_TIMEOUT', 504);
+      throw fault('HISTORY_CHECK_FAILED', error?.status === 429 ? 429 : 502);
     } finally {
       check.busy = false;
     }

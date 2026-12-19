@@ -297,6 +297,7 @@ export function errorPayload(error) {
         : code === 'PROMPT_TOO_LARGE' ? 'PROMPT_TOO_LARGE: Request exceeds the context window limit (context_length_exceeded). Compact conversation history or reduce prompt size.'
         : code === 'PROMPT_SIZE_LIMIT' ? 'PROMPT_SIZE_LIMIT: Request exceeds the context window prompt size limit (context_length_exceeded). Compact conversation history or raise maxPromptBytes in gateway settings.'
         : code === 'REQUEST_TOO_LARGE' ? 'REQUEST_TOO_LARGE: Request exceeds the context window payload limit (context_length_exceeded). Compact conversation history or reduce request size.'
+        : code === 'MODEL_DOWNGRADE_REJECTED' ? 'MODEL_DOWNGRADE_REJECTED: upstream downgraded the requested model (check account plan eligibility and ensure Gemini Apps Activity / History is enabled on the Google account).'
         : code === 'NATIVE_YOUTUBE_DISABLED' ? 'NATIVE_YOUTUBE_DISABLED: Native YouTube analysis is disabled in gateway settings. Enable nativeYoutubeEnabled in Admin Settings, set GATEWAY_NATIVE_YOUTUBE=1, or run gemini-gateway native-youtube on.'
         : code === 'NATIVE_YOUTUBE_URL_REQUIRED' ? 'NATIVE_YOUTUBE_URL_REQUIRED: native_youtube requests must include a public YouTube video URL (youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., or youtube.com/live/...).'
         : typeof error?.publicMessage === 'string' && error.publicMessage.length > 0 ? `${code}: ${error.publicMessage}`
@@ -1351,7 +1352,6 @@ export function createGateway({
           pollTurn: pollVideoTurn,
           downloadVideo: downloadGeneratedVideo,
           downloadThumbnail: downloadGeneratedImage,
-          ...(deleteConversation ? { deleteConversation } : {}),
           onGenerationCommitted,
         });
       },
@@ -1555,6 +1555,7 @@ export function createGateway({
         }
         if (req.method === 'POST' && p === '/admin/api/updates/check') {
           const input = await readJson(req, 1024);
+          if (req.aborted || res.destroyed) return;
           only(input, ['manual']);
           if (input.manual !== undefined && typeof input.manual !== 'boolean') throw fault('INVALID_REQUEST');
           return json(res, await checkUpdates({ manual: input.manual === true }));
@@ -1659,35 +1660,17 @@ export function createGateway({
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: fixedThinkingLevelFor(model) ?? 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
         const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|history|quota)$/);
-        const updatePreference = req.method === 'PATCH' && accountLookup?.[2] === 'history';
-        if (accountLookup && (req.method === 'POST' || updatePreference)) {
+        if (accountLookup && req.method === 'POST') {
           const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
-          only(body, updatePreference ? ['enabled', 'confirmed'] : []);
+          only(body, []);
           const controller = new AbortController();
           const cancel = () => { if (!res.writableEnded) controller.abort(); };
           req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
           if (req.aborted || res.destroyed) cancel();
           try {
             const options = { signal: controller.signal };
-            if (updatePreference) {
-              let dispatched = false;
-              try {
-                const result = await accounts.updateHistory(id, {
-                  ...options, enabled: body.enabled, confirmed: body.confirmed,
-                  onDispatch: () => { dispatched = true; },
-                });
-                auditEvent(`${kind}.updated`, id);
-                return json(res, { [kind]: result });
-              } catch (error) {
-                if (dispatched) auditEvent(`${kind}.unconfirmed`, id);
-                throw error;
-              } finally {
-                // Don't reuse a prior personalization context, even after a lost acknowledgement.
-                if (dispatched) continuationCache.evictByAccount(id);
-              }
-            }
             const result = kind === 'subscription' ? await accounts.refreshSubscription(id, options)
               : kind === 'quota' ? await accounts.refreshQuota(id, options)
               : await accounts.checkHistory(id, options);
@@ -2039,9 +2022,6 @@ export function createGateway({
             })),
             model: result.model,
             ...(result.attribution ? { attribution: result.attribution } : {}),
-            ...(result.conversationCleanedUp !== null && result.conversationCleanedUp !== undefined
-              ? { conversation_cleaned_up: result.conversationCleanedUp }
-              : {}),
           });
         }
         throw fault("UNSUPPORTED_ENDPOINT", 404);
@@ -2422,9 +2402,6 @@ export function createGateway({
                   ...(first.height ? { height: first.height } : {}),
                   ...(first.durationMs ? { durationMs: first.durationMs } : {}),
                   ...(result.attribution ? { attribution: result.attribution } : {}),
-                  ...(result.conversationCleanedUp !== null && result.conversationCleanedUp !== undefined
-                    ? { conversationCleanedUp: result.conversationCleanedUp }
-                    : {}),
                 };
                 const videoOnlyPayload = {
                   content: [{ type: "text", text: baseMetaLine }, videoBlock],

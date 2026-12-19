@@ -8,7 +8,7 @@ import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.
 import {
   CLI_AUTH_OWNER,
   CLI_VERSION,
-  GEMINI_CLI_HISTORY_HINT,
+  GEMINI_CLI_HISTORY_OFF_WARNING,
   createCliAuthManager,
   runGeminiCli,
 } from '../extensions/cli/cli.js';
@@ -488,7 +488,7 @@ test('CLI auth isolates owner from mcp-gemini-app: allows read-only reuse but re
 
   {
     const cap = makeCapture();
-    const code = await runGeminiCli(['login'], { env: cliEnv, authManager: cliAuth, stdout: cap.stdout, stderr: cap.stderr });
+    const code = await runGeminiCli(['login'], { env: cliEnv, authManager: cliAuth, historyFetch: async () => null, stdout: cap.stdout, stderr: cap.stderr });
     assert.equal(code, 0);
     assert.equal(cliTermsCalls, 1, 'default gemini-app login accepts native Gemini Terms after upfront disclosure');
     assert.match(cap.err, /accepts native Gemini Terms of Service/i);
@@ -498,7 +498,7 @@ test('CLI auth isolates owner from mcp-gemini-app: allows read-only reuse but re
 
   {
     const cap = makeCapture();
-    const code = await runGeminiCli(['login', '--no-accept-terms'], { env: cliEnv, authManager: cliAuth, stdout: cap.stdout, stderr: cap.stderr });
+    const code = await runGeminiCli(['login', '--no-accept-terms'], { env: cliEnv, authManager: cliAuth, historyFetch: async () => null, stdout: cap.stdout, stderr: cap.stderr });
     assert.equal(code, 0);
     assert.equal(cliTermsCalls, 1, '--no-accept-terms must skip acceptGoogleMainTerms');
     assert.match(cap.err, /Native Gemini Terms of Service acceptance is disabled/i);
@@ -1842,12 +1842,10 @@ test('CLI ask --pdf and standalone MCP ask_gemini documents load local PDFs safe
   );
 });
 
-test('gemini-app history reports ON/OFF/Unknown and only changes the account with --yes plus a verified read-back', async () => {
+test('gemini-app history is read-only (ON/OFF/Unknown) and rejects write actions', async () => {
   const calls = [];
   let value = true;
-  let readBackPin;
   let failRead = null;
-  let failWrite = null;
   const auth = {
     getValidCredential: async ({ signal } = {}) => {
       assert.ok(signal, 'history credential lookup must carry the run signal');
@@ -1858,12 +1856,7 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
   const historyFetch = async (token, opts) => {
     calls.push(['read', token, opts?.timeoutMs]);
     if (failRead) throw failRead;
-    return readBackPin !== undefined ? readBackPin : value;
-  };
-  const historyUpdate = async (token, enabled, opts) => {
-    calls.push(['write', token, enabled, opts?.timeoutMs]);
-    if (failWrite) throw failWrite;
-    value = enabled;
+    return value;
   };
   const run = async (argv, extra = {}) => {
     const cap = makeCapture();
@@ -1871,7 +1864,6 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
       env: {},
       authManager: auth,
       historyFetch,
-      historyUpdate,
       stdout: cap.stdout,
       stderr: cap.stderr,
       ...extra,
@@ -1879,12 +1871,12 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
     return { code, out: cap.out, err: cap.err };
   };
 
-  // 1. help documents the command and its confirmation flag.
+  // 1. help documents the read-only history command without --yes or on/off write actions.
   {
     const cap = makeCapture();
     assert.equal(await runGeminiCli(['--help'], { env: {}, stdout: cap.stdout, stderr: cap.stderr }), 0);
-    assert.match(cap.out, /gemini-app history \[status\|on\|off\] \[--yes\]/);
-    assert.match(cap.out, /--yes\s+Explicitly confirm changing the signed-in account's Gemini History setting/);
+    assert.match(cap.out, /gemini-app history \[status\]/);
+    assert.doesNotMatch(cap.out, /gemini-app history \[status\|on\|off\]/);
   }
 
   // 2. status is read-only: ON / OFF / Unknown (absence of the flag is never treated as OFF).
@@ -1895,38 +1887,32 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
     assert.equal(res.err, '');
     value = false;
     const off = await run(['history', 'status']);
-    assert.equal(off.out, 'Gemini History: OFF\n');
+    assert.equal(off.code, 0, off.err);
+    assert.match(off.out, /^Gemini History: OFF/);
+    assert.match(off.out, /myactivity\.google\.com\/product\/gemini/);
     value = null;
     const unknown = await run(['history', 'status', '--json']);
     assert.equal(unknown.code, 0);
     assert.deepEqual(JSON.parse(unknown.out), { ok: true, history: 'unknown', enabled: null });
     value = true;
-    const onJson = await run(['history', 'status', '--json', '--yes']);
+    const onJson = await run(['history', 'status', '--json']);
     assert.deepEqual(JSON.parse(onJson.out), { ok: true, history: 'on', enabled: true });
-    assert.deepEqual(calls.filter((c) => c[0] === 'write'), [], 'status never writes');
     assert.deepEqual(
       calls.filter((c) => c[0] === 'read').map((c) => [c[1], c[2]]),
       [['tok-history', 10000], ['tok-history', 10000], ['tok-history', 10000], ['tok-history', 10000]],
     );
   }
 
-  // 3. Changing the account without --yes is a usage error with zero RPCs and zero credential reads.
+  // 3. Write actions and invalid flags/arguments exit 2 with zero RPCs and zero credential reads.
   calls.length = 0;
-  for (const badArgv of [['history', 'on'], ['history', 'off'], ['history', 'off', '--json']]) {
-    const res = await run(badArgv);
-    assert.equal(res.code, 2, `expected exit 2 for ${JSON.stringify(badArgv)}`);
-    assert.equal(res.out, '');
-    assert.match(res.err, /requires explicit confirmation/);
-    assert.match(res.err, /--yes/);
-  }
-  assert.deepEqual(calls, []);
-
-  // 4. Usage guards: unknown action, extra positionals, over-long timeout, unknown flags.
   for (const badArgv of [
+    ['history', 'on'],
+    ['history', 'off'],
+    ['history', 'off', '--yes'],
     ['history', 'disable'],
-    ['history', 'on', 'extra'],
-    ['history', 'on', '--yes', '--timeout', '30'],
-    ['history', 'on', '--yes', '--stream'],
+    ['history', 'status', 'extra'],
+    ['history', 'status', '--timeout', '30'],
+    ['history', 'status', '--stream'],
   ]) {
     const res = await run(badArgv);
     assert.equal(res.code, 2, `expected exit 2 for ${JSON.stringify(badArgv)}: ${res.err}`);
@@ -1934,25 +1920,7 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
   }
   assert.deepEqual(calls, []);
 
-  // 5. Explicit --yes: one write with the exact boolean, then a read-back with the same token.
-  calls.length = 0;
-  {
-    const res = await run(['history', 'off', '--yes']);
-    assert.equal(res.code, 0, res.err);
-    assert.deepEqual(calls, [['credential'], ['write', 'tok-history', false, 10000], ['read', 'tok-history', 10000]]);
-    assert.equal(res.out, 'Gemini History: OFF (confirmed by read-back)\n');
-    assert.equal(res.err, '');
-    assert.equal(value, false);
-  }
-  calls.length = 0;
-  {
-    const res = await run(['history', 'on', '--yes', '--json', '--timeout', '12']);
-    assert.equal(res.code, 0, res.err);
-    assert.deepEqual(calls, [['credential'], ['write', 'tok-history', true, 12000], ['read', 'tok-history', 12000]]);
-    assert.deepEqual(JSON.parse(res.out), { ok: true, history: 'on', enabled: true, verified: true });
-    assert.equal(value, true);
-  }
-  // The shared unary transport rejects timeoutMs > 15000, so 15s is the exact accepted ceiling.
+  // 4. The shared unary transport rejects timeoutMs > 15000, so 15s is the exact accepted ceiling.
   for (const [seconds, expectedMs] of [['15', 15000], ['1', 1000]]) {
     calls.length = 0;
     const res = await run(['history', 'status', '--timeout', seconds]);
@@ -1967,37 +1935,7 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
     assert.deepEqual(calls, []);
   }
 
-  // 6. Read-back disagreement (stale value or missing flag) fails closed: one write, no retry.
-  for (const [action, stale] of [['on', false], ['on', null], ['off', true]]) {
-    calls.length = 0;
-    value = stale === null ? null : !stale;
-    readBackPin = stale;
-    const res = await run(['history', action, '--yes']);
-    assert.equal(res.code, 1, res.err);
-    assert.equal(res.out, '');
-    assert.deepEqual(calls, [['credential'], ['write', 'tok-history', action === 'on', 10000], ['read', 'tok-history', 10000]]);
-    const readLabel = stale === null ? 'Unknown' : stale ? 'ON' : 'OFF';
-    assert.match(res.err, new RegExp(`read-back did not confirm ${action.toUpperCase()} \\(read ${readLabel}\\)`));
-    assert.match(res.err, /HISTORY_UPDATE_UNCONFIRMED/);
-    assert.match(res.err, /Nothing is retried/);
-  }
-  readBackPin = undefined;
-
-  // 7. Write failure surfaces only a safe code, never upstream text, and never reads back or retries.
-  calls.length = 0;
-  failWrite = Object.assign(new Error('PRIVATE_UPSTREAM_SECRET'), { code: 'SUBSCRIPTION_TIMEOUT' });
-  {
-    const res = await run(['history', 'off', '--yes']);
-    assert.equal(res.code, 1);
-    assert.equal(res.out, '');
-    assert.deepEqual(calls, [['credential'], ['write', 'tok-history', false, 10000]]);
-    assert.match(res.err, /SUBSCRIPTION_TIMEOUT/);
-    assert.match(res.err, /never retries/);
-    assert.doesNotMatch(res.err, /PRIVATE_UPSTREAM_SECRET/);
-  }
-  failWrite = null;
-
-  // 8. Status read failures exit 1 with a safe code; upstream details stay hidden.
+  // 5. Status read failures exit 1 with a safe code; upstream details stay hidden.
   calls.length = 0;
   failRead = Object.assign(new Error('PRIVATE_UPSTREAM_SECRET'), { code: 'INVALID_HISTORY_PREFERENCE' });
   {
@@ -2009,7 +1947,7 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
   }
   failRead = null;
 
-  // 9. Not signed in: clean error pointing at login, no RPC attempted.
+  // 6. Not signed in: clean error pointing at login, no RPC attempted.
   calls.length = 0;
   {
     const res = await run(['history', 'status'], {
@@ -2023,7 +1961,7 @@ test('gemini-app history reports ON/OFF/Unknown and only changes the account wit
   }
 });
 
-test('gemini-app prints the Gemini History notice once to an interactive stderr only, never to stdout or JSON', async () => {
+test('gemini-app login warns on stderr only when History is OFF; ask stays silent with zero extra history RPCs', async () => {
   const askHandlers = {
     runAskGemini: async (args) => ({
       content: 'plain answer',
@@ -2036,90 +1974,56 @@ test('gemini-app prints the Gemini History notice once to an interactive stderr 
     }),
     formatError: (e) => e.message,
   };
-  const makeTtyCapture = (isTTY) => {
+  const authManager = { getValidCredential: async () => ({ access: 'tok-history' }) };
+
+  // 1. ask never prints a History-off notice or calls historyFetch.
+  {
     const cap = makeCapture();
-    if (isTTY !== null) cap.stderr.isTTY = isTTY;
-    return cap;
-  };
-  const ask = async (argv, { isTTY = true } = {}) => {
-    const cap = makeTtyCapture(isTTY);
-    const code = await runGeminiCli(argv, {
+    cap.stderr.isTTY = true;
+    const reads = [];
+    const code = await runGeminiCli(['ask', 'hello'], {
       env: {},
       stdin: makeStdin('', { isTTY: true }),
       stdout: cap.stdout,
       stderr: cap.stderr,
       toolHandlers: askHandlers,
+      authManager,
+      historyFetch: async (token) => { reads.push(token); return true; },
     });
-    return { code, out: cap.out, err: cap.err };
-  };
-
-  // 1. History-persisting model on an interactive terminal: exactly one stderr notice, stdout clean.
-  const neon = await ask(['ask', 'hello']);
-  assert.equal(neon.code, 0, neon.err);
-  assert.equal(neon.out, 'plain answer\n');
-  assert.equal(neon.err, `${GEMINI_CLI_HISTORY_HINT}\n`);
-  assert.match(neon.err, /gemini-neon, gemini-helium or gemini-carbon/);
-  assert.match(neon.err, /dedicated account/);
-  assert.match(neon.err, /gemini-app history off --yes/);
-  assert.equal(neon.out.includes('Gemini History'), false);
-
-  for (const model of ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-argon']) {
-    const perModel = await ask(['ask', '-m', model, 'hello']);
-    assert.equal(perModel.code, 0, perModel.err);
-    assert.equal(perModel.err.split('\n').filter(Boolean).length, 1, `one notice for ${model}`);
+    assert.equal(code, 0, cap.err);
+    assert.equal(cap.out, 'plain answer\n');
+    assert.equal(cap.err, '');
+    assert.deepEqual(reads, []);
   }
 
-  // 2. Temporary-chat models (Auto-equivalent) never announce.
-  for (const model of ['gemini-auto', 'gemini-flash-lite']) {
-    const temporary = await ask(['ask', '-m', model, 'hello']);
-    assert.equal(temporary.code, 0, temporary.err);
-    assert.equal(temporary.err, '');
+  // 2. login warns on stderr ONLY when History is explicitly OFF; stdout remains clean.
+  {
+    const cap = makeCapture();
+    const code = await runGeminiCli(['login'], {
+      env: {},
+      stdout: cap.stdout,
+      stderr: cap.stderr,
+      authManager: { ...authManager, login: async () => ({ subscriptionTier: 'pro', authPath: '/tmp/synthetic/auth.json' }) },
+      historyFetch: async () => false,
+    });
+    assert.equal(code, 0);
+    assert.match(cap.out, /Signed in to Google Gemini \(tier: AI Pro\)/);
+    assert.equal(cap.out.includes('History'), false);
+    assert.equal(cap.err, `${GEMINI_CLI_HISTORY_OFF_WARNING}\n`);
+    assert.match(cap.err, /forces Auto model selection/);
   }
 
-  // 3. --json keeps stdout valid JSON and the notice on stderr only.
-  const json = await ask(['ask', '--json', 'hello']);
-  assert.equal(json.code, 0, json.err);
-  assert.equal(json.err, `${GEMINI_CLI_HISTORY_HINT}\n`);
-  const parsed = JSON.parse(json.out);
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.content, 'plain answer');
-  assert.equal(json.out.includes('Gemini History'), false);
-
-  // 4. Non-interactive stderr (pipes, CI logs, redirected output) never receives the notice.
-  for (const isTTY of [false, null]) {
-    const redirected = await ask(['ask', 'hello'], { isTTY });
-    assert.equal(redirected.code, 0, redirected.err);
-    assert.equal(redirected.err, '');
+  // 3. login stays silent when History is ON, Unknown (null), or lookup fails.
+  for (const historyFetch of [async () => true, async () => null, async () => { throw new Error('offline'); }]) {
+    const cap = makeCapture();
+    const code = await runGeminiCli(['login'], {
+      env: {},
+      stdout: cap.stdout,
+      stderr: cap.stderr,
+      authManager: { ...authManager, login: async () => ({ subscriptionTier: 'pro', authPath: '/tmp/synthetic/auth.json' }) },
+      historyFetch,
+    });
+    assert.equal(code, 0);
+    assert.equal(cap.err, '');
   }
-
-  // 5. New login announces once on stderr; stdout stays the single signed-in line.
-  let loginStderr = '';
-  let loginStdout = '';
-  const code = await runGeminiCli(['login'], {
-    env: {},
-    stdin: makeStdin('', { isTTY: true }),
-    stdout: { write: (chunk) => { loginStdout += String(chunk); return true; } },
-    stderr: { write: (chunk) => { loginStderr += String(chunk); return true; } },
-    authManager: {
-      status: () => ({ signedIn: false }),
-      login: async () => ({ subscriptionTier: 'pro', authPath: '/tmp/synthetic/auth.json' }),
-    },
-  });
-  assert.equal(code, 0, loginStderr);
-  assert.match(loginStdout, /Signed in to Google Gemini \(tier: AI Pro\)/);
-  assert.equal(loginStdout.includes('Gemini History'), false);
-  assert.equal(loginStderr, `${GEMINI_CLI_HISTORY_HINT}\n`);
-
-  // 6. The history command itself never prints the notice.
-  const historyCap = makeTtyCapture(true);
-  const historyCode = await runGeminiCli(['history', 'status'], {
-    env: {},
-    stdout: historyCap.stdout,
-    stderr: historyCap.stderr,
-    authManager: { getValidCredential: async () => ({ access: 'tok-history' }) },
-    historyFetch: async () => true,
-  });
-  assert.equal(historyCode, 0, historyCap.err);
-  assert.equal(historyCap.out, 'Gemini History: ON\n');
-  assert.equal(historyCap.err, '');
 });

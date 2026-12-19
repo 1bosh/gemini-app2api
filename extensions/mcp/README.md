@@ -18,7 +18,7 @@ Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or a
 | `gemini_search` | Run a Google Search-grounded query via Gemini Auto (`native_search`, temporary chat) and return the answer with a verified Markdown `Sources` list. |
 | `gemini_generate_image` | Generate or edit images natively via Google Nano Banana (`aspect_ratio`, optional `quality`: `"auto"` / `"high"` / `"hd"` / `"standard"` for account tier routing, not a resolution guarantee, up to 4 reference `images`, and optional create-only `output_path`). |
 | `gemini_generate_music` | Generate full original music tracks natively via Google Lyria 3.5 (`format`: `mp3` or `mp4` with album art, optional `include_cover`, and create-only `output_path` / `cover_output_path`). |
-| `gemini_generate_video` | Generate original MP4 videos or animated GIFs natively via Google Veo (`format`: `mp4` default or `gif`; `aspect_ratio`: `16:9` or `9:16`; optional up to `3` reference `images` for I2V/R2V, `include_thumbnail`, and create-only `output_path` / `thumbnail_output_path`; requires AI Plus / Pro / Ultra; uses a non-temporary conversation for async polling with best-effort `DeleteConversation` cleanup — cleanup failures are reported via `_meta.conversationCleanedUp: false` without discarding the output). |
+| `gemini_generate_video` | Generate original MP4 videos or animated GIFs natively via Google Veo (`format`: `mp4` default or `gif`; `aspect_ratio`: `16:9` or `9:16`; optional up to `3` reference `images` for I2V/R2V, `include_thumbnail`, and create-only `output_path` / `thumbnail_output_path`; requires AI Plus / Pro / Ultra; uses temporary chat). |
 | `gemini_youtube` *(opt-in)* | Watch and analyze a public YouTube video via Google native `youtube_tool` with best-effort post-turn `DeleteConversation` cleanup. **Off by default** — enable with `GEMINI_MCP_NATIVE_YOUTUBE=1`, `--enable-youtube`, or the interactive settings panel. |
 | `gemini_quota` | Check your Google Gemini subscription tier (`Free`, `AI Plus`, `AI Pro`, `AI Ultra`) and remaining quota windows. |
 | `gemini_account` | Open the interactive MCP App Account & Settings panel (Google OAuth sign-in/out, signed-in account email, Gemini Terms acceptance, profile-scoped Tool Routing switches, Worker Default Model selector, live quota windows, and the chat-privacy reminder with Gemini History status) or check/manage account state. |
@@ -27,23 +27,22 @@ Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or a
 
 ## Chat Privacy & Gemini History
 
-> **Your chats can be saved by Google.** Explicit `gemini-neon`, `gemini-helium` and `gemini-carbon` turns — and any ordinary chat that falls back to them — run as **normal Gemini conversations, not temporary chats**. Google may store your prompts, code and tool results in **Gemini History** on the signed-in Google account.
+> **Explicit models require Gemini History ON.** `gemini-neon`, `gemini-helium`, `gemini-carbon`, and opt-in `gemini_youtube` run as **normal Gemini conversations, not temporary chats**, so Google may store prompts, code and tool results in **Gemini History** on the signed-in Google account. `gemini-auto`, Search, Image, Music and Video all use temporary chat.
 
 - **Use a dedicated Google account** for coding agents instead of your primary personal account.
-- **Turn Gemini History off** for that account: in the Gemini App panel (Direct OAuth) or at [Google Gemini Activity](https://myactivity.google.com/product/gemini) → **Turn off** (choose *Turn off*, not *Turn off and delete history*, to keep existing chats).
-- Turning history off **does not delete existing chats**, some connected apps may stop working, and Google may still retain data. The setting affects the whole Google account. Gemini **Memory** is a separate Google setting that this tool never changes.
+- **Do not turn Gemini History off** if you use explicit models (`gemini-neon`, `gemini-helium`, `gemini-carbon`) or `gemini_youtube`: when History is off, Google forces Auto model selection and those calls fail until History is turned on at [Google Gemini Activity](https://myactivity.google.com/product/gemini).
+- **Gemini Memory** is a separate Google setting that this tool never changes; manage it inside Gemini itself.
 
-The reminder is rendered in **EN / 繁體中文 / 简体中文** in the Gemini App panel for **both** brand-new sign-ins and already signed-in users after an upgrade. It lives only in the MCP App UI resource: it never appears in model-visible tool text/JSON, and never touches MCP `stdio` framing.
+The notice is rendered in **EN / 繁體中文 / 简体中文** in the Gemini App panel. It lives only in the MCP App UI resource: it never appears in model-visible tool text/JSON, and never touches MCP `stdio` framing.
 
-### Managing Gemini History from the panel (Direct OAuth only)
+### Checking Gemini History from the panel (Direct OAuth only, read-only)
 
-- **Check history setting** reads a single boolean: `On`, `Off`, or `Unknown` (Google reported no saved preference). Reads are throttled to one per 30 seconds and are **never** triggered by generation requests, panel polling, tool listing or startup. Each account RPC stays inside the shared 15-second per-call transport cap (a write + its read-back share a 30-second overall deadline).
-- **Turn off history / Turn on history** needs an explicit click **and** a second in-panel confirmation that carries the full snapshot: `expected_account_epoch`, `expected_server_instance_id` and the observed `expected_history_enabled`. A write is refused with `HISTORY_CHECK_REQUIRED` unless a check already succeeded for **that** account epoch and server instance and still reports the observed value — no blind, stale or unknown mutations. A change is only reported as successful after a Google read-back returns the requested value; a failed, timed-out or mismatched write returns `HISTORY_UPDATE_UNCONFIRMED` and is **never retried automatically** — check [Google Gemini Activity](https://myactivity.google.com/product/gemini) before trying again.
+- **Check history setting** reads a single boolean: `On`, `Off`, or `Unknown` (Google reported no saved preference). Reads are throttled to one per 30 seconds and are **never** triggered by generation requests, panel polling, tool listing or startup. Each account RPC stays inside the shared 15-second per-call transport cap. If History is `Off`, the panel shows an amber warning linking to [Google Gemini Activity](https://myactivity.google.com/product/gemini). This tool never modifies your Google History setting.
 - History state is memory-only for the current server run and Direct account epoch. It is dropped on account change/sign-out/restart and is never written to `settings.json`.
-- No model-callable tool can read or change Gemini History: both actions live behind the app-UI-only `gemini_account_ui_action` boundary (`_meta.ui.visibility: ["app"]`), and `gemini_account`/`gemini_quota` results stay history-free.
+- No model-callable tool can read Gemini History: `check_history` lives behind the app-UI-only `gemini_account_ui_action` boundary (`_meta.ui.visibility: ["app"]`), and `gemini_account`/`gemini_quota` results stay history-free.
 - **Only connect this server to an MCP host you trust that honours app-only tool visibility** (MCP Apps / `_meta.ui.visibility: ["app"]`). Server-side gating only blocks clients that do not declare the MCP UI capability; a host that never renders the panel, or that ignores app-only visibility and lets a model invoke every listed tool, would expose `gemini_account_ui_action`. There is no cryptographic separation between a model and an app-only tool — the boundary is host-enforced.
-- **Gateway mode never reads or changes a Google account.** Pool accounts belong to the Gateway: ask your Gateway administrator to check or turn off Gemini History for every account in the Gateway **Admin Panel → Accounts**. In Gateway mode the panel only shows that guidance.
-- `npx mcp-gemini-app login` prints the same reminder on **stderr** after sign-in, so stdout stays one machine-readable line for pipelines/JSON (and MCP `stdio` framing is never touched). Headless `agy` UI-less surfaces get no injected reminder — manage history on the Google Gemini Activity page linked above.
+- **Gateway mode never queries a Google account.** Pool accounts belong to the Gateway: check account History status in the Gateway **Admin Panel → Accounts**. In Gateway mode the panel only shows that guidance.
+- `npx mcp-gemini-app login` prints the privacy notice on **stderr** after sign-in, so stdout stays one machine-readable line for pipelines/JSON (and MCP `stdio` framing is never touched). Headless `agy` UI-less surfaces get no injected reminder — manage history on the Google Gemini Activity page linked above.
 
 ## Quick Start (100% Local `stdio`)
 
@@ -59,7 +58,7 @@ On a headless VPS / remote SSH box, use manual callback paste:
 npx -y mcp-gemini-app login --remote
 ```
 
-Credentials are saved locally with `0600` permissions at `~/.gemini-app2api-mcp/auth.json`. Completing `mcp-gemini-app login` also submits acceptance of native Google Gemini Terms of Service (disclosed in the login prompt; pass `--no-accept-terms` for sign-in only) and prints the chat-privacy reminder (EN / 繁體中文 / 简体中文) to **stderr**: Neon / Helium / Carbon chats are ordinary Gemini chats, so prefer a dedicated Google account and turn Gemini History off.
+Credentials are saved locally with `0600` permissions at `~/.gemini-app2api-mcp/auth.json`. Completing `mcp-gemini-app login` also submits acceptance of native Google Gemini Terms of Service (disclosed in the login prompt; pass `--no-accept-terms` for sign-in only) and prints the chat-privacy notice (EN / 繁體中文 / 简体中文) to **stderr**: explicit models and YouTube summary require Gemini History ON and run as normal Gemini chats, so prefer a dedicated Google account (`gemini-auto`, Search, Image, Music and Video use temporary chat).
 
 ### 2. Register in your MCP client
 

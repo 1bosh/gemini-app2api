@@ -33,7 +33,7 @@ const SUBSCRIPTION_PLAN_LABELS = Object.freeze({
 // never sent to the model, never an AI-callable tool, never triggers an account/history lookup.
 export const GEMINI_HISTORY_PRIVACY_URL = 'https://myactivity.google.com/product/gemini';
 export const GEMINI_HISTORY_PRIVACY_NOTICE =
-  'Privacy notice: explicit Gemini models (Neon, Helium, Carbon) use ordinary Google Gemini chat, so prompts, source code, file contents, and tool results may be saved in your Google account\'s Gemini History. Use a dedicated Google account for coding agents. To stop new history, turn off Gemini History at https://myactivity.google.com/product/gemini — choose "Turn off" instead of "Turn off and delete activity" if you want to keep old conversations. Only Auto / mode-6 requests use temporary chat. This plugin never changes your Google account settings.';
+  'Privacy notice: explicit Gemini models (Neon, Helium, Carbon) require Gemini History ON and run as ordinary Google Gemini chats, so prompts, source code, file contents, and tool results may be saved in your Google account. Use a dedicated Google account for coding agents. Turning Gemini History off at https://myactivity.google.com/product/gemini causes Google to force Auto model selection for explicit models. Only Auto / mode-6 requests use temporary chat. This plugin never changes your Google account settings.';
 
 const MAX_NOTIFIED_PRIVACY_IDENTITIES = 64;
 

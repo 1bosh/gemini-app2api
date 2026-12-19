@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { parse, lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import { decodeSubscription, safeSubscription, buildSubscriptionRequest, SUBSCRIPTION_CAPABILITY_USER_TIER } from '../src/gateway/subscription.mjs';
-import { fetchGoogleHistory, updateGoogleHistory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
 import { hasCarbonAttribution, isConfirmedNeonExcludedSubscription, isConfirmedCarbonExcludedSubscription, modelRoutingAllowed, publishedModelRoutingAllowed, modelState, verifiedState } from '../src/gateway/provider-state.mjs';
 import { fixture } from './gateway-fixture.mjs';
 const snapshot = (tier = 2) => v(21, tier);
@@ -128,7 +128,7 @@ test('subscription request uses GetUserStatus with RequestMetadata advertising E
   assert.equal(val, 529);
 });
 
-test('History reads and writes are scoped only to bard_activity_enabled, including explicit false', async () => {
+test('History reads are read-only and scoped only to bard_activity_enabled, including explicit false', async () => {
   const sent = [];
   const reply = payload => ({ connect: () => {
     const client = new EventEmitter(); client.destroy = () => {};
@@ -150,16 +150,6 @@ test('History reads and writes are scoped only to bard_activity_enabled, includi
     assert.equal(read.path, '/assistant.mobile.robin.RobinService/ReadUserPreferences');
     assert.deepEqual(read.fields.map(f => f.number), [1, 2]);
     assert.deepEqual(read.fields[0].payload, m(1, Buffer.from('bard_activity_enabled')));
-    await updateGoogleHistory('synthetic', enabled, reply(v(1, 1)));
-    const history = sent.pop();
-    assert.equal(history.path, '/assistant.mobile.robin.RobinService/UpdateUserPreferences');
-    assert.deepEqual(history.fields.map(f => f.number), [1, 2, 3]);
-    assert.deepEqual(history.fields[0].payload, v(5, Number(enabled)));
-    assert.deepEqual(history.fields[1].payload, m(1, Buffer.from('bard_activity_enabled')));
-    assert.deepEqual(history.fields[2].payload, read.fields[1].payload);
-  }
-  for (const payload of [Buffer.alloc(0), v(1,0), v(1,2), m(1, Buffer.from([1])), Buffer.concat([v(1,1),v(1,1)])]) {
-    await assert.rejects(updateGoogleHistory('synthetic', false, reply(payload)), { code: 'HISTORY_UPDATE_UNCONFIRMED' });
   }
   assert.equal(await fetchGoogleHistory('synthetic',reply(m(1,v(200,1)))),null);
   for (const bytes of [v(1,0),m(1,v(5,2)),m(1,Buffer.concat([v(5,1),v(5,0)]))]) {
@@ -167,54 +157,20 @@ test('History reads and writes are scoped only to bard_activity_enabled, includi
   }
 });
 
-test('History writes require explicit consent and read-back; no experimental account controls are exposed', async t => {
-  const calls = []; let value = false;
-  const f = await fixture({ historyFetch: async () => { calls.push('read'); return value; },
-    historyUpdate: async (_, enabled) => { value = enabled; calls.push(enabled); },
-    });
+test('History write endpoint and experimental account controls are not exposed', async t => {
+  let reads = 0;
+  const f = await fixture({ historyFetch: async () => { reads++; return true; } });
   t.after(f.close);
   const root = 'accounts/acc-0/';
   const patch = body => ({ method: 'PATCH', body });
-  const valid = { enabled: true, confirmed: true };
-  const change = body => f.admin(root + 'history', patch(body));
+  const valid = { enabled: false, confirmed: true };
+  assert.ok((await f.admin(root + 'history', patch(valid))).status >= 400);
   for (const sender of [f.request, f.api]) assert.ok((await sender('/admin/api/' + root + 'history', patch(valid))).status >= 400);
-  for (const body of [{}, {enabled: false}, {...valid, confirmed: 'true'}, {...valid, enabled: 0}, {...valid, delete: true}, {...valid, fieldMask: 'enable_memory'}]) assert.equal((await change(body)).status, 400);
   for (const kind of ['memory','personal-context','gemini-context']) {
     assert.ok((await f.admin(root + kind, patch(valid))).status >= 400);
     assert.ok((await f.admin(root + kind, { method: 'POST', body: {} })).status >= 400);
   }
-  assert.deepEqual(calls, []);
-  for (const enabled of [true, false]) {
-    const res = await change({ ...valid, enabled });
-    assert.equal(res.status, 200);
-    assert.equal((await res.json()).history.enabled, enabled);
-  }
-  assert.deepEqual(calls, [true, 'read', false, 'read']);
-  f.app.accounts.historyFetch = async () => null;
-  const lost = await change(valid);
-  assert.equal(lost.status, 502); assert.equal((await lost.json()).error.code, 'HISTORY_UPDATE_UNCONFIRMED');
-  assert.equal(calls.length, 5);
-});
-
-test('History changes serialize per account; uncertain outcomes cannot silently succeed or retry', async t => {
-  let entered, release, writes = 0;
-  const started = new Promise(r => { entered = r; }); const gate = new Promise(r => { release = r; });
-  const f = await fixture({ historyUpdate: async () => { writes++; entered(); await gate; }, historyFetch: async () => true }); t.after(f.close);
-  const path = 'accounts/acc-0/history'; const change = () => f.admin(path, { method: 'PATCH', body: { enabled: false, confirmed: true } });
-  const pending = change(); await started;
-  try {
-    assert.equal((await change()).status, 409);
-    assert.equal((await f.admin('accounts/acc-0/history', { method: 'PATCH', body: { enabled: true, confirmed: true } })).status, 409);
-    assert.equal((await f.admin(path, { method: 'POST', body: {} })).status, 409);
-  } finally { release(); }
-  const failed = await pending;
-  assert.equal(failed.status, 502);
-  assert.equal((await failed.json()).error.code, 'HISTORY_UPDATE_UNCONFIRMED');
-  f.app.accounts.historyFetch = async () => null;
-  assert.equal((await change()).status, 502);
-  f.app.accounts.historyUpdate = async () => { writes++; throw Error('PRIVATE_UPSTREAM'); };
-  const lost = await change(); assert.equal(lost.status, 502); assert.doesNotMatch(await lost.text(), /PRIVATE_UPSTREAM/);
-  assert.equal(writes, 3);
+  assert.equal(reads, 0);
 });
 
 test('History check is explicit, scoped, throttled, CSRF protected, and not persisted', async t => {

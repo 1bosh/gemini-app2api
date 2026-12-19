@@ -106,9 +106,9 @@ Use `gemini-app check-update` or `gemini-app check-update --json` to compare the
 | `gemini-app search [options] [query...]` | Run a Google Search-grounded query via Gemini Auto (`native_search`, temporary chat) with optional `-s`/`--system`, `--system-file`, `--no-sources`, `-o`/`--output`, `--json`, `--timeout`. |
 | `gemini-app image [options] [prompt...]` | Generate or edit an image via Gemini Nano Banana with optional `-r`/`--reference` (up to 4), `-a`/`--aspect-ratio`, `-m`/`--model`, `-o`/`--output` (create-only path or `-` for raw stdout bytes), `--json`, `--timeout`. |
 | `gemini-app music [options] [prompt...]` | Generate a full original music track via Gemini Lyria 3.5 with optional `--format <mp3\|mp4>` (default `mp3`), `--cover <path>` (1024×1024 album art), `-m`/`--model`, `-o`/`--output` (create-only path or `-` for raw stdout bytes), `--json`, `--timeout`. |
-| `gemini-app video [options] [prompt...]` | Generate an original MP4 video or animated GIF via Gemini Veo (AI Plus / Pro / Ultra; `veo` / `veo-3` alias the same Auto routing policy) with optional `--format <mp4\|gif>`, `-r`/`--reference <path\|url>` (up to 3 images for I2V/R2V), `-a`/`--aspect-ratio <16:9\|9:16>`, `--thumbnail <path>`, `-m`/`--model`, `-o`/`--output` (create-only path or `-` for raw stdout bytes), `--json`, `--timeout` (default `300s`; uses non-temporary conversation for async polling with best-effort `DeleteConversation` cleanup). |
+| `gemini-app video [options] [prompt...]` | Generate an original MP4 video or animated GIF via Gemini Veo (AI Plus / Pro / Ultra; `veo` / `veo-3` alias the same Auto routing policy) with optional `--format <mp4\|gif>`, `-r`/`--reference <path\|url>` (up to 3 images for I2V/R2V), `-a`/`--aspect-ratio <16:9\|9:16>`, `--thumbnail <path>`, `-m`/`--model`, `-o`/`--output` (create-only path or `-` for raw stdout bytes), `--json`, `--timeout` (default `300s`; uses temporary chat). |
 | `gemini-app quota [--json] [--timeout <sec>]` | Print subscription tier (`Free`, `AI Plus`, `AI Pro`, `AI Ultra`) and remaining quota windows. |
-| `gemini-app history [status\|on\|off] [--yes] [--json] [--timeout <sec>]` | Print this account's Gemini Apps Activity (History) setting as `ON`, `OFF` or `Unknown`; `on`/`off` requires `--yes`, writes only that setting, and is verified by a read-back. |
+| `gemini-app history [status] [--json] [--timeout <sec>]` | Read-only check of this account's Gemini Apps Activity (History) setting (`ON`, `OFF`, or `Unknown`). |
 | `gemini-app models [--json]` | List available models, context windows, and capabilities. |
 | `gemini-app login [--remote] [--no-accept-terms]` | Sign in via localhost OAuth (accepts native Gemini Terms on completion; pass `--no-accept-terms` for sign-in only, or `--remote` to paste redirect URL). |
 | `gemini-app status` | Print auth status and token validity as JSON (exits `0` when ready, `1` when not signed in). |
@@ -118,20 +118,17 @@ Use `gemini-app check-update` or `gemini-app check-update --json` to compare the
 
 ```bash
 gemini-app history                 # ON | OFF | Unknown (read-only)
-gemini-app history off --yes       # explicit confirmation flag required
-gemini-app history on --yes --json
+gemini-app history status --json
 ```
 
-- **Read-only by default**: `status` only reads the single `bard_activity_enabled` account preference. `Unknown` means Google did not report an explicit value — absence is never treated as `OFF`.
-- **Explicit confirmation flag**: non-interactive mode, so `on`/`off` refuses to touch the account without `--yes` (exit `2`, zero RPCs). Only that one setting is written; chat contents and other preferences are never read or changed.
-- **Verified read-back, never retried**: the same access token performs the write and the read-back, so both RPCs provably target the same account. A failed or unconfirmed change exits `1` with a safe error code (`HISTORY_UPDATE_UNCONFIRMED`); it is never retried automatically and only codes (never upstream messages or account identifiers) are printed.
-- **Gemini History notice**: ordinary chats on `gemini-neon`, `gemini-helium` or `gemini-carbon` can be saved to the signed-in account's Google Gemini history, so a one-line notice is written to stderr on `login` and once per `ask` invocation that uses a history-persisting model (never to stdout, `--json`, or model output). It is printed only when stderr is an interactive terminal, so pipes and CI logs stay clean; the CLI stores no cross-run marker, so an already-signed-in account sees it once per invocation rather than once ever. With no reliable channel (non-TTY stderr) the notice is skipped instead of guessed. Use a dedicated account and `gemini-app history off --yes`.
+- **Read-only diagnostic**: `gemini-app history [status]` only reads the single `bard_activity_enabled` account preference (`Unknown` means Google did not report an explicit value — absence is never treated as `OFF`). The CLI never modifies your Google account settings; manage Gemini History at [Google Gemini Activity](https://myactivity.google.com/product/gemini).
+- **Why History ON matters**: when Gemini History is `OFF`, Google forces Auto model selection, so explicit models (`gemini-neon`, `gemini-helium`, `gemini-carbon`) and YouTube summary will fail (`gemini-auto`, `search`, `image`, `music`, and `video` use temporary chat and still work). On `gemini-app login`, the CLI runs a bounded best-effort read-only check and prints a warning to `stderr` **only** if History is explicitly `OFF` (never to `stdout`, `--json`, or model output). Prefer a dedicated Google account for coding agents.
 
 ### Exit Codes
 
 - `0`: Success
 - `1`: Auth, upstream, network, max-turns, schema-mismatch, or incomplete response error (details on `stderr`)
-- `2`: Invalid CLI usage / arguments / invalid `--schema` / `history on|off` without `--yes`
+- `2`: Invalid CLI usage / arguments / invalid `--schema`
 - `130`: Interrupted by `SIGINT` (Ctrl-C)
 
 ## Reuse Existing Auth

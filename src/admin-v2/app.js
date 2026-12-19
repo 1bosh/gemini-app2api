@@ -307,7 +307,7 @@ async function api(path, { method = 'GET', data, signal, onResponse } = {}) {
 function expireSession() {
   modelTests.clear(); revealedKeys.clear();
   quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); historyChecks.clear(); accountDisclosures.clear();
-  statusScan = null; historyBatch = null; statusChecked.clear();
+  statusScan = null; statusChecked.clear();
   S.epoch++; S.routeEpoch++; S.authenticated = false; S.csrf = ''; S.overview = null; S.accounts = null; S.keys = null; S.settings = null; S.draft = null; S.diagnostics = null; S.configCopied = false; S.lastInspectedRequestId = ''; S.folds = {}; S.deepLink = {}; S.accountNotice = '';
   S.accountQuery = ''; S.accountStatus = ''; S.accountAttention = false; S.accountCategory = ''; S.accountQuickFilter = ''; S.selectedAccountId = ''; S.pendingAccountLookup = ''; closeAccountDrawer(false);
   S.loginAcceptTerms = false;
@@ -550,7 +550,7 @@ function renderPage() {
 function updateContent() { const saved = captureFocus(); const container = $('page-content'); if (container) container.replaceChildren(renderPage()); renderAccountDrawer(); restoreFocus(saved); restoreDisplacedAccountFocus(saved); keepDrawerFocus(saved); }
 function scheduleRefresh() { clearInterval(S.timer); S.timer = S.authenticated ? setInterval(maybeAutoRefresh, 15000) : null; }
 function canAutoRefresh() {
-  return S.auto && !historyBatch?.busy && S.authenticated && S.accounts !== null && !document.hidden && !S.bulkBusy && !S.loading && !S.actionBusy && !S.settingsBusy && !settingsDirty() && !$('action-dialog').open && !S.testBusy && ![...modelTests.values()].some(r => r.status === 'busy') && !quotaPending.size && !subscriptionPending.size && !document.activeElement?.matches('textarea,input:not([type="checkbox"]):not([type="radio"]),select:not(#account-status):not(#account-test-model)');
+  return S.auto && S.authenticated && S.accounts !== null && !document.hidden && !S.bulkBusy && !S.loading && !S.actionBusy && !S.settingsBusy && !settingsDirty() && !$('action-dialog').open && !S.testBusy && ![...modelTests.values()].some(r => r.status === 'busy') && !quotaPending.size && !subscriptionPending.size && !document.activeElement?.matches('textarea,input:not([type="checkbox"]):not([type="radio"]),select:not(#account-status):not(#account-test-model)');
 }
 function maybeAutoRefresh() {
   if (canAutoRefresh() && Date.now() >= S.nextAuto) void startBulkRefresh('auto');
@@ -890,33 +890,25 @@ function accountPrivacyView(a) {
   const label = check?.pending ? L('Checking…', '查詢中…', '查询中…')
     : !check || blocked ? L('Not checked', '尚未查詢', '尚未查询')
     : enabled == null ? t('unknown') : enabled ? L('On', '已開啟', '已开启') : L('Off', '已關閉', '已关闭');
+  const badgeTone = enabled === false ? 'amber' : enabled === true ? 'teal' : '';
   const hint = check?.throttled ? L('Wait 30 seconds between checks.', '每隔 30 秒可查詢一次。', '每隔 30 秒可查询一次。')
-    : check?.unconfirmed ? L('Change not verified. Check again before retrying.', '未能確認變更，請先重新查詢。', '未能确认更改，请先重新查询。')
     : check?.failed ? L('Could not check this setting.', '暫時無法取得設定。', '暂时无法获取设置。')
     : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 沒有提供這項設定的狀態。', 'Google 未提供这项设置的状态。')
-    : L('Controls whether new chats appear in your Google account. Manage Memory separately in Gemini.', '決定新對話會否在 Google 帳戶中顯示。記憶功能請到 Gemini App 管理。', '决定新对话是否显示在 Google 账户中。请在 Gemini 应用中单独管理记忆功能。');
+    : enabled === false ? L('Gemini History is off. Google forces Auto model selection for this account, so explicit models (Neon, Helium, Carbon) and YouTube summary will fail until turned on in Google Activity.', '此帳戶的 Gemini 對話記錄已關閉。Google 會強制改用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，需先在 Google 開啟記錄。', '此账户的 Gemini 对话历史记录已关闭。Google 会强制使用 Auto 模型，明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将失败，需先在 Google 开启记录。')
+    : L('Explicit models (Neon, Helium, Carbon) and YouTube require Gemini History on and run as normal Gemini chats — use a dedicated Google account. Auto, Search, Image, Music and Video use temporary chat.', '明確指定模型（Neon、Helium、Carbon）與 YouTube 需開啟 Gemini 對話記錄並以一般對話執行，建議使用專用 Google 帳戶；Auto、搜尋、圖片、音樂與影片使用臨時對話。', '明确指定模型（Neon、Helium、Carbon）与 YouTube 需开启 Gemini 对话历史记录并以普通对话运行，建议使用专用 Google 账户；Auto、搜索、图片、音乐与视频使用临时对话。');
   return el('section', { class: 'account-subscription', 'data-history': a.id },
-    el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录')), badge(label, '', false, { 'data-history-status': '' }),
-      btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending || accountBusy()) }),
-      typeof enabled === 'boolean' && btn(enabled ? L('Turn off history', '關閉對話記錄', '关闭历史记录') : L('Turn on history', '開啟對話記錄', '开启历史记录'), () => confirmHistoryChange(a, !enabled), { class: 'compact', 'data-action': 'toggle-history', 'data-id': a.id, disabled: accountBusy() })),
+    el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录')), badge(label, badgeTone, false, { 'data-history-status': '' }),
+      btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending || accountBusy()) })),
     el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
       el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage on Google', '到 Google 管理對話記錄', '前往 Google 管理历史记录')),
       !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(check.checkedAt))));
 }
-function confirmHistoryChange(a, enabled) {
-  const title = enabled ? L('Turn on Gemini chat history?', '開啟 Gemini 對話記錄？', '开启 Gemini 对话历史记录？') : L('Turn off Gemini chat history?', '關閉 Gemini 對話記錄？', '关闭 Gemini 对话历史记录？');
-  const description = enabled
-    ? L('This affects the entire Google account. New chats, API prompts, attachments and tool results may be saved. Previously connected apps may regain access.', '這會影響整個 Google 帳戶。Google 可能儲存新對話、API 內容、附件和工具結果。曾經連結的應用程式也可能重新取得存取權。', '这会影响整个 Google 账户。Google 可能保存新对话、API 内容、附件和工具结果。之前关联的应用也可能重新获得访问权限。')
-    : L('This affects the entire Google account. It does not delete existing chats. Some connected apps may stop working. Google may still retain data.', '這會影響整個 Google 帳戶，不會刪除舊對話。部分已連結的應用程式可能無法使用，Google 仍可能保留資料。', '这会影响整个 Google 账户，不会删除已有对话。部分已关联的应用可能无法使用，Google 仍可能保留数据。');
-  confirmDialog(title, description, accountDisplayName(a) + ' · ' + a.id, async () => { await requestHistory(a.id, enabled); }, enabled ? L('Turn on history', '開啟對話記錄', '开启历史记录') : L('Turn off history', '關閉對話記錄', '关闭历史记录'), true);
-}
-// Only an authenticated, visible Accounts page schedules reads. Mutations are
-// possible only via a confirmation dialog for a frozen set of account IDs.
-let statusScan = null, historyBatch = null;
+// Only an authenticated, visible Accounts page schedules read-only status checks.
+let statusScan = null;
 const statusChecked = new Map();
 const canManageStatus = a => a.enabled && a.authenticationStatus === 'signed_in' && a.routingAllowed !== false;
 const activeAccount = id => S.accounts?.find(a => a.id === id && canManageStatus(a));
-const accountBusy = () => Boolean(statusScan || historyBatch?.busy);
+const accountBusy = () => Boolean(statusScan);
 function historyGroups() {
   const eligible = (S.accounts || []).filter(canManageStatus);
   const on = eligible.filter(a => historyChecks.get(a.id)?.enabled === true);
@@ -925,11 +917,17 @@ function historyGroups() {
 }
 function historyPulse() {
   const { on, off, total, unknown } = historyGroups();
+  const sub = statusScan
+    ? L('Checking status… ', '正在查詢狀態… ', '正在查询状态… ') + (statusScan.total - statusScan.waiting.size) + '/' + statusScan.total
+    : L(off + ' off (Auto only) · ' + unknown + ' unchecked', off + ' 個已關閉（僅 Auto）· ' + unknown + ' 個未確認', off + ' 个已关闭（仅 Auto）· ' + unknown + ' 个未确认');
   return el('article', { class: 'pulse-card', id: 'history-pulse' },
-    el('div', { class: 'pulse-head' }, L('CHAT HISTORY', '對話記錄', '对话历史记录'), versionTag() && badge(versionTag())),
-    el('div', { class: 'pulse-main' }, el('span', { class: 'pulse-value number' }, num(off), el('small', {}, ' / ' + num(total))),
-      el('span', { class: 'pulse-sub' }, L('accounts with history off', '個帳戶已關閉記錄', '个账户已关闭记录'))),
-    el('div', { class: 'pulse-sub' }, L(on.length + ' on · ' + unknown + ' unchecked', on.length + ' 個已開啟 · ' + unknown + ' 個未確認', on.length + ' 个已开启 · ' + unknown + ' 个未确认')));
+    el('div', { class: 'pulse-head' }, el('span', {}, L('CHAT HISTORY', '對話記錄', '对话历史记录')),
+      off > 0 ? badge(L(off + ' off', off + ' 已關閉', off + ' 已关闭'), 'amber', true) : (versionTag() && badge(versionTag()))),
+    el('div', { class: 'pulse-main' }, el('span', { class: 'pulse-value number' }, num(on.length), el('small', {}, ' / ' + num(total))),
+      el('span', { class: 'pulse-sub' }, L('accounts with history on', '個帳戶已開啟記錄', '个账户已开启记录'))),
+    el('div', { class: 'row' },
+      el('div', { class: 'pulse-sub', id: 'history-progress', role: 'status' }, sub),
+      btn(L('Refresh', '更新', '刷新'), () => scanAccountStatus('manual'), { id: 'refresh-account-status', class: 'compact quiet', disabled: DEMO || accountBusy() || !total })));
 }
 function accountStatusStrip(a) {
   const eligible = canManageStatus(a), h = eligible ? historyChecks.get(a.id) : null;
@@ -938,36 +936,20 @@ function accountStatusStrip(a) {
   const checking = h?.pending || statusScan?.waiting.has(a.id);
   const history = !eligible ? L('Skipped', '略過', '跳过') : checking ? L('Checking…', '查詢中…', '查询中…')
     : h?.enabled === false ? L('Off', '已關閉', '已关闭') : h?.enabled === true ? L('On', '已開啟', '已开启')
-    : h?.unconfirmed ? L('Not verified', '未能確認', '未能确认') : h?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
+    : h?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
   const historyLabel = L('History: ', '記錄：', '历史：') + history;
   const historyDetail = h?.errorCode ? ` (${h.errorCode}${h.errorStatus ? ` · HTTP ${h.errorStatus}` : ''})` : '';
   return el('span', { class: 'account-status-strip', 'data-status-strip': a.id },
     el('span', { class: 'plan-pill' }, plan || (checking ? L('Checking plan…', '查詢訂閱中…', '查询订阅中…') : L('Plan unknown', '訂閱未確認', '订阅未确认'))),
-    btn(historyLabel, () => typeof h?.enabled === 'boolean' ? confirmHistoryChange(a, !h.enabled) : requestHistory(a.id), {
+    btn(historyLabel, () => requestHistory(a.id), {
       class: 'history-chip', 'data-history-state': h?.enabled === true ? 'on' : h?.enabled === false ? 'off' : 'unknown',
       'data-action': 'row-history', 'data-id': a.id, disabled: !eligible || Boolean(checking || accountBusy() || DEMO),
       title: (h?.checkedAt ? L('Last checked: ', '上次查詢：', '上次查询：') + date(h.checkedAt) : historyLabel) + historyDetail,
     }));
 }
-function historyPanel() {
-  const { on, total, unknown } = historyGroups();
-  const job = historyBatch;
-  const summary = statusScan ? L('Checking account status… ', '正在查詢帳戶狀態… ', '正在查询账户状态… ') + (statusScan.total - statusScan.waiting.size) + '/' + statusScan.total
-    : job ? L('Confirmed off: ', '已確認關閉：', '已确认关闭：') + job.done + '/' + job.total + (job.failed ? L(' · Not verified: ', ' · 未能確認：', ' · 未能确认：') + job.failed : '')
-    : L('History on: ', '已開啟記錄：', '已开启记录：') + on.length + L(' · Unchecked: ', ' · 未確認：', ' · 未确认：') + unknown;
-  return el('section', { class: 'privacy-bar', id: 'history-panel' },
-    el('div', { class: 'privacy-copy' },
-      el('div', { class: 'privacy-title' }, badge(L('Recommended', '建議', '建议'), 'teal'), el('strong', {}, L('Keep API prompts out of Gemini History', '不想讓 Gemini 保存 API 對話？', '不想让 Gemini 保存 API 对话？'))),
-      el('p', { class: 'help' }, L('Applies to the whole Google account. Existing chats are not deleted. Some connected apps may stop working.', '設定會影響整個 Google 帳戶，不會刪除舊對話。部分已連結的應用程式可能無法使用。', '设置会影响整个 Google 账户，不会删除已有对话。部分关联的应用可能无法使用。')),
-      el('p', { class: 'privacy-progress', role: 'status', id: 'history-progress' }, summary)),
-    el('div', { class: 'privacy-actions' },
-      btn(L('Refresh status', '更新狀態', '刷新状态'), () => scanAccountStatus('manual'), { id: 'refresh-account-status', class: 'quiet', disabled: DEMO || accountBusy() || !total }),
-      btn(L('Turn off history for all', '一鍵關閉對話記錄', '一键关闭对话历史记录') + ' (' + on.length + ')', () => confirmHistoryBatch(on), { id: 'disable-all-history', class: 'primary', disabled: DEMO || accountBusy() || !on.length })));
-}
 function paintStatus(id) {
   if (S.route !== 'accounts' || !S.authenticated) return;
   const saved = captureFocus();
-  $('history-panel')?.replaceWith(historyPanel());
   $('history-pulse')?.replaceWith(historyPulse());
   for (const a of S.accounts || []) {
     if (id && id !== a.id) continue;
@@ -977,29 +959,23 @@ function paintStatus(id) {
   if (S.selectedAccountId && (!id || S.selectedAccountId === id)) renderAccountDrawer();
   restoreFocus(saved); keepDrawerFocus(saved);
 }
-async function requestHistory(id, enabled, batch = false) {
+async function requestHistory(id, batch = false) {
   if (DEMO || !S.authenticated || (!batch && accountBusy())) return false;
   const previous = historyChecks.get(id);
   if (previous?.pending) return false;
-  const write = typeof enabled === 'boolean';
   const epoch = S.epoch, check = { pending: true };
-  if (!batch) historyBatch = null;
   historyChecks.set(id, check);
   if (!batch) paintStatus(id);
   try {
-    const options = write ? { method: 'PATCH', data: { enabled, confirmed: true } } : { method: 'POST', data: {} };
-    const { history: result } = await api('/accounts/' + encodeURIComponent(id) + '/history', options);
-    if (write && result?.enabled !== enabled) throw { code: 'INVALID_RESPONSE' };
+    const { history: result } = await api('/accounts/' + encodeURIComponent(id) + '/history', { method: 'POST', data: {} });
     check.enabled = result.enabled;
     check.checkedAt = result.checkedAt;
-    if (write && !batch && S.epoch === epoch) toast(L('Chat history setting updated.', '已更新對話記錄設定。', '已更新对话历史记录设置。'));
     return true;
   } catch (error) {
-    check.throttled = !write && error?.code?.endsWith('_CHECK_THROTTLED');
+    check.throttled = Boolean(error?.code?.endsWith('_CHECK_THROTTLED'));
     if (check.throttled && previous) Object.assign(check, { enabled: previous.enabled, checkedAt: previous.checkedAt });
     check.errorCode = error?.code || '';
     check.errorStatus = error?.status || null;
-    check.unconfirmed = write;
     check.failed = true;
     return false;
   } finally {
@@ -1019,13 +995,13 @@ async function scanAccountStatus(trigger) {
     (manual || Date.now() - (statusChecked.get(a.id) ?? -Infinity) >= 300000));
   if (!due.length) return;
   const job = { waiting: new Set(due.map(a => a.id)), total: due.length };
-  statusScan = job; historyBatch = null; paintStatus();
+  statusScan = job; paintStatus();
   const current = () => statusScan === job && S.authenticated && S.route === 'accounts' && !document.hidden && (manual || S.auto);
   try {
     await eachAccount([...job.waiting], async id => {
       const account = activeAccount(id);
       if (!current() || !account) return;
-      await requestHistory(id, undefined, true);
+      await requestHistory(id, true);
       if (!current()) return;
       const last = Date.parse(account.subscription?.lastAttemptAt || account.subscription?.updatedAt || '');
       if (!subscriptionPending.has(id) && (manual || !Number.isFinite(last) || Date.now() - last >= 3600000)) {
@@ -1059,30 +1035,6 @@ async function scanAccountStatus(trigger) {
     }
   } catch (error) { if (statusScan === job) toast(safeError(error)); }
   finally { if (statusScan === job) { statusScan = null; paintStatus(); } }
-}
-function confirmHistoryBatch(accounts) {
-  if (!accounts.length || accountBusy() || DEMO) return;
-  const epoch = S.epoch, ids = accounts.map(a => a.id);
-  const progress = el('p', { role: 'status', class: 'help' });
-  const names = el('ul', { class: 'history-targets' }, accounts.map(a => el('li', {}, accountDisplayName(a), ' · ', mono(a.id))));
-  confirmDialog(L('Turn off history for these accounts?', '關閉以下帳戶的對話記錄？', '关闭以下账户的对话历史记录？'),
-    L('This includes accounts hidden by filters. Only the accounts listed below will change. Existing chats stay intact. Some apps and personalization may stop working. Google may still retain data.', '此操作包括被篩選隱藏的帳戶，只會更改下列帳戶，不會刪除舊對話。部分應用程式與個人化功能可能無法使用，Google 仍可能保留資料。', '此操作包括被筛选隐藏的账户，仅更改下列账户，不会删除已有对话。部分应用和个性化功能可能无法使用，Google 仍可能保留数据。'),
-    [names, progress], async () => {
-      if (S.epoch !== epoch || !S.authenticated || accountBusy()) return;
-      const job = { total: ids.length, done: 0, failed: 0, busy: true };
-      historyBatch = job;
-      try {
-        await eachAccount(ids, async id => {
-          if (historyBatch !== job || epoch !== S.epoch || !S.authenticated) return;
-          if (activeAccount(id) && historyChecks.get(id)?.enabled === true && await requestHistory(id, false, true)) job.done++;
-          else job.failed++;
-          progress.textContent = L('Processed: ', '已處理：', '已处理：') + (job.done + job.failed) + '/' + job.total;
-        });
-      } finally {
-        job.busy = false;
-        if (historyBatch === job && epoch === S.epoch) paintStatus();
-      }
-    }, L('Turn off history', '確認關閉', '确认关闭') + ' (' + ids.length + ')', true);
 }
 const subscriptionPending = new Set(), subscriptionRefreshErrors = new Map();
 const subscriptionTierLabel = tier => ({ free: L('Free', '免費'), plus: 'Google AI Plus', pro: 'Google AI Pro', ultra: 'Google AI Ultra', ultra_neon: L('Google AI Ultra · Neon tier', 'Google AI Ultra · Neon 層級') }[tier] || t('unknown'));
@@ -1712,7 +1664,6 @@ function accountsPage() {
   const models = S.overview?.models || [];
   if (!models.includes(S.testModel)) S.testModel = models.includes('gemini-helium') ? 'gemini-helium' : (models[0] || '');
   return [S.accountNotice && notice(S.accountNotice, '', { id: 'account-onboarding-note' }), S.accountNotice && link('keys', L('Next: create a caller key →', '下一步：建立呼叫端金鑰 →'), { class: 'button' }),
-    historyPanel(),
     poolPulseGrid(),
     el('section', { class: 'accounts-command', 'aria-label': L('Account controls', '帳戶控制項') },
       el('div', { class: 'refresh-strip' }, el('p', { id: 'bulk-status', class: 'help', role: 'status', 'aria-live': 'polite', 'data-state': S.bulkError || S.bulkJob?.failed ? 'error' : S.bulkBusy ? 'running' : 'idle' }, bulkStatusText()), autoRefreshControl()),

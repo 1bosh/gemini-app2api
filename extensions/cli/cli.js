@@ -33,12 +33,9 @@ import {
   normalizeVideoAspectRatio,
   resolveVideoGenModelSpec,
 } from '../../src/gateway/native-video-generation.mjs';
-import { SUBSCRIPTION_LABELS, geminiHistoryLabel, isHistoryPersistingModel } from '../pi/provider.js';
+import { SUBSCRIPTION_LABELS, geminiHistoryLabel } from '../pi/provider.js';
 import { createUpdateChecker } from '../../src/gateway/update-check.mjs';
-import {
-  fetchGoogleHistory as defaultFetchGoogleHistory,
-  updateGoogleHistory as defaultUpdateGoogleHistory,
-} from '../../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory as defaultFetchGoogleHistory } from '../../src/gateway/subscription-transport.mjs';
 import {
   parseReadonlyToolsFlag,
   runReadonlyHarnessLoop,
@@ -46,12 +43,13 @@ import {
 
 export const CLI_AUTH_OWNER = 'gemini-app-cli';
 export const DEFAULT_CLI_HOME_DIRNAME = '.gemini-app2api-cli';
-// Shared unary account RPCs are bounded to <= 15s each; History never retries after dispatch.
+// Shared unary account RPCs are bounded to <= 15s each (read-only).
 const HISTORY_RPC_TIMEOUT_MS = 10_000;
 const MAX_HISTORY_TIMEOUT_MS = 15_000;
-// Printed once per invocation to an interactive stderr only (never stdout/JSON/model text).
-export const GEMINI_CLI_HISTORY_HINT =
-  "Gemini History: ordinary chats on gemini-neon, gemini-helium or gemini-carbon can be saved to this Google account's Gemini history. Use a dedicated account and turn history off with `gemini-app history off --yes`.";
+const HISTORY_CHECK_HINT_TIMEOUT_MS = 3_000;
+// Printed on stderr only when this account explicitly has Gemini History OFF (never stdout/JSON/model text).
+export const GEMINI_CLI_HISTORY_OFF_WARNING =
+  'Warning: Gemini Apps Activity (History) is OFF for this account. Google forces Auto model selection when History is off, so explicit models (gemini-neon, gemini-helium, gemini-carbon) and youtube summary will fail until turned on at https://myactivity.google.com/product/gemini (gemini-auto, search, image, music and video still work).';
 const DEFAULT_CLI_TIMEOUT_MS = 180_000;
 const MAX_STDIN_ASK_BYTES = 4 * 1024 * 1024;
 const MAX_STDIN_SEARCH_BYTES = 64 * 1024;
@@ -106,7 +104,7 @@ Usage:
   gemini-app youtube [options] <url> [prompt...]  Watch & analyze a public YouTube video
   gemini-app quota [--json]                Check subscription tier and remaining quota
   gemini-app check-update [--json]         Check npm for a newer CLI (never installs)
-  gemini-app history [status|on|off] [--yes]  Show or change this account's Gemini Apps Activity (History) setting
+  gemini-app history [status]       Show this account's Gemini Apps Activity (History) setting (read-only)
   gemini-app models [--json]               List available Gemini models and context windows
   gemini-app login [--remote] [--no-accept-terms]  Sign in to Google Gemini via OAuth (accepts native Gemini Terms)
   gemini-app status                        Check authentication mode and token status (JSON)
@@ -177,7 +175,6 @@ Options for \`youtube\`:
       --timeout <seconds>  Overall timeout in seconds (1..600, default: 180)
 
 Options for \`history\`:
-      --yes                    Explicitly confirm changing the signed-in account's Gemini History setting
       --json                   Emit structured JSON output
       --timeout <seconds>      Overall timeout per account RPC in seconds (1..15, default: 10)
 
@@ -484,7 +481,6 @@ function parseCommandArgs(command, rawArgs) {
     stream: undefined,
     noSources: false,
     remote: false,
-    yes: false,
     acceptTerms: true,
     acceptTermsFlag: false,
     noAcceptTermsFlag: false,
@@ -551,7 +547,7 @@ function parseCommandArgs(command, rawArgs) {
     video: new Set(['help', 'json', 'model', 'format', 'reference', 'image', 'aspectRatio', 'thumbnail', 'output', 'timeout']),
     youtube: new Set(['help', 'json', 'model', 'thinking', 'system', 'systemFile', 'output', 'timeout']),
     quota: new Set(['help', 'json', 'timeout']),
-    history: new Set(['help', 'json', 'yes', 'timeout']),
+    history: new Set(['help', 'json', 'timeout']),
     'check-update': new Set(['help', 'json']),
     models: new Set(['help', 'json']),
     login: new Set(['help', 'remote', 'acceptTerms', 'noAcceptTerms']),
@@ -675,7 +671,7 @@ function parseCommandArgs(command, rawArgs) {
   };
 
   const knownBooleanFlags = new Set([
-    '--', '-h', '--help', '--json', '--stream', '--no-stream', '--no-sources', '--remote', '--yes', '--accept-terms', '--no-accept-terms', '--verbose',
+    '--', '-h', '--help', '--json', '--stream', '--no-stream', '--no-sources', '--remote', '--accept-terms', '--no-accept-terms', '--verbose',
   ]);
 
   let stopFlags = false;
@@ -716,11 +712,6 @@ function parseCommandArgs(command, rawArgs) {
     if (token === '--remote') {
       assertAllowed('remote', token);
       opts.remote = true;
-      continue;
-    }
-    if (token === '--yes') {
-      assertAllowed('yes', token);
-      opts.yes = true;
       continue;
     }
     if (token === '--accept-terms') {
@@ -879,7 +870,6 @@ export async function runGeminiCli(
     toolHandlers,
     checkUpdates = createUpdateChecker('cli', { current: CLI_VERSION }),
     historyFetch = defaultFetchGoogleHistory,
-    historyUpdate = defaultUpdateGoogleHistory,
   } = {},
 ) {
   const args = [...argv];
@@ -935,20 +925,18 @@ export async function runGeminiCli(
 
   let handlers = null;
   let lastStreamedChar = '';
-  // One unsolicited notice per invocation, and only for an interactive stderr: stdout, JSON output
-  // and redirected/piped stderr stay byte-clean. The CLI stores no cross-run marker (no external
-  // state), so it cannot know whether a previous invocation already showed this.
-  let historyHintShown = false;
-  const announceHistoryHint = (modelId) => {
-    if (historyHintShown || !isHistoryPersistingModel(modelId)) return;
-    if (stderr?.isTTY !== true || typeof stderr.write !== 'function') return;
-    historyHintShown = true;
+  let auth = null;
+  // Best-effort read-only check after login: warn on stderr only if History is explicitly OFF.
+  const warnIfHistoryOff = async () => {
     try {
-      stderr.write(`${GEMINI_CLI_HISTORY_HINT}\n`);
+      const accessToken = await resolveCliAccessToken(auth, controller.signal);
+      const enabled = await historyFetch(accessToken, { signal: controller.signal, timeoutMs: HISTORY_CHECK_HINT_TIMEOUT_MS });
+      if (enabled !== false || controller.signal.aborted) return;
+      stderr?.write?.(`${GEMINI_CLI_HISTORY_OFF_WARNING}\n`);
     } catch {}
   };
   try {
-    const auth = authManager ?? createCliAuthManager({ env });
+    auth = authManager ?? createCliAuthManager({ env });
     handlers =
       toolHandlers ??
       createMcpToolHandlers({
@@ -993,10 +981,7 @@ export async function runGeminiCli(
       const tierLabel = SUBSCRIPTION_LABELS[result.subscriptionTier] || result.subscriptionTier || 'Unknown';
       const who = result.accountEmail ? ` as ${result.accountEmail}` : '';
       stdout.write(`Signed in to Google Gemini${who} (tier: ${tierLabel}). Credentials saved to ${result.authPath}\n`);
-      // New sign-in: one Gemini History notice on stderr only (stdout stays machine-parseable).
-      try {
-        stderr?.write?.(`${GEMINI_CLI_HISTORY_HINT}\n`);
-      } catch {}
+      await warnIfHistoryOff();
       return 0;
     }
 
@@ -1042,11 +1027,11 @@ export async function runGeminiCli(
 
     if (command === 'history') {
       if (parsed.positionals.length > 1) {
-        throw usageError('`history` accepts at most one action: status|on|off');
+        throw usageError('`history` accepts at most one action: status');
       }
       const action = (parsed.positionals[0] || 'status').trim().toLowerCase();
-      if (action !== 'status' && action !== 'on' && action !== 'off') {
-        throw usageError(`Unsupported history action "${parsed.positionals[0]}". Usage: gemini-app history [status|on|off] [--yes]`);
+      if (action !== 'status') {
+        throw usageError(`Unsupported history action "${parsed.positionals[0]}". Usage: gemini-app history [status] (read-only; manage at https://myactivity.google.com/product/gemini)`);
       }
       if (parsed.timeoutMs !== undefined && parsed.timeoutMs > MAX_HISTORY_TIMEOUT_MS) {
         throw usageError(
@@ -1054,64 +1039,23 @@ export async function runGeminiCli(
         );
       }
       const rpcTimeoutMs = parsed.timeoutMs ?? HISTORY_RPC_TIMEOUT_MS;
-      if (action !== 'status' && parsed.yes !== true) {
-        throw usageError(
-          `Changing Gemini History modifies the signed-in Google account and requires explicit confirmation. Re-run with --yes: \`gemini-app history ${action} --yes\``,
-        );
-      }
-      // One credential resolution per run: the same access token performs the write and the
-      // read-back, so both RPCs provably target the same account.
       const accessToken = await resolveCliAccessToken(auth, controller.signal);
-      if (action === 'status') {
-        let value;
-        try {
-          value = await historyFetch(accessToken, { signal: controller.signal, timeoutMs: rpcTimeoutMs });
-        } catch (err) {
-          const code = historyErrorCode(err, 'HISTORY_CHECK_FAILED');
-          throw Object.assign(new Error(`Gemini History could not be read (${code}).`), { code });
-        }
-        const enabled = typeof value === 'boolean' ? value : null;
-        if (parsed.json) {
-          stdout.write(
-            JSON.stringify({ ok: true, history: geminiHistoryLabel(enabled).toLowerCase(), enabled }, null, 2) + '\n',
-          );
-        } else {
-          stdout.write(`Gemini History: ${geminiHistoryLabel(enabled)}\n`);
-        }
-        return 0;
-      }
-      const enabled = action === 'on';
+      let value;
       try {
-        await historyUpdate(accessToken, enabled, { signal: controller.signal, timeoutMs: rpcTimeoutMs });
+        value = await historyFetch(accessToken, { signal: controller.signal, timeoutMs: rpcTimeoutMs });
       } catch (err) {
-        const code = historyErrorCode(err, 'HISTORY_UPDATE_UNCONFIRMED');
-        throw Object.assign(
-          new Error(
-            `Gemini History change to ${action.toUpperCase()} failed or could not be confirmed (${code}). The result is uncertain; this command never retries — check the setting with \`gemini-app history\`.`,
-          ),
-          { code },
-        );
+        const code = historyErrorCode(err, 'HISTORY_CHECK_FAILED');
+        throw Object.assign(new Error(`Gemini History could not be read (${code}).`), { code });
       }
-      let readBack;
-      try {
-        readBack = await historyFetch(accessToken, { signal: controller.signal, timeoutMs: rpcTimeoutMs });
-      } catch {
-        readBack = undefined;
-      }
-      if (readBack !== enabled) {
-        throw Object.assign(
-          new Error(
-            `Gemini History read-back did not confirm ${action.toUpperCase()} (read ${geminiHistoryLabel(readBack)}). Nothing is retried — check the setting with \`gemini-app history\`.`,
-          ),
-          { code: 'HISTORY_UPDATE_UNCONFIRMED' },
-        );
-      }
+      const enabled = typeof value === 'boolean' ? value : null;
       if (parsed.json) {
         stdout.write(
-          JSON.stringify({ ok: true, history: action, enabled, verified: true }, null, 2) + '\n',
+          JSON.stringify({ ok: true, history: geminiHistoryLabel(enabled).toLowerCase(), enabled }, null, 2) + '\n',
         );
+      } else if (enabled === false) {
+        stdout.write(`Gemini History: OFF (explicit models and YouTube require History ON; manage at https://myactivity.google.com/product/gemini)\n`);
       } else {
-        stdout.write(`Gemini History: ${geminiHistoryLabel(enabled)} (confirmed by read-back)\n`);
+        stdout.write(`Gemini History: ${geminiHistoryLabel(enabled)}\n`);
       }
       return 0;
     }
@@ -1129,8 +1073,6 @@ export async function runGeminiCli(
       if (!prompt) {
         throw usageError('Prompt is required. Pass a prompt argument, attach --file, or pipe input on stdin.');
       }
-      // First history-persisting generation of this invocation (the default model persists too).
-      announceHistoryHint(parsed.model ?? 'gemini-neon');
       const system = parsed.systemFile !== undefined
         ? readRegularFileBounded(parsed.systemFile, MAX_SYSTEM_FILE_BYTES, 'System prompt file')
         : parsed.system;
@@ -1233,7 +1175,6 @@ export async function runGeminiCli(
           },
         );
       }
-
       if (result.incomplete) {
         const msg = `Response incomplete${result.incompleteReason ? ` (${result.incompleteReason})` : ''}`;
         if (parsed.json) {

@@ -213,7 +213,7 @@ test('OpenCode auth methods perform real loopback OAuth + scoped exchange for bo
   assert.match(autoFlow.instructions, /Gemini History/);
   assert.match(autoFlow.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
   assert.match(autoFlow.instructions, /dedicated Google account/i);
-  assert.match(autoFlow.instructions, /Turn off and delete activity/);
+  assert.match(autoFlow.instructions, /force Auto model selection/);
   assert.match(autoFlow.url, /^https:\/\/accounts\.google\.com\//);
   const autoUrl = new URL(autoFlow.url);
   const autoRedirect = autoUrl.searchParams.get('redirect_uri');
@@ -304,7 +304,7 @@ test('OpenCode V1 shows the History privacy notice once on first use via host to
   assert.match(toasts[0].body.message, /Gemini History/);
   assert.match(toasts[0].body.message, /https:\/\/myactivity\.google\.com\/product\/gemini/);
   assert.match(toasts[0].body.message, /dedicated Google account/i);
-  assert.match(toasts[0].body.message, /Turn off and delete activity/);
+  assert.match(toasts[0].body.message, /force Auto model selection/);
   assert.equal(lookupCalls, 0, 'privacy notice must not trigger any account lookup');
 
   // Repeated loader creation for the same credential stays silent (no spam).
@@ -961,7 +961,7 @@ test('OpenCode V2 plugin registers integration, structuredClone-safe provider, a
     assert.match(authAttempt.instructions, /Gemini History/);
     assert.match(authAttempt.instructions, /https:\/\/myactivity\.google\.com\/product\/gemini/);
     assert.match(authAttempt.instructions, /dedicated Google account/i);
-    assert.match(authAttempt.instructions, /Turn off and delete activity/);
+    assert.match(authAttempt.instructions, /force Auto model selection/);
     assert.match(authAttempt.url, /accounts\.google\.com/);
     await authAttempt.submit('http://127.0.0.1:43210/callback?code=v2-code&state=v2');
     const savedCred = await authAttempt.callback;

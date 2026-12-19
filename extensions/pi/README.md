@@ -20,7 +20,7 @@ Run `/login gemini-app` inside Pi. Complete OAuth in the browser. On SSH, paste 
 
 **Terms:** Signing in automatically submits acceptance of the Google Gemini Terms of Service for this account. Sign in only if you intend to accept. Temporary `TOS_*` errors are deferred.
 
-**Privacy:** Use a dedicated Google account. Neon, Carbon and both Helium models use regular chats. Google may save code, prompts, files and tool results even with prefix caching off. A login notice or a first-use reminder appears once per process when the host provides a session context; it never enters model output. [Manage History](https://myactivity.google.com/product/gemini) or use `/gemini-history` below. Turning it off affects the whole account, may disable connected apps and does not delete existing chats or guarantee zero retention.
+**Privacy:** Use a dedicated Google account. Neon, Carbon and both Helium models require Gemini History ON and use regular chats (Google may save code, prompts, files and tool results even with prefix caching off). Turning History off causes Google to force Auto for explicit models. On login, a warning appears only if History is detected as OFF; never enters model output. [Manage History](https://myactivity.google.com/product/gemini) or check status with `/gemini-history`.
 
 ## Models
 
@@ -38,7 +38,7 @@ Free: Auto and Helium Low. Plus: adds Helium and Flash Lite. Pro/Ultra: all list
 ## Commands and options
 
 - `/gemini-quota` — show plan, usage and reset times.
-- `/gemini-history [status|on|off]` — check or change Gemini History. Writes require interactive confirmation and a matching read-back. Unknown does not mean off. No automatic retry.
+- `/gemini-history [status]` — read-only check of Gemini History (`ON` / `OFF` / `Unknown`). Never modifies account settings.
 - `/gemini-thoughts [on|off|toggle|status]` — stream verified thoughts for this session. `GEMINI_PI_STREAM_THOUGHTS=1` enables it at startup. Streaming thoughts prevents automatic retries after output starts.
 - `GEMINI_PI_PREFIX_CACHE=1` — reuse exact text and tool prefixes in RAM. Saves prompt bytes, not necessarily quota. Reports `cacheRead` without reducing `totalTokens`. `cacheRetention: "none"`, media, Auto and structured output bypass it. Stale handles can fall back before output.
 - `GEMINI_APP_CHECK_UPDATES=1` — optionally check npm at session start and notify in the host UI. No automatic installation. For npm installs use `pi update npm:pi-gemini-app`.

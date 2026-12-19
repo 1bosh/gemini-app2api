@@ -183,10 +183,9 @@ test('OpenClaw privacy notice appears in auth hint and login notes without extra
     identifyGoogleAccount: async () => { identityCalls++; return { email: 'Dev@Example.com', subject: 'sub_1' }; },
     refreshNativeCredential: async () => ({ accessToken: 'tok_scoped', refreshToken: 'tok_refresh_1', expiresInSeconds: 3600 }),
   });
-  assert.match(provider.auth[0].hint, /Privacy: Neon\/Carbon\/Helium use ordinary Gemini chat/i);
-  assert.match(provider.auth[0].hint, /https:\/\/myactivity\.google\.com\/product\/gemini/);
+  assert.match(provider.auth[0].hint, /Privacy: Neon\/Carbon\/Helium require Gemini History ON/i);
   assert.match(provider.auth[0].hint, /dedicated Google account/i);
-  assert.match(provider.auth[0].hint, /Turn off/);
+  assert.match(provider.auth[0].hint, /turning History off forces Auto/i);
 
   const promptNotes = [];
   const res = await provider.auth[0].run({
@@ -197,7 +196,7 @@ test('OpenClaw privacy notice appears in auth hint and login notes without extra
   assert.match(promptNotes[0], /Gemini History/);
   assert.match(promptNotes[0], /https:\/\/myactivity\.google\.com\/product\/gemini/);
   assert.equal(res.notes.some((n) => /Gemini History/.test(n) && /myactivity\.google\.com\/product\/gemini/.test(n)), true);
-  assert.equal(res.notes.some((n) => /Turn off and delete activity/.test(n)), true);
+  assert.equal(res.notes.some((n) => /force Auto model selection/.test(n)), true);
   assert.equal(identityCalls, 1, 'privacy notice must not add any account lookup');
 });
 
@@ -216,7 +215,7 @@ test('OpenClaw first-use privacy notice logs once per host log channel and never
   assert.match(logs[0], /Gemini History/);
   assert.match(logs[0], /https:\/\/myactivity\.google\.com\/product\/gemini/);
   assert.match(logs[0], /dedicated Google account/i);
-  assert.match(logs[0], /Turn off and delete activity/);
+  assert.match(logs[0], /force Auto model selection/);
 
   // register(api) passes the OpenClaw host logger through and never writes to stdout/stderr.
   const registerLogs = [];

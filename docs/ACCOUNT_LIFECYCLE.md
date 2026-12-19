@@ -2,11 +2,11 @@
 
 ## Gemini privacy settings / Gemini 私隱設定
 
-In **Accounts → account details**, check or change **Gemini chat history**. The gateway reads one boolean, not chat content. A missing flag is unknown, not off. Turning History on can save future prompts, attachments and tool results and restore access for previously connected apps. Turning it off doesn't delete old chats or guarantee zero retention. Manage [Memory in Gemini itself](https://support.google.com/gemini/answer/16598469). The gateway requests that Google disable personal context on each generation; it does not change your account's Memory setting.
+In **Accounts → account details**, you can check (read-only) whether **Gemini chat history** (`bard_activity_enabled`) is enabled on an account. The gateway reads one boolean, not chat content. A missing flag is unknown, not off. When Gemini History is **off**, Google forces Auto model selection for that account, so explicit models (`gemini-neon`, `gemini-helium`, `gemini-carbon`) and opt-in `native_youtube` will fail until turned on at [Google Gemini Activity](https://myactivity.google.com/product/gemini) (temporary-chat flows such as `gemini-auto`, Search, Image, Music and Video still work). The gateway never writes or changes Google History or Memory settings. Manage [Memory in Gemini itself](https://support.google.com/gemini/answer/16598469). The gateway requests that Google disable personal context (`isPersonalContextDisabled`) on each generation; it does not change your account's settings.
 
-Admin session, same-origin and CSRF checks are required. `POST /admin/api/accounts/:id/history` takes `{}` and returns `history.enabled` (boolean or null) and `history.checkedAt`. Wait 30 seconds between reads. `PATCH` requires `{"confirmed":true,"enabled":false}` (or true to enable). Only the History setting is written, with explicit confirmation and read-back. After dispatch, the account's continuation cursors are discarded even if verification fails. Check [Google](https://myactivity.google.com/product/gemini) before retrying a failed update. No automatic writes, retries or preference storage on disk.
+Admin session, same-origin and CSRF checks are required. `POST /admin/api/accounts/:id/history` takes `{}` and returns `history.enabled` (boolean or null) and `history.checkedAt`. Wait 30 seconds between reads. No history write endpoint exists, and no automatic writes or preference storage on disk occur.
 
-在「帳戶 → 帳戶詳情」查看或更改 Gemini 對話記錄。這會影響整個 Google 帳戶。開啟後，Google 可能儲存經 API 提交的內容；關閉不會刪除舊對話。記憶功能請到 Gemini App 管理。閘道會在每次生成時要求 Google 停用個人化內容，但不會改動帳戶的記憶設定。
+在「帳戶 → 帳戶詳情」可唯讀檢查該帳戶的 Gemini 對話記錄狀態。若記錄已關閉，Google 會強制該帳戶改用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，需先自行到 Google 開啟記錄。閘道絕不更改帳戶的記錄或記憶設定，僅在每次生成時要求 Google 停用個人化內容。
 
 ## Read-only subscription snapshots / 唯讀訂閱快照
 

@@ -1594,7 +1594,6 @@ test('Dual-review final hardening: OAuth action guard, quota mode-switch race, G
     ['gemini_account_ui_action', { action: 'accept_terms', confirmed: true, expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
     ['gemini_account_ui_action', { action: 'complete_callback', callback_url: 'http://127.0.0.1/cb' }, { clientSupportsMcpApps: true }],
     ['gemini_account_ui_action', { action: 'check_history' }, { clientSupportsMcpApps: true }],
-    ['gemini_account_ui_action', { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 3 }, { clientSupportsMcpApps: true }],
   ]) {
     const res = await handlers.callTool(toolName, toolArgs, opts);
     assert.equal(res.isError, true, `${toolName}(${toolArgs.action}) must be rejected in Gateway mode`);
@@ -1730,7 +1729,6 @@ test('Gateway mode never reads or writes a private Google account’s Gemini His
     },
     featureSettings,
     fetchGoogleHistory: async () => { calls.fetch += 1; return true; },
-    updateGoogleHistory: async () => { calls.update += 1; },
     fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('usage') }),
     fetchGoogleSubscription: async () => ({ payload: Buffer.from('sub') }),
     decodeUsageInfo: () => ({ usageRows: [] }),
@@ -1742,17 +1740,15 @@ test('Gateway mode never reads or writes a private Google account’s Gemini His
 
   const app = { clientSupportsMcpApps: true };
 
-  // 1. Both history actions are refused in Gateway mode with admin guidance, without touching Google.
+  // 1. check_history is refused in Gateway mode with Admin Panel guidance, without touching Google; set_history is invalid.
   const check = await handlers.callTool('gemini_account_ui_action', { action: 'check_history' }, app);
   assert.equal(check.isError, true);
   assert.match(check.content[0].text, /GATEWAY_MODE_ACTIVE/);
-  assert.match(check.content[0].text, /Gateway administrator/i);
   assert.match(check.content[0].text, /Admin Panel/);
 
   const setRes = await handlers.callTool('gemini_account_ui_action', { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 2 }, app);
   assert.equal(setRes.isError, true);
-  assert.match(setRes.content[0].text, /GATEWAY_MODE_ACTIVE/);
-  assert.match(setRes.content[0].text, /Gateway administrator/i);
+  assert.match(setRes.content[0].text, /INVALID_ARGUMENTS/);
 
   assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 }, 'Gateway mode must not load Direct credentials or call Google History RPCs');
   assert.equal(JSON.stringify([check, setRes]).includes('direct-protected@example.com'), false, 'Gateway-mode history results must not leak the preserved Direct account');
@@ -1763,16 +1759,11 @@ test('Gateway mode never reads or writes a private Google account’s Gemini His
   assert.deepEqual(poll.structuredContent.history, { checked: false, enabled: null, checkedAt: null });
   assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 });
 
-  // 3. Corrupt settings fail closed for history actions too (no Google access).
+  // 3. Corrupt settings fail closed for check_history too (no Google access).
   fs.writeFileSync(path.join(tmpDir, 'settings.json'), '{corrupt', 'utf8');
-  for (const args of [
-    { action: 'check_history' },
-    { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 2 },
-  ]) {
-    const res = await handlers.callTool('gemini_account_ui_action', args, app);
-    assert.equal(res.isError, true, `${args.action} must fail closed on corrupt settings`);
-    assert.match(res.content[0].text, /SETTINGS_CORRUPT/);
-  }
+  const corruptRes = await handlers.callTool('gemini_account_ui_action', { action: 'check_history' }, app);
+  assert.equal(corruptRes.isError, true, 'check_history must fail closed on corrupt settings');
+  assert.match(corruptRes.content[0].text, /SETTINGS_CORRUPT/);
   assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 });
 
   // 4. Gateway-mode panel copy points at the Gateway admin in all three locales and ships inside the app resource.

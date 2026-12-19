@@ -37,13 +37,13 @@
 <a id="account-privacy"></a>
 ### 登入前：保護你的 Google 帳戶
 
-使用 **Neon（預設）、Carbon 或 Helium** 聊天時，系統會建立一般對話，而非臨時對話。Google 可能會將提示詞、原始碼、工具執行結果和附件儲存在該帳戶的 Gemini 對話記錄中。即使你設定了 `store: false` 或關閉前綴快取，Google 的記錄設定也不會改變。
+使用明確指定模型（**Neon（預設）、Carbon 或 Helium**）聊天及選用 **YouTube 影片分析** 時，帳戶必須開啟 **Gemini 對話記錄**，且系統會建立一般對話，而非臨時對話。Google 可能會將提示詞、原始碼、工具執行結果和附件儲存在該帳戶的 Gemini 對話記錄中。即使你設定了 `store: false` 或關閉前綴快取，Google 的記錄設定也不會改變。**Auto、Google 搜尋、Nano Banana 生圖、Lyria 3.5 音樂與 Veo 影片／GIF** 均使用臨時對話。
 
-建議使用**專用 Google 帳戶**，**不要使用你的主力私人帳戶**。同時建議**自建自用**：閘道管理員隨時可以重新開啟 **Gemini 記錄**（並檢視相關設定），因此請只將帳戶接入你自己掌控且完全信任的閘道實例。如有多個帳戶，請逐一檢查，別漏了備用帳戶。以下設定也會影響你平日使用的 Gemini App。公司或學校帳戶的部分選項可能由管理員控制。
+建議使用**專用 Google 帳戶**，**不要使用你的主力私人帳戶**。同時建議**自建自用**，請只將帳戶接入你自己掌控且完全信任的閘道實例。如有多個帳戶，請逐一檢查，別漏了備用帳戶。以下設定也會影響你平日使用的 Gemini App。公司或學校帳戶的部分選項可能由管理員控制。
 
-1. **不想保存新對話？** 你可以在閘道 **Admin Panel → Accounts** 逐一或批次關閉 **Gemini 記錄**，亦可以手動到 [Gemini 記錄](https://myactivity.google.com/product/gemini) 確認目前登入的帳戶。如果記錄已開啟，請按一下目前的狀態，選擇「關閉」。要保留舊對話，請勿選「關閉並刪除記錄」。部分功能可能會停用。即使看不到新記錄，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
+1. **指定模型需要開啟 Gemini 記錄。** 若在 [Google Gemini 活動記錄](https://myactivity.google.com/product/gemini) 關閉記錄，Google 會強制改用 Auto 模型，導致明確指定模型（`gemini-neon`、`gemini-helium`、`gemini-carbon`）與 YouTube 摘要失敗（`gemini-auto`、搜尋、生圖、音樂與影片等臨時對話功能仍可正常運作）。閘道與各擴充套件絕不會更改你的 Google 記錄設定，僅提供唯讀狀態檢查以便找出已關閉記錄的帳戶。即使關閉記錄，[Google 仍可能保留資料](https://support.google.com/gemini/answer/13278892?hl=zh-HK)。
 2. **不想讓過往對話影響回覆？** 在 Gemini 的「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」關閉「記憶」。另請檢查「給 Gemini 的指令」，停用不適用於 API 的個人指令。
-3. **不想讓 Gemini 存取私人資料？** 在「自訂 → 連接工具」[移除不需要的連結](https://support.google.com/gemini/answer/13695044?hl=zh-HK)，尤其是 Gmail、雲端硬碟、日曆和相簿。只讓受信任的使用者分析 YouTube 影片或生成影片。即使閘道攔截了回覆，也無法撤銷 Google 已執行的操作。
+3. **不想讓 Gemini 存取私人資料？** 在「自訂 → 連接工具」[移除不需要的連結](https://support.google.com/gemini/answer/13695044?hl=zh-HK)，尤其是 Gmail、雲端硬碟、日曆和相簿。只讓受信任的使用者啟用 YouTube 影片分析等原生工具。即使閘道攔截了回覆，也無法撤銷 Google 已執行的操作。
 
 送出前，請先移除提示詞、附件和工具輸出中的密碼或金鑰。自架閘道時，請勿公開管理台。不用 MCP 就停用 `/mcp`。每個受信任的客戶端應使用獨立的 API 金鑰，但如果共用同一個 Google 帳戶，金鑰不能隔離帳戶內的資料。詳見[安全政策](SECURITY.md)。
 

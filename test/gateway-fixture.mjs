@@ -73,7 +73,6 @@ export async function fixture({
   subscriptionFetch,
   checkUpdates = async () => ({ current: '1.0.0', latest: null, available: null, checkedAt: Date.now() }),
   historyFetch = async () => null,
-  historyUpdate = async () => { throw Error('Unexpected history change in fixture'); },
   downloadImages,
   termsAccept = async () => ({ status: "accepted", version: 1, legacyVersion: null, acceptedAt: new Date().toISOString() }),
   routingAccountIds = null,
@@ -127,7 +126,7 @@ export async function fixture({
     // explicitly supply a quota fixture. An empty snapshot means unknown, not0%.
     quotaFetch: quotaFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
     subscriptionFetch: subscriptionFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
-    historyFetch, historyUpdate,
+    historyFetch,
     termsAccept,
   });
   const seen = [];

@@ -66,12 +66,12 @@ The package automatically exposes OpenCode V2's server plugin on `./server` and 
 
 ## Privacy & Gemini History
 
-**Where your chats go:** explicit models (`gemini-app/gemini-neon`, `gemini-app/gemini-carbon`, `gemini-app/gemini-helium`, `gemini-app/gemini-helium-low`) run as ordinary Google Gemini chat, so prompts, source code, file contents, and tool results may be saved in the selected Google account's **Gemini History**. Only `gemini-app/gemini-auto` and mode-6 (`gemini-app/gemini-flash-lite`) requests use temporary chat, and temporary chat is not a guarantee of zero retention.
+**Where your chats go:** explicit models (`gemini-app/gemini-neon`, `gemini-app/gemini-carbon`, `gemini-app/gemini-helium`, `gemini-app/gemini-helium-low`) require **Gemini History ON** and run as ordinary Google Gemini chats, so prompts, source code, file contents, and tool results may be saved in the selected Google account's **Gemini History**. Only `gemini-app/gemini-auto` and mode-6 (`gemini-app/gemini-flash-lite`) requests use temporary chat, and temporary chat is not a guarantee of zero retention.
 
 - **Use a dedicated Google account** for coding agents.
-- **Turn off Gemini History** at <https://myactivity.google.com/product/gemini> — choose **Turn off** instead of **Turn off and delete activity** if you want to keep old conversations. Turning History off stops new saves; it does not delete existing chats and does not guarantee zero retention.
+- **Keep Gemini History ON for explicit models:** turning Gemini History off at <https://myactivity.google.com/product/gemini> causes Google to force Auto model selection, so explicit models fail until History is turned back on.
 - **Where the notice appears:** the full notice is appended to the `/connect` OAuth instructions (OpenCode V1 and V2). In OpenCode V1, an already-connected account also sees it once per plugin instance on first use via the host's toast UI (`client.tui.showToast`) when that host hook is available; there is no stdout/stderr fallback, so generation and stream output stay untouched. OpenCode V2 has no verified host toast/log channel here, so after upgrading, the notice is shown on the next `/connect` auth view; run `/connect` (or cancel it) to read it.
-- **No History management from this plugin:** the plugin never changes your Google account or History settings and never exposes a History tool the model can call. Manage History yourself at Google Activity, or — for the self-hosted gateway — in the Admin Panel.
+- **No History management from this plugin:** the plugin never changes your Google account or History settings and never exposes a History tool the model can call. Manage History yourself at Google Activity.
 
 ## Features
 

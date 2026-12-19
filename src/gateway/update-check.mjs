@@ -26,11 +26,11 @@ async function latest(product, request) {
     : `https://registry.npmjs.org/${packages[product]}/latest`;
   const res = await request(url, { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(5000),
     headers: { accept: 'application/json', 'user-agent': 'gemini-app2api-update-check' } });
-  if (!res.ok || res.status !== 200) { await res.body?.cancel(); throw Error(); }
+  if (!res.ok || res.status !== 200 || !res.body) { await res.body?.cancel(); throw Error(); }
   const chunks = [];
   let length = 0;
   for await (const part of res.body) {
-    if ((length += part.length) > 256 * 1024) throw Error();
+    if ((length += part.length) > 256 * 1024) { await res.body.cancel(); throw Error(); }
     chunks.push(part);
   }
   const meta = JSON.parse(Buffer.concat(chunks).toString('utf8'));

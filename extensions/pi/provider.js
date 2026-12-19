@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import { createGeminiOAuthAuth, GEMINI_HISTORY_HINT } from './auth.js';
+import { createGeminiOAuthAuth } from './auth.js';
 import { createGeminiStreamHandler, resolvePiPrefixCache, resolvePiStreamThoughts } from './stream.js';
-import { FREE_TIER_MODELS, MODEL_MODES, MODEL_SPECS, canonicalModel, temporaryChatForMode } from '../../src/openai-contract.mjs';
+import { FREE_TIER_MODELS, MODEL_SPECS } from '../../src/openai-contract.mjs';
 import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/gateway/quota-transport.mjs';
-import { fetchGoogleHistory as dfltHistoryRead, fetchGoogleSubscription as defaultFetchGoogleSubscription, updateGoogleHistory as dfltHistoryWrite } from '../../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory as dfltHistoryRead, fetchGoogleSubscription as defaultFetchGoogleSubscription } from '../../src/gateway/subscription-transport.mjs';
 import { decodeUsageInfo as defaultDecodeUsageInfo, sortQuotaUsageRows } from '../../src/gateway/quota.mjs';
 import { decodeSubscription as defaultDecodeSubscription, isModelExcludedForTier } from '../../src/gateway/subscription.mjs';
 
@@ -26,7 +26,12 @@ export function filterGeminiModels(models, credential) {
       ? credential.subscriptionTier
       : undefined;
   if (tier === 'free') {
-    return models.filter((m) => m.provider !== PROVIDER_ID || FREE_TIER_MODELS.includes(m.id));
+    // With no saved choice Pi starts on the first listed model, so list ours in FREE_TIER_MODELS
+    // order (default first). Other providers keep their positions.
+    const own = FREE_TIER_MODELS.flatMap((id) => models.filter((m) => m.provider === PROVIDER_ID && m.id === id));
+    return models
+      .filter((m) => m.provider !== PROVIDER_ID || FREE_TIER_MODELS.includes(m.id))
+      .map((m) => (m.provider === PROVIDER_ID ? own.shift() : m));
   }
   return models.filter((m) => m.provider !== PROVIDER_ID || !isModelExcludedForTier(m.id, tier));
 }
@@ -56,9 +61,6 @@ export const MODELS = Object.freeze(
   })),
 );
 
-export const isHistoryPersistingModel = (id) =>
-  typeof id === 'string' && !temporaryChatForMode(MODEL_MODES[canonicalModel(id)]);
-
 export const geminiHistoryLabel = (v) => (v === true ? 'ON' : v === false ? 'OFF' : 'Unknown');
 
 // Code-only errors: upstream text is never surfaced.
@@ -68,23 +70,16 @@ const historyCode = (err, fallback) =>
 const historyStatusLine = (v) =>
   `Gemini History: ${geminiHistoryLabel(v)}` +
   (v === true
-    ? " — chats may be saved to this account's Gemini history."
+    ? " — explicit models work normally (chats may be saved to this account's Gemini history; use a dedicated account)."
     : v === false
-      ? ' — new chats are not saved to Google Gemini history.'
-      : ' — no explicit Gemini Apps Activity setting returned (absence is not OFF).');
+      ? ' — Google forces Auto model selection while History is off, so explicit models (gemini-neon, gemini-helium, gemini-carbon) will fail until turned on at https://myactivity.google.com/product/gemini.'
+      : ' — no explicit Gemini Apps Activity setting returned.');
 
-// Keep unsolicited warnings out of protocol output.
-const deliverNotice = (ctx, msg, level = 'info', { stderr, unsolicited = false } = {}) => {
+const deliverNotice = (ctx, msg, level = 'info', { stderr } = {}) => {
   if (ctx?.hasUI !== false && typeof ctx?.ui?.notify === 'function') {
     try { ctx.ui.notify(msg, level); return true; } catch { return false; }
   }
-  if (unsolicited && !(ctx?.hasUI === false && stderr?.isTTY === true)) return false;
   try { stderr.write(msg + '\n'); return true; } catch { return false; }
-};
-
-const withHistoryHint = (hint, fn) => (model, context, options) => {
-  try { hint?.maybeAnnounce?.(model?.id ?? model?.model ?? null); } catch {}
-  return fn(model, context, options);
 };
 
 export function formatQuotaDisplay(usageInfo, subscriptionInfo) {
@@ -163,8 +158,8 @@ export function createGeminiAppProvider({
   auth,
   fetchGoogleSubscription,
   fetchGoogleUsageInfo,
+  fetchGoogleHistory,
   decodeSubscription,
-  historyHint,
   ...streamDependencies
 }) {
   if (typeof createProvider !== 'function') {
@@ -177,6 +172,7 @@ export function createGeminiAppProvider({
     createGeminiOAuthAuth({
       ...(fetchGoogleSubscription ? { fetchGoogleSubscription } : {}),
       ...(fetchGoogleUsageInfo ? { fetchGoogleUsageInfo } : {}),
+      ...(fetchGoogleHistory ? { fetchGoogleHistory } : {}),
       ...(decodeSubscription ? { decodeSubscription } : {}),
     });
   const resolvedAuth = {
@@ -184,7 +180,6 @@ export function createGeminiAppProvider({
     login: async (...args) => {
       const cred = await baseAuth.login(...args);
       lineage.bindCredential(cred);
-      historyHint?.markShown?.();
       return cred;
     },
     refresh: async (cred, ...args) => {
@@ -214,8 +209,8 @@ export function createGeminiAppProvider({
     models: MODELS,
     filterModels: filterGeminiModels,
     api: {
-      stream: withHistoryHint(historyHint, streamHandler.stream),
-      streamSimple: withHistoryHint(historyHint, streamHandler.streamSimple),
+      stream: streamHandler.stream,
+      streamSimple: streamHandler.streamSimple,
     },
   });
 }
@@ -226,21 +221,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
   const decodeUsage = dependencies?.decodeUsageInfo || defaultDecodeUsageInfo;
   const decodeSub = dependencies?.decodeSubscription || defaultDecodeSubscription;
   const historyFetch = dependencies?.fetchGoogleHistory || dfltHistoryRead;
-  const historyUpdate = dependencies?.updateGoogleHistory || dfltHistoryWrite;
   const stderr = dependencies?.stderr ?? process.stderr;
-  // No host UI context (session_start) means no notice: skipped, not guessed.
-  let hintShown = false;
-  let hintCtx = null;
-  if (typeof pi.on === 'function') {
-    try { pi.on('session_start', (_event, ctx) => { if (ctx) hintCtx = ctx; }); } catch {}
-  }
-  const historyHint = {
-    markShown: () => { hintShown = true; },
-    maybeAnnounce: (modelId) => {
-      if (hintShown || !isHistoryPersistingModel(modelId)) return;
-      if (deliverNotice(hintCtx, GEMINI_HISTORY_HINT, 'warning', { stderr, unsolicited: true })) hintShown = true;
-    },
-  };
   let sessionStreamThoughts =
     dependencies?.streamThoughts !== undefined
       ? Boolean(dependencies.streamThoughts)
@@ -257,6 +238,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       auth,
       fetchGoogleSubscription: _ignoredFetchSub,
       fetchGoogleUsageInfo: _ignoredFetchUsage,
+      fetchGoogleHistory: _ignoredFetchHistory,
       decodeUsageInfo: _ignoredDecodeUsage,
       decodeSubscription: _ignoredDecodeSub,
       ...streamDependencies
@@ -267,6 +249,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       createGeminiOAuthAuth({
         ...(dependencies?.fetchGoogleSubscription ? { fetchGoogleSubscription: dependencies.fetchGoogleSubscription } : {}),
         ...(dependencies?.fetchGoogleUsageInfo ? { fetchGoogleUsageInfo: dependencies.fetchGoogleUsageInfo } : {}),
+        ...(dependencies?.fetchGoogleHistory ? { fetchGoogleHistory: dependencies.fetchGoogleHistory } : {}),
         ...(dependencies?.decodeSubscription ? { decodeSubscription: dependencies.decodeSubscription } : {}),
       });
     const streamHandler = createGeminiStreamHandler({
@@ -280,7 +263,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       baseUrl: BASE_URL,
       api: API_ID,
       models: MODELS,
-      streamSimple: withHistoryHint(historyHint, streamHandler.streamSimple),
+      streamSimple: streamHandler.streamSimple,
       oauth: {
         name: resolvedAuth.name,
         login: async (callbacks) => {
@@ -299,7 +282,6 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
                 : callbacks?.onPrompt?.({ message: p.message, placeholder: p.placeholder }),
           });
           lineage.bindCredential(cred);
-          historyHint.markShown();
           return cred;
         },
         refreshToken: async (cred, signal) => {
@@ -319,7 +301,6 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       ...dependencies,
       getStreamThoughts: effectiveGetStreamThoughts,
       prefixCache: effectivePrefixCache,
-      historyHint,
     });
     pi.registerProvider(provider);
   }
@@ -390,57 +371,29 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
     },
   });
 
-  // Only `bard_activity_enabled` is read or written (no chat contents, no other preferences).
+  // Read-only diagnostic check for `bard_activity_enabled` (no chat contents, no writes).
   pi.registerCommand('gemini-history', {
-    description: 'Show or change the Gemini Apps Activity setting (status|on|off)',
+    description: 'Check the Gemini Apps Activity (History) setting for this account (read-only)',
     handler: async (args, ctx) => {
       const raw = typeof args === 'string' ? args.trim().toLowerCase() : '';
       const action = raw === '' ? 'status' : raw;
       const say = (msg, level) => deliverNotice(ctx, msg, level, { stderr });
-      const check = 'run /gemini-history status';
       const rpc = { timeoutMs: 10_000, signal: ctx?.signal };
-      if (!['status', 'on', 'off'].includes(action)) return say('Usage: /gemini-history [status|on|off]', 'warning');
-      const token = async () => {
-        try {
-          const t = await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app');
-          return typeof t === 'string' && t ? t : null;
-        } catch { return null; }
-      };
-      const noToken = 'No active Gemini App token. Run /login gemini-app to sign in.';
-      if (action === 'status') {
-        const t = await token();
-        if (!t) return say(noToken, 'warning');
-        try {
-          return say(historyStatusLine(await historyFetch(t, rpc)));
-        } catch (err) {
-          return say(`Gemini History: Unknown — could not read this account's setting (${historyCode(err, 'HISTORY_CHECK_FAILED')}).`, 'warning');
-        }
+      if (action !== 'status') {
+        return say('Usage: /gemini-history [status] (read-only; manage Gemini History at https://myactivity.google.com/product/gemini)', 'warning');
       }
-      const enabled = action === 'on';
-      if (ctx?.hasUI !== true || typeof ctx?.ui?.confirm !== 'function') {
-        return say('Gemini History was not changed: no interactive confirmation UI in this mode.', 'warning');
-      }
-      let ok = false;
+      let t = null;
       try {
-        ok = await ctx.ui.confirm(
-          `Turn Gemini History ${geminiHistoryLabel(enabled)}?`,
-          `Changes this signed-in account's Gemini Apps Activity setting (${enabled ? 'chats may be saved to' : 'new chats are not saved to'} Google Gemini history). Only that setting changes; chat contents are never read.`,
-        );
+        const key = await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app');
+        if (typeof key === 'string' && key) t = key;
       } catch {}
-      if (ok !== true) return say('Gemini History was not changed (confirmation declined).');
-      const t = await token();
-      if (!t) return say(noToken, 'warning');
+      if (!t) return say('No active Gemini App token. Run /login gemini-app to sign in.', 'warning');
       try {
-        await historyUpdate(t, enabled, rpc);
+        const value = await historyFetch(t, rpc);
+        return say(historyStatusLine(value), value === false ? 'warning' : 'info');
       } catch (err) {
-        return say(`Gemini History ${geminiHistoryLabel(enabled)} is unconfirmed (${historyCode(err, 'HISTORY_UPDATE_UNCONFIRMED')}); the result is uncertain and nothing is retried — ${check}.`, 'error');
+        return say(`Gemini History: Unknown — could not read this account's setting (${historyCode(err, 'HISTORY_CHECK_FAILED')}).`, 'warning');
       }
-      let back;
-      try { back = await historyFetch(t, rpc); } catch {}
-      if (back !== enabled) {
-        return say(`Gemini History read-back did not confirm ${geminiHistoryLabel(enabled)} (read ${geminiHistoryLabel(back)}). Nothing is retried — ${check}.`, 'error');
-      }
-      return say(`Gemini History: ${geminiHistoryLabel(enabled)} (confirmed by read-back).`);
     },
   });
 }

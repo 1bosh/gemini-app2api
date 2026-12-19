@@ -7,38 +7,37 @@ test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => localStorage.setItem('gemini_quota_auto', 'false'));
 });
 
-for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History is confirmed and verified; experimental flags are not exposed: ' + lang, async ({ page }) => {
-  let history = false, reads = 0;
-  const writes = [];
-  const f = await fixture({ adminPassword: '', historyFetch: async () => { reads++; return history; },
-    historyUpdate: async (_, enabled) => { writes.push(enabled); if (writes.length < 3) history = enabled; } });
+for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History check is read-only and warns when OFF; no write controls are exposed: ' + lang, async ({ page }) => {
+  let history = false, reads = 0, fakeNow = Date.now();
+  const f = await fixture({ adminPassword: '', historyFetch: async () => { reads++; return history; } });
+  f.app.accounts.now = () => fakeNow;
   try {
     await page.addInitScript(value => localStorage.setItem('gemini_lang', value), lang);
     await page.setViewportSize({width:390,height:844});
     await page.goto(f.base + '/admin/#accounts');
     await page.locator('[data-account-card="acc-0"] [data-action="open-drawer"]').click();
     const panel = page.locator('#account-drawer [data-history="acc-0"]');
-    const toggle = panel.locator('[data-action="toggle-history"]');
-    await expect(toggle).toHaveCount(0);
-    await expect(page.locator('[data-action="toggle-memory"], [data-action="check-privacy"]')).toHaveCount(0);
+    await expect(panel.locator('[data-action="toggle-history"]')).toHaveCount(0);
+    await expect(page.locator('#disable-all-history, [data-action="toggle-memory"], [data-action="check-privacy"]')).toHaveCount(0);
     expect(reads).toBe(0);
     await panel.locator('[data-action="check-history"]').click();
-    await toggle.click(); await page.locator('#dialog-cancel').click(); expect(writes).toEqual([]);
-    for(const enabled of [true,false,true]) {
-      await toggle.click();
-      if (lang === 'en') await expect(page.locator('#dialog-description')).toContainText(enabled ? 'may be saved' : 'does not delete');
-      await page.locator('#dialog-confirm').click();
-      await expect(page.locator('#action-dialog')).not.toBeVisible();
-      if (lang === 'en') await expect(panel.locator('[data-history-status]')).toHaveText(writes.length === 3 ? 'Unknown' : enabled ? 'On' : 'Off');
+    if (lang === 'en') {
+      await expect(panel.locator('[data-history-status]')).toHaveText('Off');
+      await expect(panel).toContainText('forces Auto');
     }
-    await expect(toggle).toHaveCount(0);
-    expect(writes).toEqual([true,false,true]); expect(reads).toBe(4);
+    await expect(panel.locator('[data-action="toggle-history"]')).toHaveCount(0);
+    expect(reads).toBe(1);
+    history = true;
+    fakeNow += 31_000;
+    await panel.locator('[data-action="check-history"]').click();
+    if (lang === 'en') await expect(panel.locator('[data-history-status]')).toHaveText('On');
+    expect(reads).toBe(2);
     expect(await panel.evaluate(n => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   } finally { await f.close(); }
 });
 
-test('Accounts checks status automatically; bulk History changes require explicit per-list confirmation', async ({ page }) => {
-  const writes = [], reads = [], plans = [];
+test('Accounts checks status automatically and highlights History OFF without bulk write controls', async ({ page }) => {
+  const reads = [], plans = [];
   const values = new Map([['acc-0', true], ['acc-1', true], ['acc-2', false], ['acc-3', null]]);
   let inFlight = 0, peak = 0;
   const f = await fixture({ adminPassword: '', accountCount: 6,
@@ -48,11 +47,6 @@ test('Accounts checks status automatically; bulk History changes require explici
       inFlight++; peak = Math.max(inFlight, peak); reads.push(id);
       await new Promise(resolve => setTimeout(resolve, 15)); inFlight--; return values.get(id);
     },
-    historyUpdate: async (id, enabled) => {
-      writes.push([id, enabled]);
-      if (id === 'acc-1') throw Error('synthetic');
-      values.set(id, enabled);
-    },
   });
   f.app.accounts.getValidAccessToken = async id => id;
   f.store.data.accounts[4].enabled = false;
@@ -61,29 +55,17 @@ test('Accounts checks status automatically; bulk History changes require explici
     await expect(page.locator('#auto-refresh')).not.toBeChecked();
     expect(reads).toEqual([]);
     await page.locator('#auto-refresh').check();
-    const button = page.locator('#disable-all-history');
-    await expect(button).toBeEnabled();
-    await expect(button).toContainText('(2)');
+    await expect(page.locator('#disable-all-history')).toHaveCount(0);
+    await expect(page.locator('#refresh-account-status')).toBeEnabled();
+    await expect.poll(() => reads.length).toBe(4);
     expect(reads.slice().sort()).toEqual([...values.keys()]);
     expect(plans.slice().sort()).toEqual([...values.keys()]);
     expect(peak).toBeLessThanOrEqual(2);
     await expect(page.locator('[data-status-strip="acc-0"]')).toContainText('Google AI Pro');
-    await expect(page.locator('[data-status-strip="acc-2"]')).toContainText('History: Off');
-    expect(writes).toEqual([]);
-    await page.locator('#account-search').fill('Fixture 0');
-    await button.click();
-    await expect(page.locator('.history-targets li')).toHaveCount(2);
-    await expect(page.locator('.history-targets')).toContainText('acc-1');
-    await page.locator('#dialog-cancel').click();
-    expect(writes).toEqual([]);
-    await button.click(); await page.locator('#dialog-confirm').click();
-    await expect(page.locator('#action-dialog')).not.toBeVisible();
-    await expect(page.locator('#history-progress')).toContainText('Confirmed off: 1/2');
-    await expect(page.locator('#history-progress')).toContainText('Not verified: 1');
-    await expect(page.locator('[data-status-strip="acc-0"]')).toContainText('History: Off');
-    await page.locator('#account-search').fill('');
-    await expect(page.locator('[data-status-strip="acc-1"]')).toContainText('Not verified');
-    expect(writes.sort()).toEqual([['acc-0',false],['acc-1',false]]);
+    await expect(page.locator('[data-status-strip="acc-0"] .history-chip[data-history-state="on"]')).toContainText('History: On');
+    await expect(page.locator('[data-status-strip="acc-2"] .history-chip[data-history-state="off"]')).toContainText('History: Off');
+    await expect(page.locator('#history-pulse')).toContainText('2 / 4');
+    await expect(page.locator('#history-pulse')).toContainText('1 off');
     expect(f.seen).toHaveLength(0);
   } finally { await f.close(); }
 });
