@@ -423,6 +423,7 @@ export async function runNativeSearchDiagnostic({
   } finally {
     if (isYoutubeMode) {
       let conversationCleanedUp = null;
+      let cleanupOutcome = conversationIdAmbiguous ? "ambiguous_id" : "unknown_id";
       if (capturedToken && observedConversationId && !conversationIdAmbiguous) {
         let cleanupTimer = null;
         try {
@@ -443,14 +444,17 @@ export async function runNativeSearchDiagnostic({
             }),
           ]);
           conversationCleanedUp = cleanup?.ok === true;
+          cleanupOutcome = conversationCleanedUp ? "deleted" : "failed";
         } catch {
           conversationCleanedUp = false;
+          cleanupOutcome = "failed";
         } finally {
           if (cleanupTimer !== null) clearTimeout(cleanupTimer);
         }
       }
       if (report && typeof report === "object") {
         report.conversationCleanedUp = conversationCleanedUp;
+        report.cleanupOutcome = cleanupOutcome;
       }
     }
   }
@@ -498,6 +502,16 @@ export async function runNativeToolTurn({ provider, accountId, body, onDelta, co
         incremental: false,
       }),
   });
+  const attachYoutubeCleanupEvidence = (error) => {
+    if (!isYoutube) return error;
+    const base = error.nativeEvidence && typeof error.nativeEvidence === "object" ? error.nativeEvidence : {};
+    error.nativeEvidence = {
+      ...base,
+      conversationCleanedUp: report.conversationCleanedUp ?? null,
+      cleanupOutcome: report.cleanupOutcome ?? "unknown_id",
+    };
+    return error;
+  };
   if (!report.ok) {
     const status =
       Number.isInteger(report.errorStatus) && report.errorStatus >= 400 && report.errorStatus <= 599
@@ -510,9 +524,9 @@ export async function runNativeToolTurn({ provider, accountId, body, onDelta, co
         : report.errorCode === "NATIVE_PERMISSION_OR_AUTH" ? 403 : 502;
     const error = protocolError(report.errorCode, status);
     if (report.nativeEvidence) error.nativeEvidence = report.nativeEvidence;
-    throw error;
+    throw attachYoutubeCleanupEvidence(error);
   }
-  if (report.otherToolStatusCount) throw protocolError("UNSUPPORTED_NATIVE_TOOL_REPORT", 502);
+  if (report.otherToolStatusCount) throw attachYoutubeCleanupEvidence(protocolError("UNSUPPORTED_NATIVE_TOOL_REPORT", 502));
   const isAutoSearch = !isYoutube && body.native_search === "auto";
   const hasAmbiguousGoogleTrace =
     report.googleToolStatusCount > 0 ||
@@ -521,7 +535,7 @@ export async function runNativeToolTurn({ provider, accountId, body, onDelta, co
     report.rawSourceCount > 0 ||
     (Array.isArray(report.excludedUrls) && report.excludedUrls.length > 0);
   if (isYoutube) {
-    if (!report.youtubeToolReported) throw protocolError("NATIVE_YOUTUBE_NOT_OBSERVED", 502);
+    if (!report.youtubeToolReported) throw attachYoutubeCleanupEvidence(protocolError("NATIVE_YOUTUBE_NOT_OBSERVED", 502));
   } else if (!report.googleToolReported && (!isAutoSearch || hasAmbiguousGoogleTrace)) {
     throw protocolError("NATIVE_SEARCH_NOT_OBSERVED", 502);
   }

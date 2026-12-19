@@ -379,10 +379,21 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
         return;
       }
       if (jsonBody?.native_youtube) {
+        const text = JSON.stringify(jsonBody.messages || []);
+        const missingEvidence = text.includes('MISSING_YT_EVIDENCE');
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           model: jsonBody.model || 'gemini-helium',
-          native_youtube: { conversationCleanedUp: true },
+          native_youtube: missingEvidence
+            ? { conversationCleanedUp: true }
+            : {
+                provider: 'gemini',
+                evidence: 'upstream_final_tool_invocation',
+                youtubeToolReported: true,
+                youtubeToolStatusCount: 1,
+                youtubeFinalInvocationCount: 1,
+                conversationCleanedUp: true,
+              },
           choices: [{ message: { content: 'Video summary content.' } }],
         }));
         return;
@@ -578,11 +589,18 @@ test('Gateway Mode routes ask_gemini, search, youtube, image, music, video, and 
   assert.match(searchRes.content[0].text, /https:\/\/example\.com\/news/);
   assert.equal(searchRes._meta.citations, 1);
 
-  // 6. gemini_youtube forwards native_youtube and preserves conversationCleanedUp
+  // 6. gemini_youtube forwards native_youtube, verifies invocation evidence, and preserves conversationCleanedUp
   const ytRes = await handlers.callTool('gemini_youtube', { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
   assert.equal(ytRes.isError, undefined);
   assert.equal(ytRes.content[0].text, 'Video summary content.');
   assert.equal(ytRes._meta.conversationCleanedUp, true);
+
+  const ytUnverified = await handlers.callTool('gemini_youtube', {
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    prompt: 'MISSING_YT_EVIDENCE',
+  });
+  assert.equal(ytUnverified.isError, true);
+  assert.match(ytUnverified.content[0].text, /GATEWAY_UNSUPPORTED_ENDPOINT/);
 
   // 7. gemini_generate_image preloads local reference image & saves to local output_path (never sending paths over HTTP)
   const imgOut = path.join(dir, 'generated.png');

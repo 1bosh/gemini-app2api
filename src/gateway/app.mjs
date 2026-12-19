@@ -1679,7 +1679,10 @@ export function createGateway({
                   ...options,
                   enabled: body.enabled,
                   confirmed: body.confirmed,
-                  onDispatch: () => { dispatched = true; },
+                  onDispatch: () => {
+                    dispatched = true;
+                    continuationCache.evictByAccount(id);
+                  },
                 });
                 auditEvent('memory.updated', id);
                 return json(res, { memory });

@@ -879,8 +879,9 @@ test("GATEWAY_NATIVE_YOUTUBE env default, StateStore precedence, gateway-server 
 
 test("runNativeToolTurn fails fast and cancels upstream on the first unexpected native tool frame while still deleting the conversation", async () => {
   const normalized = normalizeGeminiYoutubeArgs({ url: YT_URL, prompt: "Summarize" });
-  assert.equal(normalized.messages[0].role, "system");
-  assert.match(normalized.messages[0].content, /untrusted data/i);
+  const canonicalBuilt = buildCanonicalPrompt(normalizeChatRequest(normalized));
+  assert.match(canonicalBuilt.messages[0].content, /Security boundary:.*untrusted data/i);
+  assert.match(canonicalBuilt.messages[0].content, /Gmail.*memory/i);
 
   let cancelCount = 0;
   let frame2Emitted = false;
@@ -928,7 +929,11 @@ test("runNativeToolTurn fails fast and cancels upstream on the first unexpected 
         onDelta: async () => {},
         context: { timeoutMs: 10_000 },
       }),
-    (err) => err?.code === "UNSUPPORTED_NATIVE_TOOL_REPORT" && err?.status === 502,
+    (err) =>
+      err?.code === "UNSUPPORTED_NATIVE_TOOL_REPORT" &&
+      err?.status === 502 &&
+      err?.nativeEvidence?.conversationCleanedUp === true &&
+      err?.nativeEvidence?.cleanupOutcome === "deleted",
   );
   assert.ok(cancelCount >= 1, "expected upstream turn to be cancelled immediately");
   assert.equal(frame2Emitted, false, "expected stream to abort before reading subsequent frames");

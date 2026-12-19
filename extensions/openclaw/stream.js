@@ -27,8 +27,6 @@ export function createOpenClawStreamFnFactory({
   const tokenHmacSecret = prefixCacheEnabled ? crypto.randomBytes(32) : null;
 
   const toScopedCredential = (token, assertCurrent = null) => {
-    if (!prefixCacheEnabled) return token;
-    const digest = crypto.createHmac('sha256', tokenHmacSecret).update(token).digest('hex');
     const isCurrent = typeof assertCurrent === 'function'
       ? () => {
           try {
@@ -39,7 +37,16 @@ export function createOpenClawStreamFnFactory({
           }
         }
       : null;
-    return { accessToken: token, accountId: `oclaw-tok:${digest}`, ...(isCurrent ? { isCurrent } : {}) };
+    if (!prefixCacheEnabled) {
+      return isCurrent ? { accessToken: token, isCurrent } : token;
+    }
+    const digest = crypto.createHmac('sha256', tokenHmacSecret).update(token).digest('hex');
+    return {
+      accessToken: token,
+      accountId: `oclaw-tok:${digest}`,
+      tokenScopedIdentity: true,
+      ...(isCurrent ? { isCurrent } : {}),
+    };
   };
 
   return function createStreamFn(ctx) {

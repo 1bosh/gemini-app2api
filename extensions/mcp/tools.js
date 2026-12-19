@@ -86,8 +86,8 @@ import { createUpdateChecker } from '../../src/gateway/update-check.mjs';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
-// Gemini chat history: bounded, user-initiated read-only check. Never auto-queried,
-// never writes Google account preferences, and never persisted to disk.
+// Gemini History (field 5, read-only) & Memory (field 78, explicit confirmed turn-off only):
+// Direct OAuth UI-only checks with 30s throttle, bounded deadlines, and memory-only snapshots.
 const HISTORY_RPC_TIMEOUT_MS = 15_000;
 const HISTORY_CHECK_THROTTLE_MS = 30_000;
 const HISTORY_CHECK_DEADLINE_MS = 15_000;
@@ -1322,9 +1322,16 @@ export function createMcpToolHandlers({
     const payload = normalizeGeminiYoutubeArgs(args);
     if (route.mode === CONNECTION_MODE_GATEWAY) {
       const res = await executeGatewayChat(payload, { gw: route.gateway, signal, timeoutMs: reqTimeoutMs });
-      if (!res.nativeYoutube) {
+      const yt = res.nativeYoutube;
+      const validYoutubeEvidence =
+        Boolean(yt && typeof yt === 'object') &&
+        yt.youtubeToolReported === true &&
+        yt.evidence === 'upstream_final_tool_invocation' &&
+        Number.isInteger(yt.youtubeFinalInvocationCount) &&
+        yt.youtubeFinalInvocationCount > 0;
+      if (!validYoutubeEvidence) {
         throw Object.assign(
-          new Error('Configured Gateway did not confirm native YouTube analysis (missing native_youtube response metadata); refusing ungrounded reply.'),
+          new Error('Configured Gateway did not confirm native YouTube analysis (missing verified native_youtube invocation metadata); refusing ungrounded reply.'),
           { code: 'GATEWAY_UNSUPPORTED_ENDPOINT', status: 502, fromGateway: true },
         );
       }
@@ -2671,8 +2678,8 @@ export function createMcpToolHandlers({
         code: 'INVALID_MEMORY_CONFIRMATION',
       });
     }
-    if (typeof args?.enabled !== 'boolean') {
-      throw Object.assign(new Error('Boolean `enabled` is required to change Gemini Memory.'), {
+    if (args?.enabled !== false) {
+      throw Object.assign(new Error('MCP `set_memory` only supports turning Gemini Memory OFF (`enabled: false`).'), {
         code: 'INVALID_MEMORY_SETTING',
       });
     }
@@ -2682,7 +2689,13 @@ export function createMcpToolHandlers({
         code: 'INVALID_MEMORY_CONFIRMATION',
       });
     }
-    if (args?.expected_server_instance_id !== undefined && args.expected_server_instance_id !== serverInstanceId) {
+    const expectedServerInstanceId = args?.expected_server_instance_id;
+    if (typeof expectedServerInstanceId !== 'string' || !expectedServerInstanceId) {
+      throw Object.assign(new Error('Expected MCP server snapshot (`expected_server_instance_id`) is required to change Gemini Memory.'), {
+        code: 'INVALID_MEMORY_CONFIRMATION',
+      });
+    }
+    if (expectedServerInstanceId !== serverInstanceId) {
       const msg = 'MCP server reconnected since this panel loaded. Review the active account and try again.';
       return {
         isError: true,
@@ -2699,7 +2712,12 @@ export function createMcpToolHandlers({
         structuredContent: buildAccountStructuredState({ settingsState, includeLoginUrl: false, errorMessage: msg }),
       };
     }
-    if (epochKnown && epoch !== expectedAccountEpoch) {
+    if (!epochKnown) {
+      throw Object.assign(new Error('Active Google account snapshot is unavailable; refresh the panel and try again.'), {
+        code: 'INVALID_MEMORY_CONFIRMATION',
+      });
+    }
+    if (epoch !== expectedAccountEpoch) {
       memorySnapshot = null;
       return historyAccountChangedResult('Active Google account changed before Gemini Memory could be updated. Review the current account and try again.', settingsState);
     }
@@ -2717,9 +2735,24 @@ export function createMcpToolHandlers({
         return historyAccountChangedResult('Active Google account changed before Gemini Memory could be updated.', settingsStore.readState());
       }
       const stop = memoryStopSignal(signal, MEMORY_WRITE_DEADLINE_MS);
+      // Invalidate any cached snapshot as soon as we commit to dispatching the mutation
+      // so an unconfirmed/timed-out write never leaves stale state behind.
+      memorySnapshot = null;
       let verified;
       try {
-        await memoryUpdate(cred.access, args.enabled, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+        await memoryUpdate(cred.access, false, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+      } catch (err) {
+        throw memoryFailure(err, signal, stop, true);
+      }
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Gemini Memory update was cancelled.'), { code: 'MEMORY_UPDATE_CANCELLED', status: 499 });
+      }
+      const mid = historyAccountEpoch();
+      if (!historyDirectRouteActive() || credEpochMismatch || (mid.epochKnown && mid.epoch !== epoch)) {
+        memorySnapshot = null;
+        return historyAccountChangedResult('Active Google account or connection route changed while updating Gemini Memory. Verify the current account setting.', settingsStore.readState());
+      }
+      try {
         verified = await memoryFetch(cred.access, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
       } catch (err) {
         throw memoryFailure(err, signal, stop, true);
@@ -2732,8 +2765,10 @@ export function createMcpToolHandlers({
         memorySnapshot = null;
         return historyAccountChangedResult('Active Google account changed while updating Gemini Memory.', settingsStore.readState());
       }
-      if (verified !== args.enabled) {
-        memorySnapshot = { accountEpoch: epoch, enabled: typeof verified === 'boolean' ? verified : null, checkedAt: new Date(now()).toISOString() };
+      if (verified !== false) {
+        memorySnapshot = typeof verified === 'boolean'
+          ? { accountEpoch: epoch, enabled: verified, checkedAt: new Date(now()).toISOString() }
+          : null;
         throw Object.assign(new Error('Google did not confirm the requested Gemini Memory setting after read-back.'), {
           code: 'MEMORY_UPDATE_UNCONFIRMED',
           status: 502,

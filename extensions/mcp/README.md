@@ -25,24 +25,24 @@ Give **Claude Code**, **Cursor**, **Codex**, **OpenCode**, **Antigravity**, or a
 
 > **Opt-in risk note for `gemini_youtube`**: Google's upstream protocol has no YouTube-only scope; each `gemini_youtube` turn temporarily disables `temporaryChat` with global native tools enabled. `mcp-gemini-app` rejects and withholds any response reporting non-YouTube tools and runs best-effort `DeleteConversation` cleanup afterward, but it cannot prevent Google server-side from attempting connected personal Workspace extensions (e.g. Gmail/Drive) under prompt injection, and a cleanup network failure can leave that conversation in Gemini history (`conversationCleanedUp: false`). Only opt in for trusted clients, or disable personal Workspace extensions / use a dedicated Google account.
 
-## Chat Privacy & Gemini History
+## Chat Privacy, Gemini History & Memory
 
-> **Explicit models require Gemini History ON.** `gemini-neon`, `gemini-helium`, `gemini-carbon`, and opt-in `gemini_youtube` run as **normal Gemini conversations, not temporary chats**, so Google may store prompts, code and tool results in **Gemini History** on the signed-in Google account. `gemini-auto`, Search, Image, Music and Video all use temporary chat.
+> **Explicit models require Gemini History ON.** `gemini-neon`, `gemini-helium`, `gemini-carbon`, and opt-in `gemini_youtube` run as **normal Gemini conversations, not temporary chats**, so Google may store prompts, code and tool results in **Gemini History** on the signed-in Google account. `gemini-auto`, Search, Image, Music and Video (Veo) all use temporary chat.
 
 - **Use a dedicated Google account** for coding agents instead of your primary personal account.
-- **Do not turn Gemini History off** if you use explicit models (`gemini-neon`, `gemini-helium`, `gemini-carbon`) or `gemini_youtube`: when History is off, Google forces Auto model selection and those calls fail until History is turned on at [Google Gemini Activity](https://myactivity.google.com/product/gemini).
-- **Gemini Memory** is a separate Google setting that this tool never changes; manage it inside Gemini itself.
+- **Keep Gemini History ON** if you use explicit models (`gemini-neon`, `gemini-helium`, `gemini-carbon`) or `gemini_youtube`: when History is off, Google forces Auto model selection and those calls fail until History is turned on at [Google Gemini Activity](https://myactivity.google.com/product/gemini). This tool never modifies Gemini History.
+- **Keep Gemini Memory (Personal Intelligence) OFF** for coding/API accounts so unrelated conversations do not cross-contaminate via Google's account-level Memory (`enable_personal_context_gemini`).
 
-The notice is rendered in **EN / 繁體中文 / 简体中文** in the Gemini App panel. It lives only in the MCP App UI resource: it never appears in model-visible tool text/JSON, and never touches MCP `stdio` framing.
+### Automatic History & Memory checks in the panel (Direct OAuth only)
 
-### Checking Gemini History from the panel (Direct OAuth only, read-only)
-
-- **Check history setting** reads a single boolean: `On`, `Off`, or `Unknown` (Google reported no saved preference). Reads are throttled to one per 30 seconds and are **never** triggered by generation requests, panel polling, tool listing or startup. Each account RPC stays inside the shared 15-second per-call transport cap. If History is `Off`, the panel shows an amber warning linking to [Google Gemini Activity](https://myactivity.google.com/product/gemini). This tool never modifies your Google History setting.
-- History state is memory-only for the current server run and Direct account epoch. It is dropped on account change/sign-out/restart and is never written to `settings.json`.
-- No model-callable tool can read Gemini History: `check_history` lives behind the app-UI-only `gemini_account_ui_action` boundary (`_meta.ui.visibility: ["app"]`), and `gemini_account`/`gemini_quota` results stay history-free.
-- **Only connect this server to an MCP host you trust that honours app-only tool visibility** (MCP Apps / `_meta.ui.visibility: ["app"]`). Server-side gating only blocks clients that do not declare the MCP UI capability; a host that never renders the panel, or that ignores app-only visibility and lets a model invoke every listed tool, would expose `gemini_account_ui_action`. There is no cryptographic separation between a model and an app-only tool — the boundary is host-enforced.
-- **Gateway mode never queries a Google account.** Pool accounts belong to the Gateway: check account History status in the Gateway **Admin Panel → Accounts**. In Gateway mode the panel only shows that guidance.
-- `npx mcp-gemini-app login` prints the privacy notice on **stderr** after sign-in, so stdout stays one machine-readable line for pipelines/JSON (and MCP `stdio` framing is never touched). Headless `agy` UI-less surfaces get no injected reminder — manage history on the Google Gemini Activity page linked above.
+- When signed in under **Direct OAuth**, opening the panel runs one automatic, throttled (30s) `check_privacy` lookup for **Gemini History** (read-only) and **Gemini Memory** (`field 78`). When History is ON and Memory is OFF, the panel stays clean with no extra warning card.
+- If **History is OFF**, the panel shows a warning linking to [Google Gemini Activity](https://myactivity.google.com/product/gemini) (History is strictly read-only).
+- If **Memory is ON**, the panel shows a warning with a one-click **Turn off Memory** action (`set_memory`, `enabled: false` only) requiring explicit confirmation (`confirmed: true`), current `expected_account_epoch`, matching `expected_server_instance_id`, and read-back verification. If any privacy check fails to complete, a compact retry prompt lets you recheck.
+- History/Memory snapshots are memory-only for the current server run and Direct account epoch, dropped on account change/sign-out/restart, and never written to `settings.json`.
+- No model-callable tool can read History/Memory or turn Memory off: `check_privacy` / `check_history` / `set_memory` live behind the app-UI-only `gemini_account_ui_action` boundary (`_meta.ui.visibility: ["app"]`), and `gemini_account` / `gemini_quota` results stay free of History/Memory state.
+- **Only connect this server to an MCP host you trust that honours app-only tool visibility** (MCP Apps / `_meta.ui.visibility: ["app"]`). Server-side gating only blocks clients that do not declare the MCP UI capability; there is no cryptographic separation between a model and an app-only tool — the boundary is host-enforced.
+- **Gateway mode never queries a Google account and renders no Direct OAuth privacy card.** Pool accounts belong to the Gateway — manage pool account History & Memory in the Gateway **Admin Panel → Accounts**.
+- `npx mcp-gemini-app login` prints the privacy notice on **stderr** after sign-in, so stdout stays one machine-readable line for pipelines/JSON (and MCP `stdio` framing is never touched). Headless `agy` UI-less surfaces get no injected reminder.
 
 ## Quick Start (100% Local `stdio`)
 

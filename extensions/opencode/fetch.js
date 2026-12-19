@@ -540,6 +540,15 @@ export function createOpenCodeFetch({
     const created = Math.floor(Date.now() / 1000);
     const completionId = `chatcmpl-${crypto.randomBytes(12).toString('hex')}`;
 
+    const resolveEffectivePromptChars = (turn, canonicalChars) => (
+      turn?.active &&
+      turn.status !== 'bypass' &&
+      Number.isFinite(canonicalChars) &&
+      canonicalChars > 0
+        ? canonicalChars
+        : promptChars
+    );
+
     if (!stream) {
       let activeTurn = null;
       const jsonAbort = new AbortController();
@@ -574,13 +583,7 @@ export function createOpenCodeFetch({
             (result.calls?.length ? JSON.stringify(result.calls) : ''),
           'utf8',
         );
-        const effectivePromptChars =
-          continuationTurn?.active &&
-          continuationTurn.status !== 'bypass' &&
-          Number.isFinite(canonicalPromptChars) &&
-          canonicalPromptChars > 0
-            ? canonicalPromptChars
-            : promptChars;
+        const effectivePromptChars = resolveEffectivePromptChars(continuationTurn, canonicalPromptChars);
         const usage = estimateUsage({
           promptChars: effectivePromptChars,
           imageCount,
@@ -881,9 +884,7 @@ export function createOpenCodeFetch({
           onModelResolved: (m) => { effectiveModel = m; },
           onContinuationTurn: (t, canonicalChars) => {
             activeStreamContinuationTurn = t;
-            if (t?.active && Number.isFinite(canonicalChars) && canonicalChars > 0) {
-              effectiveStreamPromptChars = canonicalChars;
-            }
+            effectiveStreamPromptChars = resolveEffectivePromptChars(t, canonicalChars);
           },
           onDelta: async (ev) => {
             if (!ev || typeof ev !== 'object') return;
@@ -916,14 +917,7 @@ export function createOpenCodeFetch({
           },
         });
         activeStreamContinuationTurn = continuationTurn;
-        if (
-          continuationTurn?.active &&
-          continuationTurn.status !== 'bypass' &&
-          Number.isFinite(canonicalPromptChars) &&
-          canonicalPromptChars > 0
-        ) {
-          effectiveStreamPromptChars = canonicalPromptChars;
-        }
+        effectiveStreamPromptChars = resolveEffectivePromptChars(continuationTurn, canonicalPromptChars);
 
         ensureRoleSent();
         const finishReason = toolCallCount > 0 || result.calls?.length ? 'tool_calls' : 'stop';

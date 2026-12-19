@@ -513,17 +513,23 @@ export function createGeminiStreamHandler({
                 resolved && typeof resolved === 'object' && typeof resolved.isCurrent === 'function'
                   ? resolved.isCurrent
                   : null;
-              const accountId =
+              const derivedId =
                 explicitId ||
-                (typeof resolveCredentialIdentity === 'function' ? resolveCredentialIdentity(token) : null) ||
+                (typeof resolveCredentialIdentity === 'function' ? resolveCredentialIdentity(token) : null);
+              const tokenScopedIdentity =
+                Boolean(resolved && typeof resolved === 'object' && resolved.tokenScopedIdentity === true) || !derivedId;
+              const accountId =
+                derivedId ||
                 (requestPrefixCacheEnabled ? hmacTokenIdentity(token) : 'pi-session');
-              return { token, accountId, isCurrent };
+              return { token, accountId, isCurrent, tokenScopedIdentity };
             }
             const token = options.apiKey;
+            const derivedId =
+              typeof resolveCredentialIdentity === 'function' ? resolveCredentialIdentity(token) : null;
             const accountId =
-              (typeof resolveCredentialIdentity === 'function' ? resolveCredentialIdentity(token) : null) ||
+              derivedId ||
               (requestPrefixCacheEnabled ? hmacTokenIdentity(token) : 'pi-session');
-            return { token, accountId, isCurrent: null };
+            return { token, accountId, isCurrent: null, tokenScopedIdentity: !derivedId };
           })();
           rawPromise.catch(() => {});
 
@@ -610,6 +616,33 @@ export function createGeminiStreamHandler({
         let recoveryReason;
         let cleanTurnResult = null;
         let salvaged = false;
+        let pinnedIsCurrent = null;
+        let pinnedStableAccountId = null;
+
+        const assertPinnedIdentityBeforeResolve = () => {
+          if (pinnedIsCurrent && !pinnedIsCurrent()) {
+            throw Object.assign(
+              new Error('Credential identity changed before request retry.'),
+              { code: 'OAUTH_ACCOUNT_CHANGED', status: 401 },
+            );
+          }
+        };
+
+        const bindOrVerifyPinnedIdentity = (snap) => {
+          assertPinnedIdentityBeforeResolve();
+          if (pinnedStableAccountId && !snap.tokenScopedIdentity && snap.accountId !== pinnedStableAccountId) {
+            throw Object.assign(
+              new Error('Credential identity changed before request retry.'),
+              { code: 'OAUTH_ACCOUNT_CHANGED', status: 401 },
+            );
+          }
+          if (!pinnedIsCurrent && snap.isCurrent) {
+            pinnedIsCurrent = snap.isCurrent;
+          }
+          if (!pinnedStableAccountId && !snap.tokenScopedIdentity && snap.accountId) {
+            pinnedStableAccountId = snap.accountId;
+          }
+        };
 
         while (true) {
           try {
@@ -697,7 +730,9 @@ export function createGeminiStreamHandler({
             if (requestPrefixCacheEnabled && canonical) {
               // Resolve ONE bounded credential snapshot per physical dispatch (with OpenClaw assertCurrent)
               // and bind both lease selection and wire dispatch to that exact snapshot (no TOCTOU).
+              assertPinnedIdentityBeforeResolve();
               const snapshot = await resolveBoundedCredentialSnapshot();
+              bindOrVerifyPinnedIdentity(snapshot);
               activeSnapshotIsCurrent = snapshot.isCurrent;
               if (!continuationTurn) {
                 continuationTurn = createContinuationTurn({
@@ -727,7 +762,9 @@ export function createGeminiStreamHandler({
                   onFallback: async ({ accountId: prevAccountId }) => {
                     // Re-resolve fresh credentials before fallback replay and fail closed
                     // if the credential identity changed so prompts never replay across accounts.
+                    assertPinnedIdentityBeforeResolve();
                     const fallbackSnap = await resolveBoundedCredentialSnapshot();
+                    bindOrVerifyPinnedIdentity(fallbackSnap);
                     if (fallbackSnap.accountId !== prevAccountId) {
                       throw Object.assign(
                         new Error('Credential identity changed before continuation fallback.'),
@@ -766,16 +803,25 @@ export function createGeminiStreamHandler({
                 currentDispatchToken = null;
               }
             } else {
-              turnResult = await provider.runTurn('pi-session', body, onDelta, {
-                incrementalOutput: true,
-                includeThoughts,
-                deferToolCalls: true,
-                signal: options?.signal,
-                recoveryCode,
-                recoveryReason,
-                getOutputCommitState,
-                ...(imageCache?.size ? { imageCache } : {}),
-              });
+              assertPinnedIdentityBeforeResolve();
+              const snapshot = await resolveBoundedCredentialSnapshot();
+              bindOrVerifyPinnedIdentity(snapshot);
+              activeSnapshotIsCurrent = snapshot.isCurrent;
+              currentDispatchToken = typeof snapshot.token === 'string' && snapshot.token ? snapshot.token : null;
+              try {
+                turnResult = await provider.runTurn(snapshot.accountId || 'pi-session', body, onDelta, {
+                  incrementalOutput: true,
+                  includeThoughts,
+                  deferToolCalls: true,
+                  signal: options?.signal,
+                  recoveryCode,
+                  recoveryReason,
+                  getOutputCommitState,
+                  ...(imageCache?.size ? { imageCache } : {}),
+                });
+              } finally {
+                currentDispatchToken = null;
+              }
             }
             if (turnResult?.thinkingLevel !== undefined && turnResult.thinkingLevel !== null) {
               observedThinking = turnResult.thinkingLevel;

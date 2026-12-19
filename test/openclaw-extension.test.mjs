@@ -631,3 +631,57 @@ test('createStreamFn recovers from verified EMPTY_NATIVE_RESPONSE and re-resolve
   assert.equal(finalMsg.stopReason, 'stop');
   assert.equal(finalMsg.content.filter((b) => b.type === 'text').map((b) => b.text).join(''), 'OpenClaw recovered cleanly.');
 });
+
+test('createStreamFn fails closed on ordinary recovery when active OpenClaw account switches mid-request', async () => {
+  let activeProfile = 'account-A';
+  let resolveCount = 0;
+  const seenTokens = [];
+  let attempts = 0;
+  const provider = buildGeminiAppOpenClawProvider({
+    openTurn: (token) => {
+      seenTokens.push(token);
+      attempts++;
+      return {
+        cancel() {},
+        events: (async function* () {
+          // Simulate host switching active profile from account-A to account-B during attempt 1
+          activeProfile = 'account-B';
+          yield { type: 'frame', bytes: makeNeonFrame('', { complete: true }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+      };
+    },
+  });
+
+  const streamFn = provider.createStreamFn({
+    provider: 'gemini-app',
+    modelId: 'gemini-neon',
+    requestAuth: {
+      version: 1,
+      resolve: async () => {
+        resolveCount++;
+        const boundProfile = activeProfile;
+        return {
+          apiKey: `token_${boundProfile}_${resolveCount}`,
+          assertCurrent: () => {
+            if (activeProfile !== boundProfile) {
+              throw Object.assign(new Error('Active profile switched'), { code: 'OAUTH_ACCOUNT_CHANGED', status: 401 });
+            }
+          },
+        };
+      },
+    },
+  });
+
+  const stream = streamFn(
+    { id: 'gemini-neon', provider: 'gemini-app', api: 'openai-completions' },
+    { messages: [{ role: 'user', content: 'Private prompt for account A' }] },
+    { reasoning: 'medium' },
+  );
+  for await (const _ev of stream) {}
+  const finalMsg = await stream.result();
+  assert.equal(finalMsg.stopReason, 'error');
+  assert.match(finalMsg.errorMessage || '', /Credential identity changed|OAUTH_ACCOUNT_CHANGED/i);
+  assert.equal(attempts, 1, 'must NEVER replay account A prompt under account B');
+  assert.deepEqual(seenTokens, ['token_account-A_1']);
+});

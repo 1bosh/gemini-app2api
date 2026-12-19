@@ -763,6 +763,16 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '未能開啟 Google Gemini 活動記錄，請手動前往 https://myactivity.google.com/product/gemini。',
     'zh-CN': '未能打开 Google Gemini 活动记录，请手动前往 https://myactivity.google.com/product/gemini。',
   }),
+  privacyCheckIncompleteTitle: Object.freeze({
+    en: 'Could not verify Gemini History / Memory',
+    'zh-HK': '未能確認 Gemini 記錄／記憶狀態',
+    'zh-CN': '未能确认 Gemini 历史记录／记忆状态',
+  }),
+  privacyCheckIncompleteBody: Object.freeze({
+    en: 'One or more Google account privacy checks did not complete. Recheck to confirm History is ON and Memory is OFF.',
+    'zh-HK': '部分 Google 帳戶私隱狀態檢查未完成。請重新檢查，以確認 Gemini 記錄已開啟且記憶已關閉。',
+    'zh-CN': '部分 Google 账号隐私状态检查未完成。请重新检查，以确认 Gemini 历史记录已开启且记忆已关闭。',
+  }),
 });
 
 const SERIALIZED_I18N = JSON.stringify(ACCOUNT_APP_I18N).replace(/<\//g, '<\\/');
@@ -1436,6 +1446,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     quotaError: null,
     history: { checked: false, enabled: null, checkedAt: null },
     memory: { checked: false, enabled: null, checkedAt: null },
+    privacyCheckIncomplete: false,
     pendingLogin: null,
     features: null,
     acceptTerms: false,
@@ -1868,6 +1879,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.openDetails.terms = false;
     }
 
+    if (!state.signedIn || state.connectionMode === 'gateway' || epochChanged || (state.history.checked && state.memory.checked)) {
+      state.privacyCheckIncomplete = false;
+    }
+
     if (data.errorMessage) {
       state.banner = { kind: 'err', text: String(data.errorMessage) };
     } else if (data.notice) {
@@ -1907,7 +1922,22 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       const checkKey = (state.serverInstanceId || '') + ':' + String(state.accountEpoch);
       if (autoPrivacyCheckedKey !== checkKey) {
         autoPrivacyCheckedKey = checkKey;
-        callTool('gemini_account_ui_action', { action: 'check_privacy' }, { silent: true }).catch(() => {});
+        callTool('gemini_account_ui_action', { action: 'check_privacy' }, { silent: true, timeoutMs: TERMS_RPC_TIMEOUT_MS })
+          .then((res) => {
+            if (disposed || state.connectionMode !== 'direct' || !state.signedIn) return;
+            const incomplete = Boolean(res && res.isError) || !state.history.checked || !state.memory.checked;
+            if (incomplete && !state.privacyCheckIncomplete) {
+              state.privacyCheckIncomplete = true;
+              render();
+            }
+          })
+          .catch(() => {
+            if (disposed || state.connectionMode !== 'direct' || !state.signedIn) return;
+            if (!state.history.checked || !state.memory.checked) {
+              state.privacyCheckIncomplete = true;
+              render();
+            }
+          });
       }
     }
   }
@@ -2179,7 +2209,21 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   async function onCheckPrivacy() {
     if (state.busy || !state.signedIn) return;
-    await callTool('gemini_account_ui_action', { action: 'check_privacy' });
+    try {
+      const res = await callTool('gemini_account_ui_action', { action: 'check_privacy' }, { timeoutMs: TERMS_RPC_TIMEOUT_MS });
+      if (!disposed && state.connectionMode === 'direct' && state.signedIn) {
+        const incomplete = Boolean(res && res.isError) || !state.history.checked || !state.memory.checked;
+        if (state.privacyCheckIncomplete !== incomplete) {
+          state.privacyCheckIncomplete = incomplete;
+          render();
+        }
+      }
+    } catch {
+      if (!disposed && state.connectionMode === 'direct' && state.signedIn) {
+        state.privacyCheckIncomplete = !state.history.checked || !state.memory.checked;
+        render();
+      }
+    }
   }
 
   async function onTurnOffMemory() {
@@ -2357,6 +2401,26 @@ const ACCOUNT_APP_HTML = `<!doctype html>
               disabled: state.busy,
               onclick: onTurnOffMemory,
             }, t('memoryTurnOffBtn')),
+            el('button', {
+              type: 'button',
+              class: 'sm',
+              'data-role': 'privacy-recheck-btn',
+              disabled: state.busy,
+              onclick: onCheckPrivacy,
+            }, t('privacyRecheckBtn')),
+          ),
+        ),
+      );
+    }
+    if (state.privacyCheckIncomplete && (!h.checked || !m.checked)) {
+      cards.push(
+        el('div', { class: 'card', 'data-role': 'privacy-incomplete-card' },
+          el('div', { class: 'section-head' },
+            el('span', { class: 'section-title' }, t('privacyCheckIncompleteTitle')),
+            el('span', { class: 'pill warn', 'data-role': 'privacy-incomplete-pill' }, '?'),
+          ),
+          el('div', { class: 'history-confirm', 'data-role': 'privacy-incomplete-warning' }, t('privacyCheckIncompleteBody')),
+          el('div', { class: 'btn-row' },
             el('button', {
               type: 'button',
               class: 'sm',

@@ -3238,6 +3238,14 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
   assert.equal(badMemNoConfirm.isError, true);
   assert.match(badMemNoConfirm.content[0].text, /INVALID_MEMORY_CONFIRMATION/);
 
+  const badMemTurnOn = await uiCall({ action: 'set_memory', enabled: true, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(badMemTurnOn.isError, true);
+  assert.match(badMemTurnOn.content[0].text, /INVALID_MEMORY_SETTING/);
+
+  const badMemNoServerId = await uiCall({ action: 'set_memory', enabled: false, confirmed: true, expected_account_epoch: 8 });
+  assert.equal(badMemNoServerId.isError, true);
+  assert.match(badMemNoServerId.content[0].text, /INVALID_MEMORY_CONFIRMATION/);
+
   const memOff = await uiCall({ action: 'set_memory', enabled: false, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: srvId });
   assert.equal(memOff.isError, undefined, memOff.content?.[0]?.text);
   assert.equal(memOff.structuredContent.memory.enabled, false);
@@ -3253,8 +3261,8 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   const vm = await import('node:vm');
   const html = renderAccountAppHtml();
 
-  // 1. Trilingual copy for History OFF and Memory ON warning cards.
-  for (const key of ['historyOffTitle', 'historyOffWarning', 'privacyRecheckBtn', 'memoryOnTitle', 'memoryOnWarning', 'memoryTurnOffBtn', 'historyOpenActivityBtn']) {
+  // 1. Trilingual copy for History OFF, Memory ON, and incomplete-check warning cards.
+  for (const key of ['historyOffTitle', 'historyOffWarning', 'privacyRecheckBtn', 'memoryOnTitle', 'memoryOnWarning', 'memoryTurnOffBtn', 'historyOpenActivityBtn', 'privacyCheckIncompleteTitle', 'privacyCheckIncompleteBody']) {
     const entry = ACCOUNT_APP_I18N[key];
     assert.ok(entry, `missing i18n key ${key}`);
     for (const loc of ACCOUNT_APP_LOCALES) {
@@ -3504,4 +3512,56 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   assert.equal(outHarness.rootEl.querySelector('[data-role="history-off-card"]'), null);
   assert.equal(outHarness.rootEl.querySelector('[data-role="memory-on-card"]'), null);
   assert.equal(outHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_memory'].includes(c.arguments?.action)).length, 0);
+
+  // 6. Partial auto check_privacy failure surfaces a compact incomplete-check card with Recheck, which clears once verified.
+  const partialHarness = createHarness();
+  t.after(() => partialHarness.teardown());
+  let partialAttempt = 0;
+  partialHarness.setToolHandler((params) => {
+    if (params.arguments?.action === 'check_privacy') {
+      partialAttempt++;
+      if (partialAttempt === 1) {
+        return {
+          structuredContent: {
+            connectionMode: 'direct',
+            signedIn: true,
+            serverInstanceId: 'srv-partial',
+            accountEpoch: 5,
+            history: { checked: true, enabled: true, checkedAt: '2026-04-18T00:00:00Z' },
+            memory: { checked: false, enabled: null, checkedAt: null },
+          },
+        };
+      }
+      return {
+        structuredContent: {
+          connectionMode: 'direct',
+          signedIn: true,
+          serverInstanceId: 'srv-partial',
+          accountEpoch: 5,
+          history: { checked: true, enabled: true, checkedAt: '2026-04-18T00:00:01Z' },
+          memory: { checked: true, enabled: false, checkedAt: '2026-04-18T00:00:01Z' },
+        },
+      };
+    }
+    return { structuredContent: { connectionMode: 'direct', signedIn: true, serverInstanceId: 'srv-partial', accountEpoch: 5 } };
+  });
+  partialHarness.sendNotification('ui/notifications/tool-result', {
+    structuredContent: {
+      connectionMode: 'direct',
+      signedIn: true,
+      serverInstanceId: 'srv-partial',
+      accountEpoch: 5,
+      history: { checked: false, enabled: null, checkedAt: null },
+      memory: { checked: false, enabled: null, checkedAt: null },
+    },
+  });
+  await flush();
+  const incompleteCard = partialHarness.rootEl.querySelector('[data-role="privacy-incomplete-card"]');
+  assert.ok(incompleteCard, 'partial check_privacy failure must surface a visible retry card');
+  const recheckBtn = incompleteCard.querySelector('[data-role="privacy-recheck-btn"]');
+  assert.ok(recheckBtn, 'incomplete-check card must offer a Recheck button');
+  await recheckBtn.trigger('click');
+  await flush();
+  assert.equal(partialAttempt, 2);
+  assert.equal(partialHarness.rootEl.querySelector('[data-role="privacy-incomplete-card"]'), null, 'successful Recheck must clear the incomplete-check card');
 });

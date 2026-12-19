@@ -3009,3 +3009,43 @@ test('OpenCode fetch surfaces History-ON guidance on MODEL_DOWNGRADE_REJECTED', 
   assert.match(body?.error?.message || '', /myactivity\.google\.com\/product\/gemini/);
   assert.match(body?.error?.message || '', /gemini-app\/gemini-auto/);
 });
+
+test('OpenCode JSON and SSE usage stay identical on prefix-cache bypass (gemini-auto)', async () => {
+  const makeAutoFetch = () => createOpenCodeFetch({
+    resolveAccessToken: async () => 'tok-auto-parity',
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield { type: 'frame', bytes: makeFrame('Parity ok', { mode: 4, thinking: 0, attribution: 'Used auto model selection' }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  const messages = [
+    { role: 'system', content: 'Be brief.' },
+    { role: 'user', content: 'Hello auto parity test' },
+  ];
+  const jsonRes = await makeAutoFetch()(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-auto', stream: false, messages }),
+  });
+  assert.equal(jsonRes.status, 200);
+  const jsonBody = await jsonRes.json();
+
+  const sseRes = await makeAutoFetch()(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-auto', stream: true, stream_options: { include_usage: true }, messages }),
+  });
+  assert.equal(sseRes.status, 200);
+  const sseText = await sseRes.text();
+  const usageChunk = sseText
+    .split('\n\n')
+    .filter((line) => line.startsWith('data: ') && !line.includes('[DONE]'))
+    .map((line) => JSON.parse(line.slice(6)))
+    .find((chunk) => chunk.usage && typeof chunk.usage.prompt_tokens === 'number');
+  assert.ok(usageChunk, 'SSE stream must emit a final usage chunk');
+  assert.equal(usageChunk.usage.prompt_tokens, jsonBody.usage.prompt_tokens, 'SSE bypass prompt_tokens must match JSON bypass prompt_tokens');
+  assert.equal(usageChunk.usage.prompt_tokens_details?.cached_tokens ?? 0, 0);
+});
