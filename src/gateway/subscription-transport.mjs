@@ -1,4 +1,4 @@
-// Bounded account RPCs. No generation or retries. Only the verified Memory setter writes.
+// Bounded account RPCs. No generation or retries. Only explicit verified History & Memory setters write.
 import { robinUnary as accountRpc, ROBIN_ORIGIN } from './native-unary.mjs';
 import { lengthDelimited as message, varintField, parse } from '../../native-wire/protobuf.mjs';
 import { buildRequestMetadata, NATIVE_VERSION } from '../../native-wire/robin-current.mjs';
@@ -11,8 +11,8 @@ export function fetchGoogleSubscription(accessToken, options) {
 }
 
 // Robin UserPreferences:
-// - field 5 (bard_activity_enabled): Gemini Apps Activity / History (read-only).
-// - field 78 (enable_personal_context_gemini): Gemini App Settings -> Personal Intelligence -> Memory (read + explicit write).
+// - field 5 (bard_activity_enabled): Gemini Apps Activity / History (read + explicit confirmed write).
+// - field 78 (enable_personal_context_gemini): Gemini App Settings -> Personal Intelligence -> Memory (read + explicit confirmed write).
 const HISTORY = { field: 5, path: 'bard_activity_enabled', code: 'HISTORY' };
 const MEMORY = { field: 78, path: 'enable_personal_context_gemini', code: 'MEMORY' };
 const preferenceMask = (pref) => message(1, Buffer.from(pref.path));
@@ -33,21 +33,23 @@ async function readPreference(accessToken, pref, options) {
   } catch { throw failure(`INVALID_${pref.code}_PREFERENCE`); }
 }
 
-export const fetchGoogleHistory = (accessToken, options) => readPreference(accessToken, HISTORY, options);
-export const fetchGoogleMemory = (accessToken, options) => readPreference(accessToken, MEMORY, options);
-
-export async function updateGoogleMemory(accessToken, enabled, options) {
-  if (typeof enabled !== 'boolean') throw failure('INVALID_MEMORY_SETTING', 400);
-  // Single-field write only (field 78 = enable_personal_context_gemini). Never send back a fetched preferences object.
+async function writePreference(accessToken, pref, enabled, options) {
+  if (typeof enabled !== 'boolean') throw failure(`INVALID_${pref.code}_SETTING`, 400);
+  // Single-field write only. Never send back a fetched preferences object. Explicitly encode false as 0.
   const request = Buffer.concat([
-    message(1, varintField(MEMORY.field, Number(enabled))),
-    message(2, preferenceMask(MEMORY)),
+    message(1, varintField(pref.field, Number(enabled))),
+    message(2, preferenceMask(pref)),
     message(3, preferenceMetadata()),
   ]);
   const { payload } = await accountRpc(accessToken, '/assistant.mobile.robin.RobinService/UpdateUserPreferences', request, options);
   // updateResult: UNKNOWN=0, SUCCESS=1, FAILURE=2. Never expose displayMessage.
   const results = parse(payload).filter(f => f.number === 1);
   if (results.length !== 1 || results[0].wire !== 0 || !results[0].payload.equals(Buffer.from([1]))) {
-    throw failure('MEMORY_UPDATE_UNCONFIRMED');
+    throw failure(`${pref.code}_UPDATE_UNCONFIRMED`);
   }
 }
+
+export const fetchGoogleHistory = (accessToken, options) => readPreference(accessToken, HISTORY, options);
+export const updateGoogleHistory = (accessToken, enabled, options) => writePreference(accessToken, HISTORY, enabled, options);
+export const fetchGoogleMemory = (accessToken, options) => readPreference(accessToken, MEMORY, options);
+export const updateGoogleMemory = (accessToken, enabled, options) => writePreference(accessToken, MEMORY, enabled, options);

@@ -38,6 +38,7 @@ import { fetchGoogleUsageInfo as defaultFetchGoogleUsageInfo } from '../../src/g
 import {
   fetchGoogleSubscription as defaultFetchGoogleSubscription,
   fetchGoogleHistory as defaultFetchGoogleHistory,
+  updateGoogleHistory as defaultUpdateGoogleHistory,
   fetchGoogleMemory as defaultFetchGoogleMemory,
   updateGoogleMemory as defaultUpdateGoogleMemory,
 } from '../../src/gateway/subscription-transport.mjs';
@@ -86,12 +87,12 @@ import { createUpdateChecker } from '../../src/gateway/update-check.mjs';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STREAM_PREFIX_BYTES = 2048;
 const ALLOWED_DIRECT_MODELS = Object.freeze(Object.keys(MODEL_SPECS));
-// Gemini History (field 5, read-only) & Memory (field 78, explicit confirmed turn-off only):
+// Gemini History (field 5, explicit confirmed ON/OFF) & Memory (field 78, explicit confirmed OFF):
 // Direct OAuth UI-only checks with 30s throttle, bounded deadlines, and memory-only snapshots.
 const HISTORY_RPC_TIMEOUT_MS = 15_000;
 const HISTORY_CHECK_THROTTLE_MS = 30_000;
 const HISTORY_CHECK_DEADLINE_MS = 15_000;
-const MEMORY_WRITE_DEADLINE_MS = 30_000;
+const PREFERENCE_WRITE_DEADLINE_MS = 30_000;
 
 const ACCOUNT_UI_META = Object.freeze({
   ui: { resourceUri: ACCOUNT_APP_URI },
@@ -184,6 +185,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
               'clear_gateway_config',
               'check_history',
               'check_privacy',
+              'set_history',
               'set_memory',
               'check_updates',
             ],
@@ -775,6 +777,7 @@ export function createMcpToolHandlers({
   fetchGoogleUsageInfo,
   fetchGoogleSubscription,
   fetchGoogleHistory,
+  updateGoogleHistory,
   fetchGoogleMemory,
   updateGoogleMemory,
   decodeUsageInfo = defaultDecodeUsageInfo,
@@ -791,6 +794,7 @@ export function createMcpToolHandlers({
   const usageFetch = fetchGoogleUsageInfo || defaultFetchGoogleUsageInfo;
   const subFetch = fetchGoogleSubscription || (fetchGoogleUsageInfo ? null : defaultFetchGoogleSubscription);
   const historyFetch = fetchGoogleHistory || defaultFetchGoogleHistory;
+  const historyUpdate = updateGoogleHistory || defaultUpdateGoogleHistory;
   const memoryFetch = fetchGoogleMemory || defaultFetchGoogleMemory;
   const memoryUpdate = updateGoogleMemory || defaultUpdateGoogleMemory;
   // Gemini History and Memory snapshots live in memory only, scoped to one Direct account epoch.
@@ -2452,12 +2456,38 @@ export function createMcpToolHandlers({
     };
   }
 
-  function historyFailure(err, signal, stop) {
+  function preferenceFailure(prefix, label, err, signal, stop, write = false) {
+    if (err?.code === `${prefix}_UPDATE_UNCONFIRMED`) return err;
     const cancelled = signal?.aborted === true;
     const timedOut = !cancelled && stop?.aborted === true;
-    if (cancelled) return Object.assign(new Error('Gemini chat history check was cancelled.'), { code: 'HISTORY_CHECK_CANCELLED', status: 499 });
-    if (timedOut) return Object.assign(new Error('Google did not answer the Gemini chat history check in time. Check again later.'), { code: 'HISTORY_CHECK_TIMEOUT', status: 504 });
-    return Object.assign(new Error('Google did not return the Gemini chat history setting. Check again later.'), { code: 'HISTORY_CHECK_FAILED', status: 502 });
+    if (cancelled) {
+      return Object.assign(
+        new Error(write ? `${label} update was cancelled.` : `${label} check was cancelled.`),
+        { code: write ? `${prefix}_UPDATE_CANCELLED` : `${prefix}_CHECK_CANCELLED`, status: 499 },
+      );
+    }
+    if (timedOut) {
+      return Object.assign(
+        new Error(
+          write
+            ? `Google did not confirm the ${label} change in time. Check again later.`
+            : `Google did not answer the ${label} check in time. Check again later.`,
+        ),
+        { code: write ? `${prefix}_UPDATE_TIMEOUT` : `${prefix}_CHECK_TIMEOUT`, status: 504 },
+      );
+    }
+    return Object.assign(
+      new Error(
+        write
+          ? `Google did not confirm the ${label} change. Check again later.`
+          : `Google did not return the ${label} setting. Check again later.`,
+      ),
+      { code: write ? `${prefix}_UPDATE_FAILED` : `${prefix}_CHECK_FAILED`, status: 502 },
+    );
+  }
+
+  function historyFailure(err, signal, stop, write = false) {
+    return preferenceFailure('HISTORY', 'Gemini chat history', err, signal, stop, write);
   }
 
   async function handleHistoryCheck({ signal } = {}) {
@@ -2562,12 +2592,7 @@ export function createMcpToolHandlers({
   }
 
   function memoryFailure(err, signal, stop, write = false) {
-    if (err?.code === 'MEMORY_UPDATE_UNCONFIRMED') return err;
-    const cancelled = signal?.aborted === true;
-    const timedOut = !cancelled && stop?.aborted === true;
-    if (cancelled) return Object.assign(new Error(write ? 'Gemini Memory update was cancelled.' : 'Gemini Memory check was cancelled.'), { code: write ? 'MEMORY_UPDATE_CANCELLED' : 'MEMORY_CHECK_CANCELLED', status: 499 });
-    if (timedOut) return Object.assign(new Error(write ? 'Google did not confirm the Gemini Memory change in time. Check again later.' : 'Google did not answer the Gemini Memory check in time. Check again later.'), { code: write ? 'MEMORY_UPDATE_TIMEOUT' : 'MEMORY_CHECK_TIMEOUT', status: 504 });
-    return Object.assign(new Error(write ? 'Google did not confirm the Gemini Memory change. Check again later.' : 'Google did not return the Gemini Memory setting. Check again later.'), { code: write ? 'MEMORY_UPDATE_FAILED' : 'MEMORY_CHECK_FAILED', status: 502 });
+    return preferenceFailure('MEMORY', 'Gemini Memory', err, signal, stop, write);
   }
 
   async function handlePrivacyCheck({ signal } = {}) {
@@ -2667,32 +2692,52 @@ export function createMcpToolHandlers({
     }
   }
 
-  async function handleSetMemory(args = {}, { signal } = {}) {
+  async function handleSetPreference(spec, args = {}, { signal } = {}) {
+    const {
+      actionName,
+      codePrefix,
+      label,
+      allowEnable,
+      updateFn,
+      fetchFn,
+      failureFn,
+      isBusy,
+      setBusy,
+      setSnapshot,
+      setAttempt,
+      successText,
+    } = spec;
     const settingsState = settingsStore.readState();
     if (!settingsState.corrupt && settingsState.connectionMode === CONNECTION_MODE_GATEWAY) {
       return gatewayHistoryResult(settingsState);
     }
-    assertDirectAccountActionAllowed('set_memory');
+    assertDirectAccountActionAllowed(actionName);
     if (args?.confirmed !== true) {
-      throw Object.assign(new Error('Explicit user confirmation (`confirmed: true`) is required to change Gemini Memory.'), {
-        code: 'INVALID_MEMORY_CONFIRMATION',
+      throw Object.assign(new Error(`Explicit user confirmation (\`confirmed: true\`) is required to change ${label}.`), {
+        code: `INVALID_${codePrefix}_CONFIRMATION`,
       });
     }
-    if (args?.enabled !== false) {
-      throw Object.assign(new Error('MCP `set_memory` only supports turning Gemini Memory OFF (`enabled: false`).'), {
-        code: 'INVALID_MEMORY_SETTING',
-      });
+    const targetEnabled = args?.enabled;
+    if (allowEnable ? typeof targetEnabled !== 'boolean' : targetEnabled !== false) {
+      throw Object.assign(
+        new Error(
+          allowEnable
+            ? `MCP \`${actionName}\` requires a boolean \`enabled\` value (\`true\` or \`false\`).`
+            : `MCP \`${actionName}\` only supports turning ${label} OFF (\`enabled: false\`).`,
+        ),
+        { code: `INVALID_${codePrefix}_SETTING` },
+      );
     }
     const expectedAccountEpoch = args?.expected_account_epoch;
     if (!Number.isSafeInteger(expectedAccountEpoch) || expectedAccountEpoch < 0) {
-      throw Object.assign(new Error('Expected account snapshot (`expected_account_epoch`) is required to change Gemini Memory.'), {
-        code: 'INVALID_MEMORY_CONFIRMATION',
+      throw Object.assign(new Error(`Expected account snapshot (\`expected_account_epoch\`) is required to change ${label}.`), {
+        code: `INVALID_${codePrefix}_CONFIRMATION`,
       });
     }
     const expectedServerInstanceId = args?.expected_server_instance_id;
     if (typeof expectedServerInstanceId !== 'string' || !expectedServerInstanceId) {
-      throw Object.assign(new Error('Expected MCP server snapshot (`expected_server_instance_id`) is required to change Gemini Memory.'), {
-        code: 'INVALID_MEMORY_CONFIRMATION',
+      throw Object.assign(new Error(`Expected MCP server snapshot (\`expected_server_instance_id\`) is required to change ${label}.`), {
+        code: `INVALID_${codePrefix}_CONFIRMATION`,
       });
     }
     if (expectedServerInstanceId !== serverInstanceId) {
@@ -2705,7 +2750,7 @@ export function createMcpToolHandlers({
     }
     const { st, epoch, epochKnown } = historyAccountEpoch();
     if (!st.signedIn) {
-      const msg = 'Not signed in to Google Gemini, so Gemini Memory cannot be changed.';
+      const msg = `Not signed in to Google Gemini, so ${label} cannot be changed.`;
       return {
         isError: true,
         content: [{ type: 'text', text: `[MCP_AUTH_REQUIRED] ${msg}` }],
@@ -2714,71 +2759,72 @@ export function createMcpToolHandlers({
     }
     if (!epochKnown) {
       throw Object.assign(new Error('Active Google account snapshot is unavailable; refresh the panel and try again.'), {
-        code: 'INVALID_MEMORY_CONFIRMATION',
+        code: `INVALID_${codePrefix}_CONFIRMATION`,
       });
     }
     if (epoch !== expectedAccountEpoch) {
-      memorySnapshot = null;
-      return historyAccountChangedResult('Active Google account changed before Gemini Memory could be updated. Review the current account and try again.', settingsState);
+      setSnapshot(null);
+      return historyAccountChangedResult(`Active Google account changed before ${label} could be updated. Review the current account and try again.`, settingsState);
     }
-    if (memoryBusy) return historyBusyResult(settingsState);
-    memoryBusy = true;
+    if (isBusy()) return historyBusyResult(settingsState);
+    setBusy(true);
     try {
       const cred = await authManager.getValidCredential({ signal, ...(epochKnown ? { expectedAccountEpoch: epoch } : {}) });
       if (signal?.aborted) {
-        throw Object.assign(new Error('Gemini Memory update was cancelled.'), { code: 'MEMORY_UPDATE_CANCELLED', status: 499 });
+        throw Object.assign(new Error(`${label} update was cancelled.`), { code: `${codePrefix}_UPDATE_CANCELLED`, status: 499 });
       }
       const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && epochKnown && cred.accountEpoch !== epoch;
       const before = historyAccountEpoch();
       if (!historyDirectRouteActive() || credEpochMismatch || (before.epochKnown && before.epoch !== epoch)) {
-        memorySnapshot = null;
-        return historyAccountChangedResult('Active Google account changed before Gemini Memory could be updated.', settingsStore.readState());
+        setSnapshot(null);
+        return historyAccountChangedResult(`Active Google account changed before ${label} could be updated.`, settingsStore.readState());
       }
-      const stop = memoryStopSignal(signal, MEMORY_WRITE_DEADLINE_MS);
+      const stop = memoryStopSignal(signal, PREFERENCE_WRITE_DEADLINE_MS);
       // Invalidate any cached snapshot as soon as we commit to dispatching the mutation
       // so an unconfirmed/timed-out write never leaves stale state behind.
-      memorySnapshot = null;
+      setSnapshot(null);
       let verified;
       try {
-        await memoryUpdate(cred.access, false, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+        await updateFn(cred.access, targetEnabled, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
       } catch (err) {
-        throw memoryFailure(err, signal, stop, true);
+        throw failureFn(err, signal, stop, true);
       }
       if (signal?.aborted) {
-        throw Object.assign(new Error('Gemini Memory update was cancelled.'), { code: 'MEMORY_UPDATE_CANCELLED', status: 499 });
+        throw Object.assign(new Error(`${label} update was cancelled.`), { code: `${codePrefix}_UPDATE_CANCELLED`, status: 499 });
       }
       const mid = historyAccountEpoch();
       if (!historyDirectRouteActive() || credEpochMismatch || (mid.epochKnown && mid.epoch !== epoch)) {
-        memorySnapshot = null;
-        return historyAccountChangedResult('Active Google account or connection route changed while updating Gemini Memory. Verify the current account setting.', settingsStore.readState());
+        setSnapshot(null);
+        return historyAccountChangedResult(`Active Google account or connection route changed while updating ${label}. Verify the current account setting.`, settingsStore.readState());
       }
       try {
-        verified = await memoryFetch(cred.access, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
+        verified = await fetchFn(cred.access, { signal: stop, timeoutMs: HISTORY_RPC_TIMEOUT_MS });
       } catch (err) {
-        throw memoryFailure(err, signal, stop, true);
+        throw failureFn(err, signal, stop, true);
       }
       if (signal?.aborted) {
-        throw Object.assign(new Error('Gemini Memory update was cancelled.'), { code: 'MEMORY_UPDATE_CANCELLED', status: 499 });
+        throw Object.assign(new Error(`${label} update was cancelled.`), { code: `${codePrefix}_UPDATE_CANCELLED`, status: 499 });
       }
       const after = historyAccountEpoch();
       if (!historyDirectRouteActive() || credEpochMismatch || (after.epochKnown && after.epoch !== epoch)) {
-        memorySnapshot = null;
-        return historyAccountChangedResult('Active Google account changed while updating Gemini Memory.', settingsStore.readState());
+        setSnapshot(null);
+        return historyAccountChangedResult(`Active Google account changed while updating ${label}.`, settingsStore.readState());
       }
-      if (verified !== false) {
-        memorySnapshot = typeof verified === 'boolean'
-          ? { accountEpoch: epoch, enabled: verified, checkedAt: new Date(now()).toISOString() }
-          : null;
-        throw Object.assign(new Error('Google did not confirm the requested Gemini Memory setting after read-back.'), {
-          code: 'MEMORY_UPDATE_UNCONFIRMED',
+      if (verified !== targetEnabled) {
+        setSnapshot(
+          typeof verified === 'boolean'
+            ? { accountEpoch: epoch, enabled: verified, checkedAt: new Date(now()).toISOString() }
+            : null,
+        );
+        throw Object.assign(new Error(`Google did not confirm the requested ${label} setting after read-back.`), {
+          code: `${codePrefix}_UPDATE_UNCONFIRMED`,
           status: 502,
         });
       }
-      memorySnapshot = { accountEpoch: epoch, enabled: verified, checkedAt: new Date(now()).toISOString() };
-      memoryAttempt = { accountEpoch: epoch, at: now() };
-      const text = verified === false
-        ? 'Gemini Memory (Personal Intelligence) is now OFF for the signed-in Google account.'
-        : 'Gemini Memory (Personal Intelligence) is now ON for the signed-in Google account.';
+      const checkedAt = new Date(now()).toISOString();
+      setSnapshot({ accountEpoch: epoch, enabled: verified, checkedAt });
+      setAttempt({ accountEpoch: epoch, at: now() });
+      const text = successText(verified);
       return {
         content: [{ type: 'text', text }],
         structuredContent: buildAccountStructuredState({
@@ -2789,8 +2835,56 @@ export function createMcpToolHandlers({
         }),
       };
     } finally {
-      memoryBusy = false;
+      setBusy(false);
     }
+  }
+
+  async function handleSetHistory(args = {}, opts = {}) {
+    return await handleSetPreference(
+      {
+        actionName: 'set_history',
+        codePrefix: 'HISTORY',
+        label: 'Gemini chat history',
+        allowEnable: true,
+        updateFn: historyUpdate,
+        fetchFn: historyFetch,
+        failureFn: historyFailure,
+        isBusy: () => historyBusy,
+        setBusy: (v) => { historyBusy = v; },
+        setSnapshot: (v) => { historySnapshot = v; },
+        setAttempt: (v) => { historyAttempt = v; },
+        successText: (verified) =>
+          verified === true
+            ? 'Gemini chat history is now ON for the signed-in Google account.'
+            : 'Gemini chat history is now OFF for the signed-in Google account. Google forces Auto model selection while History is off.',
+      },
+      args,
+      opts,
+    );
+  }
+
+  async function handleSetMemory(args = {}, opts = {}) {
+    return await handleSetPreference(
+      {
+        actionName: 'set_memory',
+        codePrefix: 'MEMORY',
+        label: 'Gemini Memory',
+        allowEnable: false,
+        updateFn: memoryUpdate,
+        fetchFn: memoryFetch,
+        failureFn: memoryFailure,
+        isBusy: () => memoryBusy,
+        setBusy: (v) => { memoryBusy = v; },
+        setSnapshot: (v) => { memorySnapshot = v; },
+        setAttempt: (v) => { memoryAttempt = v; },
+        successText: (verified) =>
+          verified === false
+            ? 'Gemini Memory (Personal Intelligence) is now OFF for the signed-in Google account.'
+            : 'Gemini Memory (Personal Intelligence) is now ON for the signed-in Google account.',
+      },
+      args,
+      opts,
+    );
   }
 
   async function runAccountUiAction(args = {}, { signal } = {}) {
@@ -2812,12 +2906,14 @@ export function createMcpToolHandlers({
       'clear_gateway_config',
       'check_history',
       'check_privacy',
+      'set_history',
       'set_memory',
     ].includes(action)) {
       throw Object.assign(new Error(`Invalid gemini_account_ui_action: ${action}`), { code: 'INVALID_ARGUMENTS' });
     }
     if (action === 'check_history') return await handleHistoryCheck({ signal });
     if (action === 'check_privacy') return await handlePrivacyCheck({ signal });
+    if (action === 'set_history') return await handleSetHistory(args, { signal });
     if (action === 'set_memory') return await handleSetMemory(args, { signal });
     if (action === 'set_connection_mode') {
       const beforeSig = enabledToolsSignature();

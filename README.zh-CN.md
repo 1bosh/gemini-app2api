@@ -41,7 +41,7 @@
 
 请逐一检查账户池中**每个账户**（含备用账户）：
 
-1. **保持历史记录开启并设置自动删除：** 关闭历史记录会导致明确指定模型失败；请保持开启，并在 [Google Gemini 活动记录](https://myactivity.google.com/product/gemini) 设置官方**自动删除期限**（例如 3 个月）（网关绝不会修改历史记录设置；详见 [Google 数据保留说明](https://support.google.com/gemini/answer/13278892?hl=zh-CN)）。
+1. **保持历史记录开启并设置自动删除：** 关闭历史记录会导致明确指定模型失败；请保持开启（可在管理台或 MCP App 经明确确认切换，并在 [Google Gemini 活动记录](https://myactivity.google.com/product/gemini) 设置官方**自动删除期限**（例如 3 个月）；系统绝不会自动后台修改；详见 [Google 数据保留说明](https://support.google.com/gemini/answer/13278892?hl=zh-CN)）。
 2. **关闭记忆与个人指令：** 关闭**记忆功能**（可在管理台或 MCP App 一键关闭，或在“设置 → [个性化智能服务](https://support.google.com/gemini/answer/16598625?hl=zh-CN)”手动关闭），并检查“你向 Gemini 提供的指令”。
 3. **断开私人应用关联：** 在“自定义 → 连接器”中[移除 Gmail、云端硬盘、日历与相册](https://support.google.com/gemini/answer/13695044?hl=zh-CN)；仅对受信任调用方开启 `native_youtube`。
 

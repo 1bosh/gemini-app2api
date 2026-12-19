@@ -679,9 +679,9 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': 'Neon、Helium、Carbon 与 YouTube 摘要需开启 Gemini 历史记录并以普通对话运行，提示词、代码及工具结果可能保存于此账号，建议使用专用 Google 账号；Auto、搜索、图片、音乐与视频使用临时对话。',
   }),
   privacyNoticeFoot: Object.freeze({
-    en: 'If Gemini History is turned off, Google forces Auto model selection and explicit models / YouTube will fail. This panel never changes Google account settings.',
-    'zh-HK': '若關閉 Gemini 記錄，Google 會強制使用 Auto 模型，導致明確指定模型與 YouTube 摘要失敗。此面板不會更改 Google 帳戶設定。',
-    'zh-CN': '若关闭 Gemini 历史记录，Google 会强制使用 Auto 模型，导致明确指定模型与 YouTube 摘要失败。此面板不会更改 Google 账号设置。',
+    en: 'If Gemini History is turned off, Google forces Auto model selection and explicit models / YouTube will fail. This panel never changes Google account settings automatically — History and Memory changes always require your explicit confirmation.',
+    'zh-HK': '若關閉 Gemini 記錄，Google 會強制使用 Auto 模型，導致明確指定模型與 YouTube 摘要失敗。此面板不會自動更改 Google 帳戶設定，所有記錄或記憶變更均需您明確確認。',
+    'zh-CN': '若关闭 Gemini 历史记录，Google 会强制使用 Auto 模型，导致明确指定模型与 YouTube 摘要失败。此面板不会自动更改 Google 账号设置，所有历史记录或记忆变更均需你明确确认。',
   }),
   historyGatewayHeadline: Object.freeze({
     en: 'Chats sent through the Gateway pool follow pool account settings',
@@ -729,9 +729,44 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': 'Gemini 历史记录已关闭',
   }),
   historyOffWarning: Object.freeze({
-    en: 'Google forces Auto model selection while Gemini History is off — explicit models (Neon, Helium, Carbon) and YouTube summary will fail until you turn History on at Google Gemini Activity.',
-    'zh-HK': '關閉 Gemini 記錄時，Google 會強制使用 Auto 模型，導致明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要失敗。請前往 Google Gemini 活動記錄開啟。',
-    'zh-CN': '关闭 Gemini 历史记录时，Google 会强制使用 Auto 模型，导致明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要失败。请前往 Google Gemini 活动记录开启。',
+    en: 'Google forces Auto model selection while Gemini History is off — explicit models (Neon, Helium, Carbon) and YouTube summary will fail until you turn History on below or at Google Gemini Activity.',
+    'zh-HK': '關閉 Gemini 記錄時，Google 會強制使用 Auto 模型，導致明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要失敗。可在下方一鍵開啟記錄，或前往 Google Gemini 活動記錄設定。',
+    'zh-CN': '关闭 Gemini 历史记录时，Google 会强制使用 Auto 模型，导致明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要失败。可在下方一键开启历史记录，或前往 Google Gemini 活动记录设置。',
+  }),
+  historyRowLabel: Object.freeze({
+    en: 'Gemini History',
+    'zh-HK': 'Gemini 記錄',
+    'zh-CN': 'Gemini 历史记录',
+  }),
+  historyTurnOnBtn: Object.freeze({
+    en: 'Turn on History',
+    'zh-HK': '開啟記錄',
+    'zh-CN': '开启历史记录',
+  }),
+  historyTurnOffBtn: Object.freeze({
+    en: 'Turn off History',
+    'zh-HK': '關閉記錄',
+    'zh-CN': '关闭历史记录',
+  }),
+  historyConfirmTurnOn: Object.freeze({
+    en: 'Confirm turn on',
+    'zh-HK': '確認開啟',
+    'zh-CN': '确认开启',
+  }),
+  historyConfirmTurnOff: Object.freeze({
+    en: 'Confirm turn off',
+    'zh-HK': '確認關閉',
+    'zh-CN': '确认关闭',
+  }),
+  historyConfirmOnDesc: Object.freeze({
+    en: 'Turns on Gemini History for this Google account so explicit models (Neon, Helium, Carbon) and YouTube summary work. Prompts and tool results may be saved in Gemini Activity.',
+    'zh-HK': '為此 Google 帳戶開啟 Gemini 記錄，使明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要可正常運作。提示詞與工具結果可能會保存於 Gemini 活動記錄。',
+    'zh-CN': '为此 Google 账号开启 Gemini 历史记录，使明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要正常运行。提示词与工具结果可能保存在 Gemini 活动记录中。',
+  }),
+  historyConfirmOffDesc: Object.freeze({
+    en: 'Turns off Gemini History for this Google account. Google will force Auto model selection, so explicit models (Neon, Helium, Carbon) and YouTube summary will fail until turned back on.',
+    'zh-HK': '為此 Google 帳戶關閉 Gemini 記錄。關閉後 Google 會強制使用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，直到重新開啟。',
+    'zh-CN': '为此 Google 账号关闭 Gemini 历史记录。关闭后 Google 会强制使用 Auto 模型，明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将失败，直到重新开启。',
   }),
   privacyRecheckBtn: Object.freeze({
     en: 'Re-check',
@@ -1451,6 +1486,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     features: null,
     acceptTerms: false,
     confirmTermsSnapshot: null,
+    confirmHistorySnapshot: null,
     callbackInput: '',
     manualCopyFlowId: null,
     copiedFlowId: null,
@@ -1812,6 +1848,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.quotaError = null;
       lastDirectQuotaSyncedAt = 0;
       state.confirmTermsSnapshot = null;
+      state.confirmHistorySnapshot = null;
       state.confirmLogoutSnapshot = null;
     }
     if (data.history && typeof data.history === 'object') {
@@ -1834,6 +1871,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
     if (state.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
       autoPrivacyCheckedKey = null;
+      state.confirmHistorySnapshot = null;
+    }
+    if (
+      state.confirmHistorySnapshot &&
+      state.history.checked &&
+      state.history.enabled === state.confirmHistorySnapshot.enabled
+    ) {
+      state.confirmHistorySnapshot = null;
     }
     if (data.quotaIncluded === true) {
       state.quotaRows = Array.isArray(data.quotaRows) ? sortQuotaRows(data.quotaRows) : [];
@@ -1868,6 +1913,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       state.termsAccepted = false;
       state.termsVersion = null;
       state.confirmTermsSnapshot = null;
+      state.confirmHistorySnapshot = null;
       state.confirmLogoutSnapshot = null;
       if (state.connectionMode !== 'gateway') {
         state.openDetails.models = false;
@@ -2156,6 +2202,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         serverInstanceId: state.serverInstanceId,
       };
       state.confirmTermsSnapshot = null;
+      state.confirmHistorySnapshot = null;
       render();
       return;
     }
@@ -2176,6 +2223,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         serverInstanceId: state.serverInstanceId,
       };
       state.confirmLogoutSnapshot = null;
+      state.confirmHistorySnapshot = null;
       render();
       return;
     }
@@ -2223,6 +2271,44 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         state.privacyCheckIncomplete = !state.history.checked || !state.memory.checked;
         render();
       }
+    }
+  }
+
+  async function onToggleHistory(nextEnabled, source = 'account') {
+    if (state.busy || !state.signedIn || typeof nextEnabled !== 'boolean') return;
+    const currentConfirm = state.confirmHistorySnapshot;
+    const confirmedSame =
+      snapshotMatchesCurrent(currentConfirm) &&
+      currentConfirm.enabled === nextEnabled &&
+      currentConfirm.source === source;
+    if (!confirmedSame) {
+      state.confirmHistorySnapshot = {
+        accountEpoch: state.accountEpoch,
+        serverInstanceId: state.serverInstanceId,
+        enabled: nextEnabled,
+        source,
+      };
+      state.confirmTermsSnapshot = null;
+      state.confirmLogoutSnapshot = null;
+      render();
+      return;
+    }
+    const snap = state.confirmHistorySnapshot;
+    state.confirmHistorySnapshot = null;
+    try {
+      await callTool(
+        'gemini_account_ui_action',
+        {
+          action: 'set_history',
+          enabled: snap.enabled,
+          confirmed: true,
+          expected_account_epoch: snap.accountEpoch,
+          ...(snap.serverInstanceId ? { expected_server_instance_id: snap.serverInstanceId } : {}),
+        },
+        { timeoutMs: TERMS_RPC_TIMEOUT_MS },
+      );
+    } catch {
+      callTool('gemini_account_ui_action', { action: 'poll' }, { silent: true }).catch(() => {});
     }
   }
 
@@ -2276,6 +2362,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (state.busy || (mode !== 'direct' && mode !== 'gateway') || state.connectionMode === mode) return;
     state.confirmLogoutSnapshot = null;
     state.confirmTermsSnapshot = null;
+    state.confirmHistorySnapshot = null;
     await callTool('gemini_account_ui_action', {
       action: 'set_connection_mode',
       connection_mode: mode,
@@ -2360,6 +2447,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const h = state.history || { checked: false, enabled: null, checkedAt: null };
     const m = state.memory || { checked: false, enabled: null, checkedAt: null };
     if (h.checked && h.enabled === false) {
+      const confirmingAlertOn =
+        snapshotMatchesCurrent(state.confirmHistorySnapshot) &&
+        state.confirmHistorySnapshot.enabled === true &&
+        state.confirmHistorySnapshot.source === 'alert';
       cards.push(
         el('div', { class: 'card', 'data-role': 'history-off-card' },
           el('div', { class: 'section-head' },
@@ -2367,10 +2458,29 @@ const ACCOUNT_APP_HTML = `<!doctype html>
             el('span', { class: 'pill warn', 'data-role': 'history-status', 'data-history-state': 'off' }, t('historyLabelOff')),
           ),
           el('div', { class: 'history-confirm', 'data-role': 'history-off-warning' }, t('historyOffWarning')),
+          confirmingAlertOn
+            ? el('div', { class: 'history-notice', 'data-role': 'history-off-confirm-note' }, t('historyConfirmOnDesc'))
+            : null,
           el('div', { class: 'btn-row' },
             el('button', {
               type: 'button',
               class: 'primary sm',
+              'data-role': 'history-turn-on-btn',
+              disabled: state.busy,
+              onclick: () => onToggleHistory(true, 'alert'),
+            }, confirmingAlertOn ? t('historyConfirmTurnOn') : t('historyTurnOnBtn')),
+            confirmingAlertOn
+              ? el('button', {
+                  type: 'button',
+                  class: 'sm',
+                  'data-role': 'history-off-cancel-btn',
+                  disabled: state.busy,
+                  onclick: () => { state.confirmHistorySnapshot = null; render(); },
+                }, t('cancel'))
+              : null,
+            el('button', {
+              type: 'button',
+              class: 'sm',
               'data-role': 'history-activity-btn',
               onclick: openHistoryActivityLink,
             }, t('historyOpenActivityBtn')),
@@ -3214,6 +3324,76 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         el('span', { class: 'subtitle' }, hasKnownTier ? state.tierLabel : t('unconfirmedTier')),
       );
 
+      const hState = state.history || { checked: false, enabled: null, checkedAt: null };
+      const historyPillClass = !hState.checked
+        ? 'muted'
+        : hState.enabled === true
+          ? 'ok'
+          : 'warn';
+      const historyPillLabel = !hState.checked
+        ? t('historyLabelNotChecked')
+        : hState.enabled === true
+          ? t('historyLabelOn')
+          : hState.enabled === false
+            ? t('historyLabelOff')
+            : t('historyLabelUnknown');
+      const historyDataState = !hState.checked
+        ? 'unchecked'
+        : hState.enabled === true
+          ? 'on'
+          : hState.enabled === false
+            ? 'off'
+            : 'unknown';
+      const confirmingAccountHistory =
+        snapshotMatchesCurrent(state.confirmHistorySnapshot) &&
+        state.confirmHistorySnapshot.source === 'account';
+      const historyTargetEnabled = hState.checked && typeof hState.enabled === 'boolean' ? !hState.enabled : null;
+      const historyActionBtn = historyTargetEnabled === null
+        ? el('button', {
+            type: 'button',
+            class: 'sm',
+            'data-role': 'account-history-check-btn',
+            disabled: state.busy,
+            onclick: onCheckPrivacy,
+          }, t('privacyRecheckBtn'))
+        : el('button', {
+            type: 'button',
+            class: confirmingAccountHistory
+              ? (historyTargetEnabled ? 'primary sm' : 'danger sm')
+              : 'sm',
+            'data-role': 'account-history-toggle-btn',
+            disabled: state.busy,
+            onclick: () => onToggleHistory(historyTargetEnabled, 'account'),
+          }, confirmingAccountHistory
+            ? (historyTargetEnabled ? t('historyConfirmTurnOn') : t('historyConfirmTurnOff'))
+            : (historyTargetEnabled ? t('historyTurnOnBtn') : t('historyTurnOffBtn')));
+
+      const historyRow = el('div', { 'data-role': 'account-history-block', style: 'display:flex;flex-direction:column;gap:6px' },
+        el('div', { class: 'terms-row', 'data-role': 'account-history-row' },
+          el('span', { class: 'terms-meta' },
+            el('span', null, t('historyRowLabel')),
+            el('span', { class: 'pill ' + historyPillClass, 'data-role': 'account-history-status', 'data-history-state': historyDataState }, historyPillLabel),
+          ),
+          el('div', { class: 'btn-row' },
+            historyActionBtn,
+            confirmingAccountHistory
+              ? el('button', {
+                  type: 'button',
+                  class: 'sm',
+                  'data-role': 'account-history-cancel-btn',
+                  disabled: state.busy,
+                  onclick: () => { state.confirmHistorySnapshot = null; render(); },
+                }, t('cancel'))
+              : null,
+          ),
+        ),
+        confirmingAccountHistory
+          ? el('div', { class: 'history-notice', 'data-role': 'account-history-confirm-note' },
+              state.confirmHistorySnapshot.enabled ? t('historyConfirmOnDesc') : t('historyConfirmOffDesc'),
+            )
+          : null,
+      );
+
       root.appendChild(
         el('div', { class: 'card' },
           el('div', { class: 'section-head' },
@@ -3222,6 +3402,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           ),
           identityRow,
           termsRow,
+          historyRow,
           accountActions,
         ),
       );

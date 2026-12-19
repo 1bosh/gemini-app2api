@@ -312,7 +312,7 @@ async function api(path, { method = 'GET', data, signal, onResponse } = {}) {
 }
 function expireSession() {
   modelTests.clear(); revealedKeys.clear();
-  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); historyChecks.clear(); memoryChecks.clear(); memoryBatch = null; accountDisclosures.clear();
+  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); historyChecks.clear(); memoryChecks.clear(); historyBatch = null; memoryBatch = null; accountDisclosures.clear();
   statusScan = null; statusChecked.clear();
   S.epoch++; S.routeEpoch++; S.authenticated = false; S.csrf = ''; S.overview = null; S.accounts = null; S.keys = null; S.settings = null; S.draft = null; S.diagnostics = null; S.prefixCache = null; S.prefixCacheBusy = false; S.prefixCacheError = ''; S.configCopied = false; S.lastInspectedRequestId = ''; S.folds = {}; S.deepLink = {}; S.accountNotice = '';
   S.accountQuery = ''; S.accountStatus = ''; S.accountAttention = false; S.accountCategory = ''; S.accountQuickFilter = ''; S.selectedAccountId = ''; S.pendingAccountLookup = ''; closeAccountDrawer(false);
@@ -900,12 +900,14 @@ function accountPrivacyView(a) {
   const enabled = blocked ? null : check?.enabled;
   const label = check?.pending ? L('Checking…', '查詢中…', '查询中…')
     : !check || blocked ? L('Not checked', '尚未查詢', '尚未查询')
+    : check?.unconfirmed ? L('Not verified', '未能確認', '未能确认')
     : enabled == null ? t('unknown') : enabled ? L('On', '已開啟', '已开启') : L('Off', '已關閉', '已关闭');
-  const badgeTone = enabled === false ? 'amber' : enabled === true ? 'teal' : '';
+  const badgeTone = enabled === false || check?.unconfirmed ? 'amber' : enabled === true ? 'teal' : '';
   const hint = check?.throttled ? L('Wait 30 seconds between checks.', '每隔 30 秒可查詢一次。', '每隔 30 秒可查询一次。')
+    : check?.unconfirmed ? L('History change could not be verified — check again before relying on it.', '對話記錄變更未能確認，請重新查詢核實。', '历史记录变更未能确认，请重新查询核实。')
     : check?.failed ? L('Could not check this setting.', '暫時無法取得設定。', '暂时无法获取设置。')
     : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 沒有提供這項設定的狀態。', 'Google 未提供这项设置的状态。')
-    : enabled === false ? L('Gemini History is off. Google forces Auto model selection for this account, so explicit models (Neon, Helium, Carbon) and YouTube summary will fail until turned on in Google Activity.', '此帳戶的 Gemini 對話記錄已關閉。Google 會強制改用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，需先在 Google 開啟記錄。', '此账户的 Gemini 对话历史记录已关闭。Google 会强制使用 Auto 模型，明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将失败，需先在 Google 开启记录。')
+    : enabled === false ? L('Gemini History is off. Google forces Auto model selection for this account, so explicit models (Neon, Helium, Carbon) and YouTube summary will fail until turned on.', '此帳戶的 Gemini 對話記錄已關閉。Google 會強制改用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，需先開啟記錄。', '此账户的 Gemini 对话历史记录已关闭。Google 会强制使用 Auto 模型，明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将失败，需先开启记录。')
     : L('Explicit models (Neon, Helium, Carbon) and YouTube require Gemini History on and run as normal Gemini chats — use a dedicated Google account. Auto, Search, Image, Music and Video use temporary chat.', '明確指定模型（Neon、Helium、Carbon）與 YouTube 需開啟 Gemini 對話記錄並以一般對話執行，建議使用專用 Google 帳戶；Auto、搜尋、圖片、音樂與影片使用臨時對話。', '明确指定模型（Neon、Helium、Carbon）与 YouTube 需开启 Gemini 对话历史记录并以普通对话运行，建议使用专用 Google 账户；Auto、搜索、图片、音乐与视频使用临时对话。');
 
   const mCheck = memoryChecks.get(a.id);
@@ -925,7 +927,8 @@ function accountPrivacyView(a) {
   return el('div', { class: 'privacy-stack' },
     el('section', { class: 'account-subscription', 'data-history': a.id },
       el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录')), badge(label, badgeTone, false, { 'data-history-status': '' }),
-        btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending || accountBusy()) })),
+        btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending || accountBusy()) }),
+        !blocked && typeof enabled === 'boolean' && btn(enabled ? L('Turn off History', '關閉記錄', '关闭记录') : L('Turn on History', '開啟記錄', '开启记录'), () => confirmHistoryChange(a, !enabled), { class: enabled ? 'compact quiet' : 'compact primary', 'data-action': 'toggle-history', 'data-id': a.id, disabled: Boolean(check?.pending || accountBusy() || DEMO) })),
       el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
         el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage on Google', '到 Google 管理對話記錄', '前往 Google 管理历史记录')),
         !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(check.checkedAt)))),
@@ -936,6 +939,13 @@ function accountPrivacyView(a) {
       el('div', { class: 'subscription-meta help', role: 'status' }, blocked || mHint,
         !blocked && mCheck?.checkedAt && el('time', { datetime: mCheck.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(mCheck.checkedAt)))));
 }
+function confirmHistoryChange(a, enabled) {
+  const title = enabled ? L('Turn on Gemini History?', '開啟 Gemini 對話記錄？', '开启 Gemini 对话历史记录？') : L('Turn off Gemini History?', '關閉 Gemini 對話記錄？', '关闭 Gemini 对话历史记录？');
+  const description = enabled
+    ? L('Required for explicit models (Neon, Helium, Carbon) and YouTube summary. Google will save non-temporary Gemini chats in this Google account’s History (you can configure auto-delete expiry in Google Gemini Activity). Verified by reading back.', '開啟後明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將恢復可用；Google 會於此帳戶的 Gemini 歷史紀錄中保存非臨時對話（您可到 Google Gemini 活動設定自動刪除期限）。變更後會讀回驗證。', '开启后明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将恢复可用；Google 会在此账户的 Gemini 历史记录中保存非临时对话（您可前往 Google Gemini 活动设置自动删除期限）。变更后会读回验证。')
+    : L('Warning: turning Gemini History off makes Google force Auto model selection, so explicit models (Neon, Helium, Carbon) and YouTube summary will fail on this account until turned back on. Auto, Search, Image, Music and Video still work. Verified by reading back.', '警告：關閉 Gemini 對話記錄後，Google 會強制改用 Auto 模型，此帳戶的明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將無法使用（Auto、搜尋、生圖、音樂與影片仍可正常運作）。變更後會讀回驗證。', '警告：关闭 Gemini 对话历史记录后，Google 会强制使用 Auto 模型，此账户的明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将无法使用（Auto、搜索、生图、音乐与视频仍可正常工作）。变更后会读回验证。');
+  confirmDialog(title, description, accountDisplayName(a) + ' · ' + a.id, async () => { await requestHistory(a.id, enabled); }, enabled ? L('Turn on History', '開啟記錄', '开启记录') : L('Turn off History', '關閉記錄', '关闭记录'), true);
+}
 function confirmMemoryChange(a, enabled) {
   const title = enabled ? L('Turn on Gemini Memory?', '開啟 Gemini 記憶？', '开启 Gemini 记忆？') : L('Turn off Gemini Memory?', '關閉 Gemini 記憶？', '关闭 Gemini 记忆？');
   const description = enabled
@@ -944,16 +954,16 @@ function confirmMemoryChange(a, enabled) {
   confirmDialog(title, description, accountDisplayName(a) + ' · ' + a.id, async () => { await requestMemory(a.id, enabled); }, enabled ? L('Turn on Memory', '開啟記憶', '开启记忆') : L('Turn off Memory', '關閉記憶', '关闭记忆'), true);
 }
 // Only an authenticated, visible Accounts page schedules read-only status checks.
-let statusScan = null, memoryBatch = null;
+let statusScan = null, historyBatch = null, memoryBatch = null;
 const statusChecked = new Map();
 const canManageStatus = a => a.enabled && a.authenticationStatus === 'signed_in' && a.routingAllowed !== false;
 const activeAccount = id => S.accounts?.find(a => a.id === id && canManageStatus(a));
-const accountBusy = () => Boolean(statusScan || memoryBatch?.busy);
+const accountBusy = () => Boolean(statusScan || historyBatch?.busy || memoryBatch?.busy);
 function historyGroups() {
   const eligible = (S.accounts || []).filter(canManageStatus);
   const on = eligible.filter(a => historyChecks.get(a.id)?.enabled === true);
-  const off = eligible.filter(a => historyChecks.get(a.id)?.enabled === false).length;
-  return { on, off, total: eligible.length, unknown: eligible.length - off - on.length };
+  const offList = eligible.filter(a => historyChecks.get(a.id)?.enabled === false);
+  return { on, off: offList.length, offList, total: eligible.length, unknown: eligible.length - offList.length - on.length };
 }
 function memoryGroups() {
   const eligible = (S.accounts || []).filter(canManageStatus);
@@ -1025,11 +1035,50 @@ async function runMemoryBatchOff(ids) {
     if (S.epoch === epoch && S.authenticated) paintStatus();
   }
 }
+function confirmHistoryBatchOn(targets) {
+  if (!targets.length) return;
+  const ids = targets.map(a => a.id);
+  const names = targets.map(a => accountDisplayName(a)).join(', ');
+  confirmDialog(
+    L(`Turn on Gemini History for ${ids.length} account(s)?`, `為這 ${ids.length} 個帳戶開啟 Gemini 對話記錄？`, `为这 ${ids.length} 个账号开启 Gemini 对话历史记录？`),
+    L('Enables Gemini Apps Activity / History (bard_activity_enabled) on each selected Google account and verifies by reading back so explicit models (Neon, Helium, Carbon) and YouTube summary work again. Non-temporary chats will be saved in each account’s Gemini History.', '將為所選 Google 帳戶逐一開啟 Gemini 對話記錄（bard_activity_enabled）並讀回確認，讓明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要恢復正常運作；非臨時對話會保存在各帳戶的 Gemini 歷史紀錄中。', '将为所选 Google 账号逐一开启 Gemini 对话历史记录（bard_activity_enabled）并读回确认，让明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要恢复正常运行；非临时对话会保存在各账号的 Gemini 历史记录中。'),
+    names,
+    () => runHistoryBatchOn(ids),
+    L(`Turn on History (${ids.length})`, `開啟記錄（${ids.length}）`, `开启记录（${ids.length}）`),
+    true,
+  );
+}
+async function runHistoryBatchOn(ids) {
+  if (DEMO || accountBusy() || !ids.length) return;
+  const epoch = S.epoch;
+  const job = { busy: true, done: 0, ok: 0, failed: 0, total: ids.length, summary: '' };
+  historyBatch = job; paintStatus();
+  try {
+    for (const id of ids) {
+      if (S.epoch !== epoch || !S.authenticated || historyBatch !== job) break;
+      const ok = await requestHistory(id, true, true);
+      job.done++;
+      if (ok) job.ok++; else job.failed++;
+      paintStatus(id);
+    }
+    job.summary = job.failed
+      ? L(`Turned on History for ${job.ok}/${job.total} accounts (${job.failed} failed — retry individually).`, `已開啟 ${job.ok}/${job.total} 個帳戶的對話記錄（${job.failed} 個失敗，請個別重試）。`, `已开启 ${job.ok}/${job.total} 个账号的历史记录（${job.failed} 个失败，请单独重试）。`)
+      : L(`Verified History ON for ${job.ok}/${job.total} accounts.`, `已確認開啟 ${job.ok}/${job.total} 個帳戶的對話記錄。`, `已确认开启 ${job.ok}/${job.total} 个账号的历史记录。`);
+    if (S.epoch === epoch && S.authenticated) toast(job.summary);
+  } finally {
+    job.busy = false;
+    if (S.epoch === epoch && S.authenticated) paintStatus();
+  }
+}
 function historyPulse() {
-  const { on, off, total, unknown } = historyGroups();
-  const sub = statusScan
-    ? L('Checking status… ', '正在查詢狀態… ', '正在查询状态… ') + (statusScan.total - statusScan.waiting.size) + '/' + statusScan.total
-    : L(off + ' off (Auto only) · ' + unknown + ' unchecked', off + ' 個已關閉（僅 Auto）· ' + unknown + ' 個未確認', off + ' 个已关闭（仅 Auto）· ' + unknown + ' 个未确认');
+  const { on, off, offList, total, unknown } = historyGroups();
+  const sub = historyBatch?.busy
+    ? L(`Turning on History… ${historyBatch.done}/${historyBatch.total}`, `正在開啟記錄… ${historyBatch.done}/${historyBatch.total}`, `正在开启记录… ${historyBatch.done}/${historyBatch.total}`)
+    : historyBatch?.summary
+      ? historyBatch.summary
+      : statusScan
+        ? L('Checking status… ', '正在查詢狀態… ', '正在查询状态… ') + (statusScan.total - statusScan.waiting.size) + '/' + statusScan.total
+        : L(off + ' off (Auto only) · ' + unknown + ' unchecked', off + ' 個已關閉（僅 Auto）· ' + unknown + ' 個未確認', off + ' 个已关闭（仅 Auto）· ' + unknown + ' 个未确认');
   return el('article', { class: 'pulse-card', id: 'history-pulse' },
     el('div', { class: 'pulse-head' }, el('span', {}, L('CHAT HISTORY', '對話記錄', '对话历史记录')),
       off > 0 ? badge(L(off + ' off', off + ' 已關閉', off + ' 已关闭'), 'amber', true) : (versionTag() && badge(versionTag()))),
@@ -1037,6 +1086,7 @@ function historyPulse() {
       el('span', { class: 'pulse-sub' }, L('accounts with history on', '個帳戶已開啟記錄', '个账户已开启记录'))),
     el('div', { class: 'row' },
       el('div', { class: 'pulse-sub', id: 'history-progress', role: 'status' }, sub),
+      off > 0 && btn(L('Turn on all', '一鍵全開', '一键全开') + ' (' + off + ')', () => confirmHistoryBatchOn(offList), { id: 'enable-all-history', class: 'compact primary', disabled: DEMO || accountBusy() }),
       btn(L('Refresh', '更新', '刷新'), () => scanAccountStatus('manual'), { id: 'refresh-account-status', class: 'compact quiet', disabled: DEMO || accountBusy() || !total })));
 }
 function accountStatusStrip(a) {
@@ -1047,7 +1097,7 @@ function accountStatusStrip(a) {
   const checkingM = m?.pending || statusScan?.waiting.has(a.id);
   const history = !eligible ? L('Skipped', '略過', '跳过') : checkingH ? L('Checking…', '查詢中…', '查询中…')
     : h?.enabled === false ? L('Off', '已關閉', '已关闭') : h?.enabled === true ? L('On', '已開啟', '已开启')
-    : h?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
+    : h?.unconfirmed ? L('Unverified', '未確認', '未确认') : h?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
   const historyLabel = L('History: ', '記錄：', '历史：') + history;
   const historyDetail = h?.errorCode ? ` (${h.errorCode}${h.errorStatus ? ` · HTTP ${h.errorStatus}` : ''})` : '';
   const memory = !eligible ? L('Skipped', '略過', '跳过') : checkingM ? L('Checking…', '查詢中…', '查询中…')
@@ -1081,23 +1131,29 @@ function paintStatus(id) {
   if (S.selectedAccountId && (!id || S.selectedAccountId === id)) renderAccountDrawer();
   restoreFocus(saved); keepDrawerFocus(saved);
 }
-async function requestHistory(id, batch = false) {
+async function requestHistory(id, enabled, batch = false) {
   if (DEMO || !S.authenticated || (!batch && accountBusy())) return false;
   const previous = historyChecks.get(id);
   if (previous?.pending) return false;
+  const write = typeof enabled === 'boolean';
   const epoch = S.epoch, check = { pending: true };
+  if (!batch) historyBatch = null;
   historyChecks.set(id, check);
   if (!batch) paintStatus(id);
   try {
-    const { history: result } = await api('/accounts/' + encodeURIComponent(id) + '/history', { method: 'POST', data: {} });
+    const options = write ? { method: 'PATCH', data: { enabled, confirmed: true } } : { method: 'POST', data: {} };
+    const { history: result } = await api('/accounts/' + encodeURIComponent(id) + '/history', options);
+    if (write && result?.enabled !== enabled) throw { code: 'INVALID_RESPONSE' };
     check.enabled = result.enabled;
     check.checkedAt = result.checkedAt;
+    if (write && !batch && S.epoch === epoch) toast(enabled ? L('Gemini History turned on and verified.', '已開啟 Gemini 對話記錄並完成驗證。', '已开启 Gemini 对话历史记录并完成验证。') : L('Gemini History turned off and verified.', '已關閉 Gemini 對話記錄並完成驗證。', '已关闭 Gemini 对话历史记录并完成验证。'));
     return true;
   } catch (error) {
-    check.throttled = Boolean(error?.code?.endsWith('_CHECK_THROTTLED'));
+    check.throttled = !write && Boolean(error?.code?.endsWith('_CHECK_THROTTLED'));
     if (check.throttled && previous) Object.assign(check, { enabled: previous.enabled, checkedAt: previous.checkedAt });
     check.errorCode = error?.code || '';
     check.errorStatus = error?.status || null;
+    check.unconfirmed = write;
     check.failed = true;
     return false;
   } finally {
@@ -1147,13 +1203,13 @@ async function scanAccountStatus(trigger) {
     (manual || Date.now() - (statusChecked.get(a.id) ?? -Infinity) >= 300000));
   if (!due.length) return;
   const job = { waiting: new Set(due.map(a => a.id)), total: due.length };
-  statusScan = job; memoryBatch = null; paintStatus();
+  statusScan = job; historyBatch = null; memoryBatch = null; paintStatus();
   const current = () => statusScan === job && S.authenticated && S.route === 'accounts' && !document.hidden && (manual || S.auto);
   try {
     await eachAccount([...job.waiting], async id => {
       const account = activeAccount(id);
       if (!current() || !account) return;
-      await requestHistory(id, true);
+      await requestHistory(id, undefined, true);
       if (!current()) return;
       await requestMemory(id, undefined, true);
       if (!current()) return;

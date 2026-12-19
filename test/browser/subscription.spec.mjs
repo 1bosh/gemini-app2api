@@ -7,9 +7,13 @@ test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => localStorage.setItem('gemini_quota_auto', 'false'));
 });
 
-for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History check is read-only and warns when OFF; no write controls are exposed: ' + lang, async ({ page }) => {
-  let history = false, reads = 0, fakeNow = Date.now();
-  const f = await fixture({ adminPassword: '', historyFetch: async () => { reads++; return history; } });
+for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History check warns when OFF and drawer toggle requires explicit confirmation: ' + lang, async ({ page }) => {
+  let history = false, reads = 0, writes = [], fakeNow = Date.now();
+  const f = await fixture({
+    adminPassword: '',
+    historyFetch: async () => { reads++; return history; },
+    historyUpdate: async (_id, enabled) => { writes.push(enabled); history = enabled; },
+  });
   f.app.accounts.now = () => fakeNow;
   try {
     await page.addInitScript(value => localStorage.setItem('gemini_lang', value), lang);
@@ -25,19 +29,35 @@ for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History check is read-only an
       await expect(panel.locator('[data-history-status]')).toHaveText('Off');
       await expect(panel).toContainText('forces Auto');
     }
-    await expect(panel.locator('[data-action="toggle-history"]')).toHaveCount(0);
+    await expect(panel.locator('[data-action="toggle-history"]')).toHaveCount(1);
     expect(reads).toBe(1);
-    history = true;
-    fakeNow += 31_000;
-    await panel.locator('[data-action="check-history"]').click();
+    expect(writes).toEqual([]);
+    // Cancelling confirmation sends zero writes.
+    await panel.locator('[data-action="toggle-history"]').click();
+    await expect(page.locator('#action-dialog')).toBeVisible();
+    await page.locator('#dialog-cancel').click();
+    await expect(page.locator('#action-dialog')).toBeHidden();
+    expect(writes).toEqual([]);
+    // Confirming toggles History ON and verifies via read-back.
+    await panel.locator('[data-action="toggle-history"]').click();
+    await page.locator('#dialog-confirm').click();
     if (lang === 'en') await expect(panel.locator('[data-history-status]')).toHaveText('On');
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes).toEqual([true]);
     expect(reads).toBe(2);
+    // Turning back OFF also requires confirmation.
+    await panel.locator('[data-action="toggle-history"]').click();
+    await page.locator('#dialog-confirm').click();
+    if (lang === 'en') await expect(panel.locator('[data-history-status]')).toHaveText('Off');
+    await expect.poll(() => writes.length).toBe(2);
+    expect(writes).toEqual([true, false]);
+    expect(reads).toBe(3);
     expect(await panel.evaluate(n => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   } finally { await f.close(); }
 });
 
-test('Accounts checks status automatically and highlights History OFF without bulk write controls', async ({ page }) => {
-  const reads = [], plans = [];
+test('Accounts checks status automatically, highlights History OFF, and supports confirmed bulk Turn on all', async ({ page }) => {
+  const reads = [], plans = [], writes = [];
   const values = new Map([['acc-0', true], ['acc-1', true], ['acc-2', false], ['acc-3', null]]);
   let inFlight = 0, peak = 0;
   const f = await fixture({ adminPassword: '', accountCount: 6,
@@ -47,6 +67,7 @@ test('Accounts checks status automatically and highlights History OFF without bu
       inFlight++; peak = Math.max(inFlight, peak); reads.push(id);
       await new Promise(resolve => setTimeout(resolve, 15)); inFlight--; return values.get(id);
     },
+    historyUpdate: async (id, enabled) => { writes.push([id, enabled]); values.set(id, enabled); },
   });
   f.app.accounts.getValidAccessToken = async id => id;
   f.store.data.accounts[4].enabled = false;
@@ -66,6 +87,19 @@ test('Accounts checks status automatically and highlights History OFF without bu
     await expect(page.locator('[data-status-strip="acc-2"] .history-chip[data-history-state="off"]')).toContainText('History: Off');
     await expect(page.locator('#history-pulse')).toContainText('2 / 4');
     await expect(page.locator('#history-pulse')).toContainText('1 off');
+    await expect(page.locator('#enable-all-history')).toBeVisible();
+    // Bulk turn-on requires confirmation; cancel is inert.
+    await page.locator('#enable-all-history').click();
+    await expect(page.locator('#action-dialog')).toBeVisible();
+    await page.locator('#dialog-cancel').click();
+    expect(writes).toEqual([]);
+    // Confirm enables only the History-OFF account (acc-2).
+    await page.locator('#enable-all-history').click();
+    await page.locator('#dialog-confirm').click();
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes).toEqual([['acc-2', true]]);
+    await expect(page.locator('[data-status-strip="acc-2"] .history-chip[data-history-state="on"]')).toContainText('History: On');
+    await expect(page.locator('#enable-all-history')).toHaveCount(0);
     expect(f.seen).toHaveLength(0);
   } finally { await f.close(); }
 });

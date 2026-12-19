@@ -3046,7 +3046,7 @@ test('ask_gemini defers thinking validation until the effective model is known: 
   assert.match(neon.content?.[0]?.text ?? '', /Invalid `thinking_level`/);
 });
 
-test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warning, epoch/route guards, no writes, no model-visible leakage', async (t) => {
+test('MCP Gemini History Direct-OAuth flow: check/throttle, OFF warning, confirmed set_history, epoch/route guards, no model-visible leakage', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-history-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const settingsPath = path.join(tmpDir, 'settings.json');
@@ -3062,6 +3062,8 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
     fetchTimeouts: [],
     current: true,
     pendingError: null,
+    writes: [],
+    ignoreWrite: false,
   };
 
   const authManager = {
@@ -3106,6 +3108,11 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
       }
       return google.current;
     },
+    updateGoogleHistory: async (accessToken, enabled) => {
+      assert.equal(accessToken, 'tok-history');
+      google.writes.push(enabled);
+      if (!google.ignoreWrite) google.current = enabled;
+    },
     fetchGoogleMemory: async (accessToken) => {
       assert.equal(accessToken, 'tok-history');
       memoryChecked++;
@@ -3141,17 +3148,21 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
   assert.doesNotMatch(modelVisible, /dedicated Google account/i, 'reminder must not leak into model text/JSON');
   assert.doesNotMatch(modelVisible, /myactivity\.google\.com/);
 
-  // 2. Write action `set_history` does not exist on any tool, and check_history requires MCP App UI.
-  const modelWriteAttempt = await handlers.callTool('gemini_account', { action: 'set_history', confirmed: true, history_enabled: false, expected_account_epoch: 4 });
+  // 2. Write action `set_history` is never on model-callable tools, and both check_history & set_history require MCP App UI + strict validation.
+  const modelWriteAttempt = await handlers.callTool('gemini_account', { action: 'set_history', confirmed: true, enabled: false, expected_account_epoch: 4 });
   assert.equal(modelWriteAttempt.isError, true);
   assert.match(modelWriteAttempt.content[0].text, /Invalid gemini_account action/);
-  const uiWriteAttempt = await uiCall({ action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 4 });
-  assert.equal(uiWriteAttempt.isError, true);
-  assert.match(uiWriteAttempt.content[0].text, /INVALID_ARGUMENTS/);
+  const nonAppUiWrite = await handlers.callTool('gemini_account_ui_action', { action: 'set_history', enabled: false, confirmed: true, expected_account_epoch: 4 });
+  assert.equal(nonAppUiWrite.isError, true);
+  assert.match(nonAppUiWrite.content[0].text, /interactive MCP App UI/);
+  const uiWriteMissingEnabled = await uiCall({ action: 'set_history', confirmed: true, expected_account_epoch: 4 });
+  assert.equal(uiWriteMissingEnabled.isError, true);
+  assert.match(uiWriteMissingEnabled.content[0].text, /INVALID_HISTORY_SETTING/);
   const nonAppUiCheck = await handlers.callTool('gemini_account_ui_action', { action: 'check_history' });
   assert.equal(nonAppUiCheck.isError, true);
   assert.match(nonAppUiCheck.content[0].text, /interactive MCP App UI/);
   assert.equal(google.checked, 0);
+  assert.deepEqual(google.writes, []);
 
   // 3. Explicit check reports ON/OFF/Unknown, warns when OFF, and is throttled (30s).
   const checkOn = await uiCall({ action: 'check_history' });
@@ -3252,6 +3263,37 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
   assert.deepEqual(memoryWrites, [false]);
   assert.equal(memoryChecked, 2);
 
+  // 11. set_history supports confirmed ON & OFF with epoch/serverInstanceId guards and read-back verification.
+  const badHistNoConfirm = await uiCall({ action: 'set_history', enabled: false, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(badHistNoConfirm.isError, true);
+  assert.match(badHistNoConfirm.content[0].text, /INVALID_HISTORY_CONFIRMATION/);
+
+  const badHistWrongEpoch = await uiCall({ action: 'set_history', enabled: false, confirmed: true, expected_account_epoch: 7, expected_server_instance_id: srvId });
+  assert.equal(badHistWrongEpoch.isError, true);
+  assert.match(badHistWrongEpoch.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+
+  const badHistWrongSrv = await uiCall({ action: 'set_history', enabled: false, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: 'wrong-srv' });
+  assert.equal(badHistWrongSrv.isError, true);
+  assert.match(badHistWrongSrv.content[0].text, /OAUTH_ACCOUNT_CHANGED/);
+  assert.deepEqual(google.writes, []);
+
+  const histOff = await uiCall({ action: 'set_history', enabled: false, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(histOff.isError, undefined, histOff.content?.[0]?.text);
+  assert.equal(histOff.structuredContent.history.enabled, false);
+  assert.deepEqual(google.writes, [false]);
+
+  const histOn = await uiCall({ action: 'set_history', enabled: true, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(histOn.isError, undefined, histOn.content?.[0]?.text);
+  assert.equal(histOn.structuredContent.history.enabled, true);
+  assert.deepEqual(google.writes, [false, true]);
+
+  // Read-back mismatch fails closed with HISTORY_UPDATE_UNCONFIRMED.
+  google.ignoreWrite = true;
+  const histMismatch = await uiCall({ action: 'set_history', enabled: false, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(histMismatch.isError, true);
+  assert.match(histMismatch.content[0].text, /HISTORY_UPDATE_UNCONFIRMED/);
+  google.ignoreWrite = false;
+
   // Model-callable tools never expose memory either.
   const statusAfterMem = await handlers.callTool('gemini_account', { action: 'status' });
   assert.equal(Object.hasOwn(statusAfterMem.structuredContent, 'memory'), false);
@@ -3261,8 +3303,25 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   const vm = await import('node:vm');
   const html = renderAccountAppHtml();
 
-  // 1. Trilingual copy for History OFF, Memory ON, and incomplete-check warning cards.
-  for (const key of ['historyOffTitle', 'historyOffWarning', 'privacyRecheckBtn', 'memoryOnTitle', 'memoryOnWarning', 'memoryTurnOffBtn', 'historyOpenActivityBtn', 'privacyCheckIncompleteTitle', 'privacyCheckIncompleteBody']) {
+  // 1. Trilingual copy for History OFF, Memory ON, History toggle confirmations, and incomplete-check warning cards.
+  for (const key of [
+    'historyOffTitle',
+    'historyOffWarning',
+    'historyRowLabel',
+    'historyTurnOnBtn',
+    'historyTurnOffBtn',
+    'historyConfirmTurnOn',
+    'historyConfirmTurnOff',
+    'historyConfirmOnDesc',
+    'historyConfirmOffDesc',
+    'privacyRecheckBtn',
+    'memoryOnTitle',
+    'memoryOnWarning',
+    'memoryTurnOffBtn',
+    'historyOpenActivityBtn',
+    'privacyCheckIncompleteTitle',
+    'privacyCheckIncompleteBody',
+  ]) {
     const entry = ACCOUNT_APP_I18N[key];
     assert.ok(entry, `missing i18n key ${key}`);
     for (const loc of ACCOUNT_APP_LOCALES) {
@@ -3427,20 +3486,24 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   assert.equal(hClean.rootEl.querySelector('[data-role="memory-on-card"]'), null, 'no Memory warning when Memory is OFF');
   assert.equal(hClean.rootEl.querySelector('[data-role="privacy-card"]'), null);
 
-  // 3. History OFF + Memory ON auto-detects and renders both warning cards; 1-click Turn off Memory calls set_memory and clears the Memory card.
+  // 3. History OFF + Memory ON auto-detects and renders both warning cards; 1-click Turn off Memory + 2-step confirmed History ON/OFF work cleanly.
   const hWarn = createHarness();
   t.after(() => hWarn.teardown());
   let currentMem = { checked: true, enabled: true, checkedAt: '2026-12-13T20:05:00Z' };
-  const histOff = { checked: true, enabled: false, checkedAt: '2026-12-13T20:05:00Z' };
+  let currentHist = { checked: true, enabled: false, checkedAt: '2026-12-13T20:05:00Z' };
   hWarn.setToolHandler((params) => {
     if (params.arguments?.action === 'check_privacy') {
-      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: histOff, memory: currentMem } };
+      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: currentHist, memory: currentMem } };
     }
     if (params.arguments?.action === 'set_memory' && params.arguments?.enabled === false && params.arguments?.confirmed === true) {
       currentMem = { checked: true, enabled: false, checkedAt: '2026-12-13T20:06:00Z' };
-      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: histOff, memory: currentMem, notice: 'Memory OFF', noticeKind: 'ok' } };
+      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: currentHist, memory: currentMem, notice: 'Memory OFF', noticeKind: 'ok' } };
     }
-    return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: histOff, memory: currentMem } };
+    if (params.arguments?.action === 'set_history' && typeof params.arguments?.enabled === 'boolean' && params.arguments?.confirmed === true) {
+      currentHist = { checked: true, enabled: params.arguments.enabled, checkedAt: '2026-12-13T20:07:00Z' };
+      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: currentHist, memory: currentMem, notice: 'History updated', noticeKind: 'ok' } };
+    }
+    return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: currentHist, memory: currentMem } };
   });
   hWarn.sendNotification('ui/notifications/tool-result', { structuredContent: SIGNED_IN_UNCHECKED });
   await flush();
@@ -3448,7 +3511,8 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   assert.ok(hWarn.rootEl.querySelector('[data-role="history-off-card"]'), 'History OFF must render warning card');
   assert.match(hWarn.rootEl.querySelector('[data-role="history-off-warning"]')?.textContent || '', /forces Auto model selection/);
   assert.ok(hWarn.rootEl.querySelector('[data-role="memory-on-card"]'), 'Memory ON must render warning card');
-  assert.equal(hWarn.rootEl.querySelector('[data-role="history-toggle-btn"]'), null);
+  assert.ok(hWarn.rootEl.querySelector('[data-role="history-turn-on-btn"]'), 'History OFF card must offer confirmed Turn on button');
+  assert.ok(hWarn.rootEl.querySelector('[data-role="account-history-row"]'), 'Account card must show compact History status & toggle row');
 
   // Official Google Activity page opens through ui/open-link with the fixed URL only.
   await hWarn.rootEl.querySelector('[data-role="history-activity-btn"]').trigger('click');
@@ -3471,6 +3535,53 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
     },
   });
   assert.equal(hWarn.rootEl.querySelector('[data-role="memory-on-card"]'), null, 'Memory warning card disappears once Memory is OFF');
+
+  // 2-step Turn on History from history-off-card: 1st click shows confirmation + cancel without calling RPC; Cancel clears; 2nd click sends confirmed set_history.
+  const callsBeforeHistOn = hWarn.toolCalls().length;
+  await hWarn.rootEl.querySelector('[data-role="history-turn-on-btn"]').trigger('click');
+  await flush();
+  assert.equal(hWarn.toolCalls().length, callsBeforeHistOn, 'first click on Turn on History must only arm confirmation');
+  assert.ok(hWarn.rootEl.querySelector('[data-role="history-off-confirm-note"]'));
+  await hWarn.rootEl.querySelector('[data-role="history-off-cancel-btn"]').trigger('click');
+  await flush();
+  assert.equal(hWarn.rootEl.querySelector('[data-role="history-off-confirm-note"]'), null);
+  assert.equal(hWarn.toolCalls().length, callsBeforeHistOn, 'Cancel must send zero RPCs');
+
+  await hWarn.rootEl.querySelector('[data-role="history-turn-on-btn"]').trigger('click');
+  await flush();
+  await hWarn.rootEl.querySelector('[data-role="history-turn-on-btn"]').trigger('click');
+  await flush();
+  assert.deepEqual(hWarn.toolCalls().at(-1), {
+    name: 'gemini_account_ui_action',
+    arguments: {
+      action: 'set_history',
+      enabled: true,
+      confirmed: true,
+      expected_account_epoch: 7,
+      expected_server_instance_id: 'srv-1',
+    },
+  });
+  assert.equal(hWarn.rootEl.querySelector('[data-role="history-off-card"]'), null, 'History OFF card disappears once History is ON');
+
+  // 2-step Turn off History from compact Account card row.
+  const callsBeforeHistOff = hWarn.toolCalls().length;
+  await hWarn.rootEl.querySelector('[data-role="account-history-toggle-btn"]').trigger('click');
+  await flush();
+  assert.equal(hWarn.toolCalls().length, callsBeforeHistOff, 'first click on Account card Turn off History must only arm confirmation');
+  assert.ok(hWarn.rootEl.querySelector('[data-role="account-history-confirm-note"]'));
+  await hWarn.rootEl.querySelector('[data-role="account-history-toggle-btn"]').trigger('click');
+  await flush();
+  assert.deepEqual(hWarn.toolCalls().at(-1), {
+    name: 'gemini_account_ui_action',
+    arguments: {
+      action: 'set_history',
+      enabled: false,
+      confirmed: true,
+      expected_account_epoch: 7,
+      expected_server_instance_id: 'srv-1',
+    },
+  });
+  assert.ok(hWarn.rootEl.querySelector('[data-role="history-off-card"]'), 'History OFF warning reappears after turning History OFF');
 
   // 4. Gateway mode: ZERO privacy/history/memory warning cards and ZERO privacy RPC calls.
   const gwHarness = createHarness();
@@ -3498,8 +3609,9 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   assert.equal(gwHarness.rootEl.querySelector('[data-role="privacy-card"]'), null, 'Gateway mode must not show a privacy/history card');
   assert.equal(gwHarness.rootEl.querySelector('[data-role="history-off-card"]'), null);
   assert.equal(gwHarness.rootEl.querySelector('[data-role="memory-on-card"]'), null);
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="account-history-row"]'), null);
   assert.equal(gwHarness.rootEl.querySelector('[data-role="history-notice"]'), null);
-  assert.equal(gwHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_memory'].includes(c.arguments?.action)).length, 0);
+  assert.equal(gwHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_history', 'set_memory'].includes(c.arguments?.action)).length, 0);
 
   // 5. Signed-out Direct mode renders clean sign-in UI with no warning cards and no privacy RPC calls.
   const outHarness = createHarness();
@@ -3511,7 +3623,8 @@ test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Me
   await flush();
   assert.equal(outHarness.rootEl.querySelector('[data-role="history-off-card"]'), null);
   assert.equal(outHarness.rootEl.querySelector('[data-role="memory-on-card"]'), null);
-  assert.equal(outHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_memory'].includes(c.arguments?.action)).length, 0);
+  assert.equal(outHarness.rootEl.querySelector('[data-role="account-history-row"]'), null);
+  assert.equal(outHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_history', 'set_memory'].includes(c.arguments?.action)).length, 0);
 
   // 6. Partial auto check_privacy failure surfaces a compact incomplete-check card with Recheck, which clears once verified.
   const partialHarness = createHarness();

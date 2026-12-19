@@ -1660,34 +1660,44 @@ export function createGateway({
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: fixedThinkingLevelFor(model) ?? 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
         const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|history|memory|quota)$/);
-        const updateMemory = accountLookup?.[2] === 'memory' && req.method === 'PATCH';
-        if (accountLookup && (req.method === 'POST' || updateMemory)) {
+        const updatePreference = (accountLookup?.[2] === 'memory' || accountLookup?.[2] === 'history') && req.method === 'PATCH';
+        if (accountLookup && (req.method === 'POST' || updatePreference)) {
           const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
-          only(body, updateMemory ? ['enabled', 'confirmed'] : []);
+          only(body, updatePreference ? ['enabled', 'confirmed'] : []);
           const controller = new AbortController();
           const cancel = () => { if (!res.writableEnded) controller.abort(); };
           req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
           if (req.aborted || res.destroyed) cancel();
           try {
             const options = { signal: controller.signal };
-            if (updateMemory) {
+            if (updatePreference) {
               let dispatched = false;
               try {
-                const memory = await accounts.updateMemory(id, {
-                  ...options,
-                  enabled: body.enabled,
-                  confirmed: body.confirmed,
-                  onDispatch: () => {
-                    dispatched = true;
-                    continuationCache.evictByAccount(id);
-                  },
-                });
-                auditEvent('memory.updated', id);
-                return json(res, { memory });
+                const updated = kind === 'memory'
+                  ? await accounts.updateMemory(id, {
+                      ...options,
+                      enabled: body.enabled,
+                      confirmed: body.confirmed,
+                      onDispatch: () => {
+                        dispatched = true;
+                        continuationCache.evictByAccount(id);
+                      },
+                    })
+                  : await accounts.updateHistory(id, {
+                      ...options,
+                      enabled: body.enabled,
+                      confirmed: body.confirmed,
+                      onDispatch: () => {
+                        dispatched = true;
+                        continuationCache.evictByAccount(id);
+                      },
+                    });
+                auditEvent(`${kind}.updated`, id);
+                return json(res, { [kind]: updated });
               } catch (error) {
-                if (dispatched) auditEvent('memory.unconfirmed', id);
+                if (dispatched) auditEvent(`${kind}.unconfirmed`, id);
                 throw error;
               } finally {
                 if (dispatched) continuationCache.evictByAccount(id);

@@ -41,7 +41,7 @@
 
 請逐一檢查帳戶池中**每個帳戶**（含備用帳戶）：
 
-1. **維持記錄開啟並設定自動刪除：** 關閉記錄會導致明確指定模型失敗；請保持開啟，並於 [Google Gemini 活動記錄](https://myactivity.google.com/product/gemini) 設定官方**自動刪除期限**（例如 3 個月）（閘道絕不會修改記錄設定；詳見 [Google 資料保留說明](https://support.google.com/gemini/answer/13278892?hl=zh-HK)）。
+1. **維持記錄開啟並設定自動刪除：** 關閉記錄會導致明確指定模型失敗；請保持開啟（可於管理台或 MCP App 經明確確認切換，並於 [Google Gemini 活動記錄](https://myactivity.google.com/product/gemini) 設定官方**自動刪除期限**（例如 3 個月）；系統絕不會自動背景修改；詳見 [Google 資料保留說明](https://support.google.com/gemini/answer/13278892?hl=zh-HK)）。
 2. **關閉記憶與個人指令：** 關閉**記憶**（可於管理台或 MCP App 一鍵關閉，或在「設定 → [個人化智能](https://support.google.com/gemini/answer/16598625?hl=zh-HK)」手動關閉），並檢查「給 Gemini 的指令」。
 3. **中斷私人應用連結：** 於「自訂 → 連接工具」[移除 Gmail、雲端硬碟、日曆與相簿](https://support.google.com/gemini/answer/13695044?hl=zh-HK)；只為受信任呼叫端開啟 `native_youtube`。
 

@@ -1747,6 +1747,7 @@ test('Gateway mode never reads or writes a private Google account’s Gemini His
     },
     featureSettings,
     fetchGoogleHistory: async () => { calls.fetch += 1; return true; },
+    updateGoogleHistory: async () => { calls.update += 1; },
     fetchGoogleUsageInfo: async () => ({ payload: Buffer.from('usage') }),
     fetchGoogleSubscription: async () => ({ payload: Buffer.from('sub') }),
     decodeUsageInfo: () => ({ usageRows: [] }),
@@ -1758,15 +1759,15 @@ test('Gateway mode never reads or writes a private Google account’s Gemini His
 
   const app = { clientSupportsMcpApps: true };
 
-  // 1. check_history is refused in Gateway mode with Admin Panel guidance, without touching Google; set_history is invalid.
+  // 1. check_history and set_history are refused in Gateway mode with Admin Panel guidance, without touching Google.
   const check = await handlers.callTool('gemini_account_ui_action', { action: 'check_history' }, app);
   assert.equal(check.isError, true);
   assert.match(check.content[0].text, /GATEWAY_MODE_ACTIVE/);
   assert.match(check.content[0].text, /Admin Panel/);
 
-  const setRes = await handlers.callTool('gemini_account_ui_action', { action: 'set_history', history_enabled: false, confirmed: true, expected_account_epoch: 2 }, app);
+  const setRes = await handlers.callTool('gemini_account_ui_action', { action: 'set_history', enabled: true, confirmed: true, expected_account_epoch: 2, expected_server_instance_id: check.structuredContent.serverInstanceId }, app);
   assert.equal(setRes.isError, true);
-  assert.match(setRes.content[0].text, /INVALID_ARGUMENTS/);
+  assert.match(setRes.content[0].text, /GATEWAY_MODE_ACTIVE/);
 
   assert.deepEqual(calls, { credential: 0, fetch: 0, update: 0 }, 'Gateway mode must not load Direct credentials or call Google History RPCs');
   assert.equal(JSON.stringify([check, setRes]).includes('direct-protected@example.com'), false, 'Gateway-mode history results must not leak the preserved Direct account');

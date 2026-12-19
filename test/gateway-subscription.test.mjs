@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { parse, lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import { decodeSubscription, safeSubscription, buildSubscriptionRequest, SUBSCRIPTION_CAPABILITY_USER_TIER } from '../src/gateway/subscription.mjs';
-import { fetchGoogleHistory, fetchGoogleMemory, updateGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory, updateGoogleHistory, fetchGoogleMemory, updateGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
 import { hasCarbonAttribution, isConfirmedNeonExcludedSubscription, isConfirmedCarbonExcludedSubscription, modelRoutingAllowed, publishedModelRoutingAllowed, modelState, verifiedState } from '../src/gateway/provider-state.mjs';
 import { fixture } from './gateway-fixture.mjs';
 const snapshot = (tier = 2) => v(21, tier);
@@ -157,20 +157,89 @@ test('History reads are read-only and scoped only to bard_activity_enabled, incl
   }
 });
 
-test('History write endpoint and experimental account controls are not exposed', async t => {
+test('History write transport is scoped strictly to field 5 (bard_activity_enabled) and experimental controls stay unexposed', async t => {
+  const seen = [];
+  const reply = (bytes, rpcExpected) => ({
+    connect: () => {
+      const client = new EventEmitter(); client.destroy = () => {}; client.close = () => client.emit('close');
+      client.request = headers => {
+        if (rpcExpected) assert.equal(headers[':path'], rpcExpected);
+        const req = new EventEmitter(); req.rstCode = 0; req.close = () => {};
+        req.end = payload => {
+          seen.push(parse(payload.subarray(5)));
+          queueMicrotask(() => {
+            req.emit('response', { ':status': 200 });
+            req.emit('data', frameGrpcMessage(bytes));
+            req.emit('trailers', { 'grpc-status': '0' });
+            req.emit('end');
+          });
+        };
+        return req;
+      };
+      return client;
+    },
+  });
+  for (const enabled of [true, false]) {
+    await updateGoogleHistory('synthetic', enabled, reply(v(1, 1), '/assistant.mobile.robin.RobinService/UpdateUserPreferences'));
+    const writeMsg = parse(seen.at(-1)[0].payload);
+    assert.deepEqual(writeMsg.map(f => [f.number, f.payload[0]]), [[5, Number(enabled)]]);
+  }
+  await assert.rejects(updateGoogleHistory('synthetic', true, reply(v(1, 2))), { code: 'HISTORY_UPDATE_UNCONFIRMED' });
+
   let reads = 0;
-  const f = await fixture({ historyFetch: async () => { reads++; return true; } });
+  let writes = [];
+  let currentHistory = false;
+  const f = await fixture({
+    historyFetch: async () => { reads++; return currentHistory; },
+    historyUpdate: async (_id, enabled) => { writes.push(enabled); currentHistory = enabled; },
+  });
   t.after(f.close);
   const root = 'accounts/acc-0/';
   const patch = body => ({ method: 'PATCH', body });
-  const valid = { enabled: false, confirmed: true };
-  assert.ok((await f.admin(root + 'history', patch(valid))).status >= 400);
+  const valid = { enabled: true, confirmed: true };
   for (const sender of [f.request, f.api]) assert.ok((await sender('/admin/api/' + root + 'history', patch(valid))).status >= 400);
-  for (const kind of ['personal-context','gemini-context']) {
+  assert.equal((await f.admin(root + 'history', patch({ enabled: true }))).status, 400);
+  assert.equal((await f.admin(root + 'history', patch({ enabled: 'yes', confirmed: true }))).status, 400);
+  for (const kind of ['personal-context', 'gemini-context']) {
     assert.ok((await f.admin(root + kind, patch(valid))).status >= 400);
     assert.ok((await f.admin(root + kind, { method: 'POST', body: {} })).status >= 400);
   }
   assert.equal(reads, 0);
+  assert.deepEqual(writes, []);
+
+  // Seed prefix cache for acc-0 via a real completion and verify confirmed History toggle verifies read-back and evicts cache.
+  const fCache = await fixture({
+    accountCount: 1,
+    historyFetch: async () => { reads++; return currentHistory; },
+    historyUpdate: async (_id, enabled) => { writes.push(enabled); currentHistory = enabled; },
+  });
+  t.after(fCache.close);
+  const chatRes = await fCache.api('/v1/chat/completions', {
+    method: 'POST',
+    body: { model: 'gemini-neon', messages: [{ role: 'user', content: 'seed history eviction' }] },
+  });
+  assert.equal(chatRes.status, 200);
+  assert.equal((await (await fCache.admin('prefix-cache')).json()).entries, 1);
+
+  const onRes = await fCache.admin(root + 'history', patch({ enabled: true, confirmed: true }));
+  assert.equal(onRes.status, 200);
+  assert.equal((await onRes.json()).history.enabled, true);
+  assert.deepEqual(writes, [true]);
+  assert.equal(reads, 1);
+  assert.equal((await (await fCache.admin('prefix-cache')).json()).entries, 0);
+  assert.ok(fCache.store.data.accounts.every(a => !Object.hasOwn(a, 'history')));
+
+  const offRes = await fCache.admin(root + 'history', patch({ enabled: false, confirmed: true }));
+  assert.equal(offRes.status, 200);
+  assert.equal((await offRes.json()).history.enabled, false);
+  assert.deepEqual(writes, [true, false]);
+  assert.equal(reads, 2);
+
+  // Read-back mismatch fails closed with HISTORY_UPDATE_UNCONFIRMED.
+  fCache.app.accounts.historyUpdate = async () => {};
+  const badRes = await fCache.admin(root + 'history', patch({ enabled: true, confirmed: true }));
+  assert.equal(badRes.status, 502);
+  assert.equal((await badRes.json()).error?.code, 'HISTORY_UPDATE_UNCONFIRMED');
 });
 
 test('Memory read/write transport is scoped strictly to field 78 (enable_personal_context_gemini)', async () => {

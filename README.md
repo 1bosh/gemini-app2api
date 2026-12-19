@@ -41,7 +41,7 @@ Use your eligible Google Gemini accounts in **Antigravity**, **Pi**, **OpenClaw*
 
 Check **every account** in your pool (including failover accounts):
 
-1. **Keep History ON & set auto-delete:** Explicit models fail if History is off. Keep it on and configure Google’s native **auto-delete** (e.g. 3 months) at [Google Gemini Activity](https://myactivity.google.com/product/gemini) (the gateway never changes History; [Google retention notice](https://support.google.com/gemini/answer/13278892?hl=en)).
+1. **Keep History ON & set auto-delete:** Explicit models fail if History is off. Keep it on (you can toggle History with explicit confirmation in Admin Panel or MCP App, or manage it + Google’s native **auto-delete** at [Google Gemini Activity](https://myactivity.google.com/product/gemini); no automatic/background changes; [Google retention notice](https://support.google.com/gemini/answer/13278892?hl=en)).
 2. **Turn off Memory & personal instructions:** Turn off **Memory** (1-click in Admin Panel / MCP App, or under **Settings → [Personal Intelligence](https://support.google.com/gemini/answer/16598625?hl=en)**) and disable personal **Instructions for Gemini** you don’t want on API calls.
 3. **Disconnect personal apps:** Remove Gmail, Drive, Calendar, and Photos under **Customize → Connectors** ([guide](https://support.google.com/gemini/answer/13695044?hl=en)); enable `native_youtube` only for trusted callers.
 
