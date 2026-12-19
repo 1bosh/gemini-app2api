@@ -85,6 +85,7 @@ export function defaultStateCandidates(cwd = process.cwd(), env = process.env) {
     candidates.push(path.resolve(env.GEMINI_STATE_FILE.trim()));
   }
   candidates.push(
+    path.join(cwd, ".gemini-app2api", "internal", "state", "state.json"),
     path.join(cwd, ".gemini-app2api", "internal", "state.json"),
     path.join(cwd, ".gemini-app2api", "state.json"),
     path.join(os.homedir(), ".gemini-app2api", "state.json"),
@@ -166,9 +167,14 @@ export function loadProbeAccounts({
     const resolved = path.resolve(statePath);
     return loadFromGatewayState(resolved, { accountFilter, includeDisabled });
   }
+  let lastStateError = null;
   for (const candidate of defaultStateCandidates(cwd, env)) {
     if (fs.existsSync(candidate)) {
-      return loadFromGatewayState(candidate, { accountFilter, includeDisabled });
+      try {
+        return loadFromGatewayState(candidate, { accountFilter, includeDisabled });
+      } catch (err) {
+        lastStateError = err;
+      }
     }
   }
   for (const candidate of defaultAuthCandidates(env)) {
@@ -176,6 +182,7 @@ export function loadProbeAccounts({
       return loadFromStandaloneAuth(candidate);
     }
   }
+  if (lastStateError) throw lastStateError;
   throw new Error(
     "No Gateway state.json or MCP/Pi auth.json found. Pass --state <path> or --auth <path>.",
   );
@@ -498,7 +505,7 @@ export async function probeNativeTurn(
       temporaryChat: Boolean(spec.temporaryChat),
       timeoutMs,
     });
-    for await (const event of turn.stream) {
+    for await (const event of turn.events) {
       if (event.type === "frame" && Buffer.isBuffer(event.bytes)) {
         try {
           const outer = parse(event.bytes);

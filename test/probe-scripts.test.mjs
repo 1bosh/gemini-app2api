@@ -117,7 +117,7 @@ test("detectTierPolicyDrift flags Free Neon allowed and Plus Neon/Helium changes
 test("probeNativeTurn decodes response frames and cleans up only non-temporary conversations", async () => {
   const deleted = [];
   const makeOpenTurn = (frame) => () => ({
-    stream: (async function* () {
+    events: (async function* () {
       yield { type: "frame", bytes: frame };
       yield { type: "end", httpStatus: 200, grpcStatus: 0 };
     })(),
