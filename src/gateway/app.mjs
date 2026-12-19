@@ -2533,9 +2533,13 @@ export function createGateway({
                 };
               }
               if (name === "gemini_quota") {
+                const routableModels = protocol.NATIVE_MODELS.filter((id) =>
+                  pool.hasEligibleAccount(id, { publishedModel: id }),
+                );
                 const structuredContent = buildGatewayPoolQuotaSummary({
                   overviewData: overview(),
                   accountsList: accounts.list(),
+                  routableModels,
                 });
                 const text = formatGatewayPoolQuotaText(structuredContent);
                 return { content: [{ type: "text", text }], structuredContent };

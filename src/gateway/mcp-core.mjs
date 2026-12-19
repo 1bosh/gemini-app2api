@@ -1025,7 +1025,7 @@ function isDisabledPoolAccount(acc) {
  * subscription tiers into one average, and never exposes emails, labels,
  * tokens, or account IDs.
  */
-export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] } = {}) {
+export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [], routableModels = null } = {}) {
   const avail = overviewData?.availability || {};
   const enabledAccounts = (Array.isArray(accountsList) ? accountsList : []).filter(
     (acc) => acc && typeof acc === 'object' && !isDisabledPoolAccount(acc),
@@ -1126,6 +1126,10 @@ export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] }
       };
     });
 
+  const normalizedRoutableModels = Array.isArray(routableModels)
+    ? [...new Set(routableModels.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))]
+    : null;
+
   return {
     version: typeof overviewData?.version === 'string' && overviewData.version ? overviewData.version : 'unknown',
     ready: Boolean(overviewData?.ready),
@@ -1134,6 +1138,7 @@ export function buildGatewayPoolQuotaSummary({ overviewData, accountsList = [] }
     verifiedAccounts: Number.isFinite(avail.verifiedAccounts) ? avail.verifiedAccounts : 0,
     snapshotCount,
     tiers,
+    ...(normalizedRoutableModels !== null ? { routableModels: normalizedRoutableModels } : {}),
   };
 }
 

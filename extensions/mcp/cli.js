@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createMcpAuthManager } from './auth.js';
+import { createAntigravityRoutingManager } from './antigravity-routing.js';
 import { createMcpFeatureSettingsStore, normalizeSettingsProfile } from './settings.js';
 import { createMcpToolHandlers, parseMcpNativeYoutubeEnv } from './tools.js';
 import { createMcpServer, MCP_SERVER_VERSION } from './server.js';
@@ -18,6 +19,8 @@ Usage:
   mcp-gemini-app status          Check authentication mode and token status
   mcp-gemini-app quota           Query current subscription tier and remaining quota
   mcp-gemini-app logout          Remove locally stored OAuth credentials
+  mcp-gemini-app antigravity-routing status             Inspect Antigravity config.json Gateway routing status
+  mcp-gemini-app antigravity-routing disable [--force]  Restore Antigravity config.json and disable Gateway routing
   mcp-gemini-app --version       Print version
   mcp-gemini-app --help          Show this help
 
@@ -49,6 +52,7 @@ export async function runMcpCli(
     stderr = process.stderr,
     authManager,
     toolHandlers,
+    antigravityRoutingManager,
   } = {},
 ) {
   const args = [...argv];
@@ -61,6 +65,59 @@ export async function runMcpCli(
   if (args.includes('--version') || args.includes('-v') || command === 'version') {
     stdout.write(`${MCP_SERVER_VERSION}\n`);
     return 0;
+  }
+
+  if (command === 'antigravity-routing') {
+    const sub = args.shift();
+    if (sub === 'status') {
+      if (args.length > 0) {
+        stderr.write(`Unknown argument for \`antigravity-routing status\`: ${args[0]}\n`);
+        return 2;
+      }
+      const manager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
+      const info = manager.getStatus();
+      stdout.write(JSON.stringify(info, null, 2) + '\n');
+      return 0;
+    }
+    if (sub === 'disable') {
+      const allowedDisableFlags = new Set(['--force']);
+      for (const arg of args) {
+        if (!allowedDisableFlags.has(arg)) {
+          stderr.write(`Unknown argument for \`antigravity-routing disable\`: ${arg}\n`);
+          return 2;
+        }
+      }
+      const force = args.includes('--force');
+      const manager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
+      try {
+        const res = manager.disable({ force });
+        if (res.alreadyDisabled) {
+          stdout.write(`Antigravity Gateway routing is already disabled (${res.status.configPath}).\n`);
+        } else {
+          stdout.write(
+            `Antigravity Gateway routing disabled and config restored (${res.status.configPath}).\n` +
+            'Restart Antigravity for changes to take effect.\n',
+          );
+        }
+        return 0;
+      } catch (err) {
+        const prefix = err?.code ? `[${err.code}] ` : '';
+        stderr.write(`${prefix}${err?.message || String(err)}\n`);
+        if (err?.code === 'ANTIGRAVITY_CONFIG_DRIFT' || err?.code === 'ANTIGRAVITY_GATEWAY_UNMANAGED') {
+          stderr.write('Run `mcp-gemini-app antigravity-routing disable --force` to reset gateway/models fields anyway.\n');
+        } else if (err?.code === 'ANTIGRAVITY_OWNERSHIP_PATH_MISMATCH' || err?.code === 'ANTIGRAVITY_STATE_CORRUPT') {
+          stderr.write(
+            'Automatic restore is disabled to protect your config and backup state. Inspect and restore `~/.gemini/config/config.json` manually.\n',
+          );
+        }
+        return 1;
+      }
+    }
+    stderr.write(
+      `${sub ? `Unknown subcommand for \`antigravity-routing\`: ${sub}` : 'Missing subcommand for `antigravity-routing` (expected `status` or `disable`)'}\n` +
+      'Run `mcp-gemini-app --help` for usage.\n',
+    );
+    return 2;
   }
 
   const auth = authManager ?? createMcpAuthManager({ env });
@@ -152,10 +209,12 @@ export async function runMcpCli(
     const featureSettings = toolHandlers
       ? undefined
       : createMcpFeatureSettingsStore({ profile, youtubeDefault: enableYoutube, env });
+    const routingManager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
     const handlers = toolHandlers ?? createMcpToolHandlers({
       authManager: auth,
       enableYoutube,
       featureSettings,
+      antigravityRoutingManager: routingManager,
     });
     const server = createMcpServer({ toolHandlers: handlers });
     const runner = server.startStdio({ input: stdin, output: stdout });
