@@ -43,7 +43,12 @@ async function writePreference(accessToken, pref, enabled, options) {
   ]);
   const { payload } = await accountRpc(accessToken, '/assistant.mobile.robin.RobinService/UpdateUserPreferences', request, options);
   // updateResult: UNKNOWN=0, SUCCESS=1, FAILURE=2. Never expose displayMessage.
-  const results = parse(payload).filter(f => f.number === 1);
+  let results;
+  try {
+    results = parse(payload).filter(f => f.number === 1);
+  } catch {
+    throw failure(`${pref.code}_UPDATE_UNCONFIRMED`);
+  }
   if (results.length !== 1 || results[0].wire !== 0 || !results[0].payload.equals(Buffer.from([1]))) {
     throw failure(`${pref.code}_UPDATE_UNCONFIRMED`);
   }

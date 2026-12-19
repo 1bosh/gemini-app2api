@@ -167,22 +167,33 @@ export function loadProbeAccounts({
     const resolved = path.resolve(statePath);
     return loadFromGatewayState(resolved, { accountFilter, includeDisabled });
   }
-  let lastStateError = null;
+  let emptyStateError = null;
   for (const candidate of defaultStateCandidates(cwd, env)) {
     if (fs.existsSync(candidate)) {
       try {
         return loadFromGatewayState(candidate, { accountFilter, includeDisabled });
       } catch (err) {
-        lastStateError = err;
+        // Only skip empty state.json stubs when no explicit --account filter was requested.
+        // Corrupt files, symlink refusals, and unmatched --account filters must fail closed.
+        if (err?.code === "EMPTY_GATEWAY_STATE" && !accountFilter) {
+          emptyStateError = err;
+          continue;
+        }
+        throw err;
       }
     }
+  }
+  if (accountFilter) {
+    throw new Error(
+      `No Gateway state.json found for --account ${accountFilter}. Pass --state <path> or omit --account to probe standalone auth.`,
+    );
   }
   for (const candidate of defaultAuthCandidates(env)) {
     if (fs.existsSync(candidate)) {
       return loadFromStandaloneAuth(candidate);
     }
   }
-  if (lastStateError) throw lastStateError;
+  if (emptyStateError) throw emptyStateError;
   throw new Error(
     "No Gateway state.json or MCP/Pi auth.json found. Pass --state <path> or --auth <path>.",
   );
@@ -214,11 +225,13 @@ function loadFromGatewayState(filePath, { accountFilter = null, includeDisabled 
     }
   }
   if (!accounts.length) {
-    throw new Error(
+    const err = new Error(
       accountFilter
         ? `No matching signed-in accounts found for --account ${accountFilter} in ${filePath}.`
         : `No enabled signed-in accounts found in ${filePath}.`,
     );
+    if (!accountFilter) err.code = "EMPTY_GATEWAY_STATE";
+    throw err;
   }
   return accounts;
 }

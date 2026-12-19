@@ -1653,7 +1653,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       return true;
     }
     if (!state.signedIn) return false;
-    if (snapshotMatchesCurrent(state.confirmLogoutSnapshot) || snapshotMatchesCurrent(state.confirmTermsSnapshot)) return false;
+    if (snapshotMatchesCurrent(state.confirmLogoutSnapshot) || snapshotMatchesCurrent(state.confirmTermsSnapshot) || snapshotMatchesCurrent(state.confirmHistorySnapshot)) return false;
     return true;
   }
 
@@ -3344,10 +3344,12 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           : hState.enabled === false
             ? 'off'
             : 'unknown';
+      const historyTargetEnabled = hState.checked && typeof hState.enabled === 'boolean' ? !hState.enabled : null;
       const confirmingAccountHistory =
         snapshotMatchesCurrent(state.confirmHistorySnapshot) &&
-        state.confirmHistorySnapshot.source === 'account';
-      const historyTargetEnabled = hState.checked && typeof hState.enabled === 'boolean' ? !hState.enabled : null;
+        state.confirmHistorySnapshot.source === 'account' &&
+        historyTargetEnabled !== null &&
+        state.confirmHistorySnapshot.enabled === historyTargetEnabled;
       const historyActionBtn = historyTargetEnabled === null
         ? el('button', {
             type: 'button',

@@ -2529,7 +2529,7 @@ export function createMcpToolHandlers({
       }
       const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && epochKnown && cred.accountEpoch !== epoch;
       const before = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (before.epochKnown && before.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !before.st.signedIn || (epochKnown && (!before.epochKnown || before.epoch !== epoch))) {
         historySnapshot = null;
         return historyAccountChangedResult(null, settingsStore.readState());
       }
@@ -2544,7 +2544,7 @@ export function createMcpToolHandlers({
         throw Object.assign(new Error('Gemini chat history check was cancelled.'), { code: 'HISTORY_CHECK_CANCELLED', status: 499 });
       }
       const after = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (after.epochKnown && after.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !after.st.signedIn || (epochKnown && (!after.epochKnown || after.epoch !== epoch))) {
         historySnapshot = null;
         return historyAccountChangedResult(
           'Active Google account or connection route changed while checking the Gemini chat history setting. Check the current account again.',
@@ -2634,7 +2634,7 @@ export function createMcpToolHandlers({
       }
       const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && epochKnown && cred.accountEpoch !== epoch;
       const before = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (before.epochKnown && before.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !before.st.signedIn || (epochKnown && (!before.epochKnown || before.epoch !== epoch))) {
         historySnapshot = null;
         memorySnapshot = null;
         return historyAccountChangedResult(null, settingsStore.readState());
@@ -2648,7 +2648,7 @@ export function createMcpToolHandlers({
         throw Object.assign(new Error('Gemini account settings check was cancelled.'), { code: 'HISTORY_CHECK_CANCELLED', status: 499 });
       }
       const after = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (after.epochKnown && after.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !after.st.signedIn || (epochKnown && (!after.epochKnown || after.epoch !== epoch))) {
         historySnapshot = null;
         memorySnapshot = null;
         return historyAccountChangedResult(
@@ -2775,7 +2775,7 @@ export function createMcpToolHandlers({
       }
       const credEpochMismatch = Number.isSafeInteger(cred?.accountEpoch) && epochKnown && cred.accountEpoch !== epoch;
       const before = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (before.epochKnown && before.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !before.st.signedIn || !before.epochKnown || before.epoch !== epoch) {
         setSnapshot(null);
         return historyAccountChangedResult(`Active Google account changed before ${label} could be updated.`, settingsStore.readState());
       }
@@ -2793,7 +2793,7 @@ export function createMcpToolHandlers({
         throw Object.assign(new Error(`${label} update was cancelled.`), { code: `${codePrefix}_UPDATE_CANCELLED`, status: 499 });
       }
       const mid = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (mid.epochKnown && mid.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !mid.st.signedIn || !mid.epochKnown || mid.epoch !== epoch) {
         setSnapshot(null);
         return historyAccountChangedResult(`Active Google account or connection route changed while updating ${label}. Verify the current account setting.`, settingsStore.readState());
       }
@@ -2806,7 +2806,7 @@ export function createMcpToolHandlers({
         throw Object.assign(new Error(`${label} update was cancelled.`), { code: `${codePrefix}_UPDATE_CANCELLED`, status: 499 });
       }
       const after = historyAccountEpoch();
-      if (!historyDirectRouteActive() || credEpochMismatch || (after.epochKnown && after.epoch !== epoch)) {
+      if (!historyDirectRouteActive() || credEpochMismatch || !after.st.signedIn || !after.epochKnown || after.epoch !== epoch) {
         setSnapshot(null);
         return historyAccountChangedResult(`Active Google account changed while updating ${label}.`, settingsStore.readState());
       }

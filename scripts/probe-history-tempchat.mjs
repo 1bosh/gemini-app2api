@@ -128,16 +128,16 @@ export async function runHistoryTempchatProbe(
       await runBatch("history_on_normal", false);
       await runBatch("history_on_tempchat", true);
       if (toggleHistory) {
-        await setHistory(token, false);
         historyMutated = true;
+        await setHistory(token, false);
         currentHistory = false;
         await runBatch("history_off_normal", false);
       }
     } else if (initialHistory === false) {
       await runBatch("history_off_normal", false);
       if (toggleHistory) {
-        await setHistory(token, true);
         historyMutated = true;
+        await setHistory(token, true);
         currentHistory = true;
         await runBatch("history_on_normal", false);
         await runBatch("history_on_tempchat", true);
@@ -165,6 +165,9 @@ export async function runHistoryTempchatProbe(
         } catch (retryErr) {
           restored = false;
           restoreError = retryErr?.message || err?.message || "Failed to restore History";
+          process.stderr.write(
+            `[probe-history-tempchat] WARNING: failed to restore Gemini History to ${initialHistory} for ${account.tag}: ${restoreError}\n`,
+          );
         }
       }
     }
