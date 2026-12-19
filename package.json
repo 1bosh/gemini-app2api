@@ -114,6 +114,8 @@
     "test:prerelease": "node scripts/run-parallel.mjs --prerelease",
     "test:prerelease:nodocker": "node scripts/run-parallel.mjs --prerelease --no-docker",
     "test:live": "node scripts/live-acceptance.mjs",
+    "probe:history-tempchat": "node scripts/probe-history-tempchat.mjs",
+    "probe:account-models": "node scripts/probe-account-models.mjs",
     "release:source": "node scripts/export-release.mjs",
     "preview:admin": "node test/browser/server.mjs",
     "login": "node bin/gemini-gateway login",
