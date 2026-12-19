@@ -22,7 +22,7 @@ function validateConfig({ clientId, scopes, refreshScopes, redirectHost, listenH
 }
 function classifyTokenFetchError(err, callerSignal, boundedSignal) {
   if (callerSignal?.aborted) {
-    return Object.assign(new Error('OAuth token exchange aborted'), { code: 'LOGIN_ABORTED' });
+    return Object.assign(new Error('OAuth token exchange aborted'), { name: 'AbortError', code: 'LOGIN_ABORTED' });
   }
   const msg = typeof err?.message === 'string' ? err.message : '';
   const causeCode = typeof err?.cause?.code === 'string' ? err.cause.code : typeof err?.code === 'string' ? err.code : '';

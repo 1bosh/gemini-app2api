@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { MODEL_SPECS, NATIVE_MODELS } from '../../src/openai-contract.mjs';
+import { MODEL_SPECS, NATIVE_MODELS, canonicalModel } from '../../src/openai-contract.mjs';
 import { DEFAULT_MCP_HOME_DIRNAME } from './auth.js';
 import {
   SAFE_GATEWAY_MODEL_RE,
@@ -73,12 +73,12 @@ const NATIVE_MODEL_PROFILES = Object.freeze({
     supportsPdf: true,
     supportsVideo: true,
   }),
-  'gemini-helium-low': Object.freeze({
-    displayName: 'Gemini Helium Low (App2API)',
-    description: 'Gemini App FAST mode (fixed low thinking, Free-tier safe)',
+  'gemini-auto': Object.freeze({
+    displayName: 'Gemini Auto (App2API)',
+    description: 'Gemini App temporary-chat Auto route (zero saved history, Free-tier safe)',
     provider: 'google',
-    maxTokens: MODEL_SPECS['gemini-helium-low']?.contextWindow || 128_000,
-    maxOutputTokens: MODEL_SPECS['gemini-helium-low']?.maxTokens || 16_384,
+    maxTokens: 128_000,
+    maxOutputTokens: MODEL_SPECS['gemini-auto']?.maxTokens || 8_192,
     supportsThinking: false,
     supportsImages: true,
     supportsPdf: true,
@@ -255,12 +255,6 @@ function buildModelEntry(modelId) {
 
 /** Build Antigravity `models` config block from live Gateway eligibility (`routableModels`)
  * or `/v1/models` fallback (`discoveredModels`).
- *
- * Important verified behavior (Phase 1 spike):
- * - When both `gemini-helium` and `gemini-helium-low` are advertised together, Antigravity's
- *   model resolver groups/resolves `gemini-helium` to `gemini-helium-low`. Therefore when
- *   `gemini-helium` is eligible (paid pool), omit `gemini-helium-low` from Antigravity's
- *   `models.list`; keep `gemini-helium-low` when `gemini-helium` is NOT eligible (Free-only pool).
  */
 export function buildAntigravityModelsConfig({
   routableModels = null,
@@ -276,11 +270,11 @@ export function buildAntigravityModelsConfig({
     );
   }
   const seen = new Set();
-  let candidateIds = [];
+  const candidateIds = [];
   for (const item of Array.isArray(rawSource) ? rawSource : []) {
-    const id = typeof item === 'string' ? item.trim() : '';
-    // `gemini-auto` is a standalone-extension-only alias and is not accepted on Gateway /v1/chat/completions.
-    if (!id || id === 'gemini-auto' || !SAFE_GATEWAY_MODEL_RE.test(id) || seen.has(id)) continue;
+    const trimmed = typeof item === 'string' ? item.trim() : '';
+    const id = trimmed ? canonicalModel(trimmed) : '';
+    if (!id || !SAFE_GATEWAY_MODEL_RE.test(id) || seen.has(id)) continue;
     seen.add(id);
     candidateIds.push(id);
   }
@@ -289,11 +283,6 @@ export function buildAntigravityModelsConfig({
       'No compatible models were discovered from the Gateway. Test the Gateway connection first.',
       'NO_ROUTABLE_GATEWAY_MODELS',
     );
-  }
-
-  // Avoid Antigravity effort-suffix grouping downgrading `gemini-helium` to `gemini-helium-low`.
-  if (candidateIds.includes('gemini-helium') && candidateIds.includes('gemini-helium-low')) {
-    candidateIds = candidateIds.filter((id) => id !== 'gemini-helium-low');
   }
 
   // Keep well-ordered native models first, then any additional gateway models, capped at 32.
@@ -311,14 +300,14 @@ export function buildAntigravityModelsConfig({
     'gemini-neon',
     'gemini-helium',
     'gemini-carbon',
-    'gemini-helium-low',
+    'gemini-auto',
     ordered[0],
   ]);
 
   const tiers = {
-    pro: [pickFirst(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', defaultModelId])],
-    flash: [pickFirst(['gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', defaultModelId])],
-    flashLite: [pickFirst(['gemini-flash-lite', 'gemini-helium-low', 'gemini-helium', defaultModelId])],
+    pro: [pickFirst(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto', defaultModelId])],
+    flash: [pickFirst(['gemini-helium', 'gemini-auto', 'gemini-flash-lite', defaultModelId])],
+    flashLite: [pickFirst(['gemini-flash-lite', 'gemini-auto', 'gemini-helium', defaultModelId])],
   };
 
   return {

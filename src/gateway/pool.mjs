@@ -28,7 +28,6 @@ export function defaultPreferTierOrderForModel(model) {
   const canonical = canonicalModel(model);
   if (
     canonical === "gemini-helium" ||
-    canonical === "gemini-helium-low" ||
     canonical === "gemini-flash-lite" ||
     canonical === "gemini-auto"
   ) {
@@ -332,9 +331,7 @@ export class AccountPool {
     if (!ready.length || !ready.some(a => isConfirmedFreeSubscription(a))) return null;
     if (ready.some(a => publishedModelRoutingAllowed(a, model))) return null;
     const err = fault("MODEL_REQUIRES_PAID_PLAN", 400);
-    // Only gemini-helium-low is accepted by /v1/*; gemini-auto is a standalone extension option and
-    // native tool modes keep their own supported-model lists.
-    err.publicMessage = `${model} is not available on Free-tier accounts; use gemini-helium-low (standalone extensions also offer gemini-auto; native tool modes keep their own supported models), or add a paid Google AI account.`;
+    err.publicMessage = `${model} is not available on Free-tier accounts; use gemini-auto (native tool modes keep their own supported models), or add a paid Google AI account.`;
     return err;
   }
   noAccountFault(model, eligibility = undefined) {

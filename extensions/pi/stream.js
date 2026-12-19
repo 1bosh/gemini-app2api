@@ -83,7 +83,7 @@ function formatFriendlyError(error, isAborted, modelId) {
     return `Native response failed verification: [NATIVE_PRECONDITION_REQUIRED]${upstreamMessage ? ` — ${upstreamMessage}` : ''}. Free Gemini accounts only support ${FREE_TIER_MODELS.join(' and ')} (switch to ${FREE_TIER_MODELS[0]} or run /login gemini-app; if new to Gemini, ensure Terms of Service are accepted at https://gemini.google.com).`;
   }
   if (code === 'MODEL_DOWNGRADE_REJECTED') {
-    const alt = modelId && modelId !== 'gemini-helium' && modelId !== 'gemini-helium-low'
+    const alt = modelId && modelId !== 'gemini-helium' && modelId !== 'gemini-auto'
       ? 'try gemini-helium, or '
       : '';
     return `Requested model (${modelId || 'selected model'}) was downgraded or is unavailable for this account [MODEL_DOWNGRADE_REJECTED]. Ensure Gemini History is enabled at https://myactivity.google.com/product/gemini (Google forces Auto when History is off), ${alt}switch to gemini-auto (works with History off and on Free accounts).`;

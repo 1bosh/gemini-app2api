@@ -725,6 +725,7 @@ export function createGateway({
       errorCode = null,
       toolCalls = 0,
       continued = false,
+      prefixCacheActive = false,
       nativeEvidence = null,
       nativeResponseRevisions = null,
       previousRequestId = null,
@@ -753,7 +754,7 @@ export function createGateway({
       description = describeRequest(canonical);
       if (publicRequest && canonical.model === 'gemini-neon' && !canonical.native_search && !canonical.native_youtube)
         diagnostic = nativeDiagnostic.claim(id);
-      const prefixCacheActive = publicRequest && !mcp && settings.prefixCacheEnabled === true;
+      prefixCacheActive = publicRequest && !mcp && settings.prefixCacheEnabled === true;
       const availableAccountIds = prefixCacheActive
         ? (grant?.reservation?.accountId
             ? new Set([grant.reservation.accountId])
@@ -989,6 +990,8 @@ export function createGateway({
         ...(previousRequestId ? { previousRequestId } : {}),
         toolCalls,
         continued,
+        prefixCacheStatus: continuationTurn?.status ?? (prefixCacheActive ? null : 'disabled'),
+        ...(continuationTurn?.bypassReason ? { prefixCacheBypassReason: continuationTurn.bypassReason } : {}),
         ...(prefixCacheCommitRejection ? { prefixCacheCommitRejection } : {}),
         sessionSource: identity.source,
         providerAttempts,

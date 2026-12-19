@@ -98,18 +98,18 @@ test('Antigravity routing manager enforces strict URL policy, model eligibility 
   assert.throws(() => validateAntigravityGatewayUrl('http://100.64.0.10:18989'), { code: 'ANTIGRAVITY_HTTPS_REQUIRED' });
   assert.throws(() => validateAntigravityGatewayUrl('http://user:pass@127.0.0.1:49688'), { code: 'INVALID_GATEWAY_URL' });
 
-  // 2. Model catalog projection: paid pool omits gemini-helium-low (Phase 1 dedupe), free pool keeps it, empty fails closed
+  // 2. Model catalog projection: canonicalizes legacy gemini-helium-low -> gemini-auto and deduplicates, empty fails closed
   const paidModels = buildAntigravityModelsConfig({ routableModels: ['gemini-neon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto'] });
   assert.equal(paidModels.defaultModelId, 'gemini-neon');
-  assert.deepEqual(paidModels.list.map((m) => m.modelId), ['gemini-neon', 'gemini-helium', 'gemini-flash-lite']);
+  assert.deepEqual(paidModels.list.map((m) => m.modelId), ['gemini-neon', 'gemini-helium', 'gemini-auto', 'gemini-flash-lite']);
   const neonEntry = paidModels.list.find((m) => m.modelId === 'gemini-neon');
   assert.equal(neonEntry.maxTokens, 256_000); assert.equal(neonEntry.maxOutputTokens, 16_384);
   assert.equal(Object.hasOwn(neonEntry, 'supportsThoughtCirculation'), false);
 
   const freeModels = buildAntigravityModelsConfig({ routableModels: ['gemini-helium-low', 'gemini-flash-lite', 'gemini-auto'] });
-  assert.equal(freeModels.defaultModelId, 'gemini-helium-low');
-  assert.deepEqual(freeModels.list.map((m) => m.modelId), ['gemini-helium-low', 'gemini-flash-lite']);
-  assert.deepEqual(freeModels.tiers.pro, ['gemini-helium-low']);
+  assert.equal(freeModels.defaultModelId, 'gemini-auto');
+  assert.deepEqual(freeModels.list.map((m) => m.modelId), ['gemini-auto', 'gemini-flash-lite']);
+  assert.deepEqual(freeModels.tiers.pro, ['gemini-auto']);
   assert.throws(() => buildAntigravityModelsConfig({ routableModels: [] }), { code: 'NO_ROUTABLE_GATEWAY_MODELS' });
 
   // Cap at 32 custom models
@@ -139,7 +139,7 @@ test('Antigravity routing manager enforces strict URL policy, model eligibility 
   assert.equal(enabledRes.restartRequired, true); assert.equal(enabledRes.status.enabled, true);
   assert.equal(enabledRes.status.managedByPlugin, true); assert.equal(enabledRes.status.externallyModified, false);
   assert.equal(enabledRes.status.defaultModelId, 'gemini-neon');
-  assert.deepEqual(enabledRes.status.modelIds, ['gemini-neon', 'gemini-helium']);
+  assert.deepEqual(enabledRes.status.modelIds, ['gemini-neon', 'gemini-helium', 'gemini-auto']);
   assert.equal(JSON.stringify(enabledRes).includes(secretKey), false, 'status must never leak gateway.apiKey');
 
   const writtenCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -221,7 +221,7 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
   const enabled = await handlers.callTool('gemini_account_ui_action', { action: 'enable_antigravity_routing', confirmed: true }, app);
   assert.equal(enabled.isError, undefined); assert.equal(enabled.structuredContent.antigravityRouting.supported, true);
   assert.equal(enabled.structuredContent.antigravityRouting.enabled, true); assert.equal(enabled.structuredContent.antigravityRouting.managedByPlugin, true);
-  assert.deepEqual(enabled.structuredContent.antigravityRouting.modelIds, ['gemini-neon', 'gemini-helium']);
+  assert.deepEqual(enabled.structuredContent.antigravityRouting.modelIds, ['gemini-neon', 'gemini-helium', 'gemini-auto']);
   assert.equal(JSON.stringify(enabled).includes(gwSecret), false);
 
   // 4. Switching MCP back to Direct Mode STILL allows Disable & Restore

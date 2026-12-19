@@ -72,7 +72,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
   return Object.freeze([
     {
       name: 'ask_gemini',
-      description: 'Ask Gemini (256k Neon/Carbon/Helium; 128k Helium Low, Flash Lite, or Auto) for review, long-context, PDF, or image analysis.',
+      description: 'Ask Gemini (256k Neon/Carbon/Helium; 128k Flash Lite or Auto) for review, long-context, PDF, or image analysis.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -90,15 +90,15 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             type: 'string',
             enum: [...models],
             description:
-              'Model ID (omit to use default): gemini-neon (256k), gemini-carbon (Pro/Ultra, 256k), gemini-helium (fast, 256k), gemini-helium-low (fast, 128k, fixed low thinking, ignores thinking_level), gemini-flash-lite (128k)' +
-              (models.includes('gemini-auto') ? ', gemini-auto (Free/dynamic).' : '.'),
+              'Model ID (omit to use default): gemini-neon (256k), gemini-carbon (Pro/Ultra, 256k), gemini-helium (fast, 256k), gemini-flash-lite (128k)' +
+              (models.includes('gemini-auto') ? ', gemini-auto (Free/dynamic, 128k, ignores thinking_level).' : '.'),
           },
           thinking_level: {
             oneOf: [
               { type: 'integer', minimum: 0, maximum: 2 },
               { type: 'string', enum: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'] },
             ],
-            description: 'Thinking depth: 0/off/minimal, 1/low, 2/medium/high (default: 2). Ignored by models without a thinking control (gemini-helium-low, gemini-auto).',
+            description: 'Thinking depth: 0/off/minimal, 1/low, 2/medium/high (default: 2). Ignored by models without a thinking control (gemini-auto).',
           },
           images: {
             type: 'array',

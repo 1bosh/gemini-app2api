@@ -412,7 +412,7 @@ export function detectTierPolicyDrift(tier, probeResults) {
   const drifts = [];
   for (const r of probeResults) {
     const model = r.requested?.model;
-    if (!model || !["gemini-neon", "gemini-carbon", "gemini-helium", "gemini-helium-low"].includes(model)) {
+    if (!model || !["gemini-neon", "gemini-carbon", "gemini-helium", "gemini-auto"].includes(model)) {
       continue;
     }
     const excluded = isModelExcludedForTier(model, tier);

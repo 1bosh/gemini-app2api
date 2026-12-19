@@ -81,17 +81,17 @@ test('model normalization, alias resolution, and Free-tier filtering work determ
   assert.equal(resolved.api, 'openai-completions');
   assert.equal(resolved.contextWindow, 256000);
 
-  assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, 'free').map((x) => x.id), ['gemini-helium-low', 'gemini-auto']);
-  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'pro' }).models.length, 6);
-  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'plus' }).models.length, 4);
-  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'free' }).models.length, 2);
+  assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, 'free').map((x) => x.id), ['gemini-auto']);
+  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'pro' }).models.length, 5);
+  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'plus' }).models.length, 3);
+  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'free' }).models.length, 1);
 });
 
 test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and listed for Pro, Ultra, or unknown tiers (hidden on Free and Plus)', () => {
   const manifestPath = path.resolve(import.meta.dirname, '..', 'extensions/openclaw/openclaw.plugin.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const catalog = manifest.modelCatalog.providers['gemini-app'].models;
-  assert.deepEqual(catalog.map((x) => x.id), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(catalog.map((x) => x.id), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
   assert.deepEqual(catalog.find((x) => x.id === 'gemini-carbon'), {
     id: 'gemini-carbon',
     name: 'Gemini Carbon',
@@ -128,7 +128,7 @@ test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and lis
   assert.equal(resolved.contextWindow, 256000);
   assert.equal(resolved.maxTokens, 16384);
 
-  const carbonIds = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto'];
+  const carbonIds = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto'];
   const plusIds = carbonIds.filter((id) => id !== 'gemini-neon' && id !== 'gemini-carbon');
   for (const tier of ['pro', 'ultra', 'ultra_neon', 'unknown', undefined]) {
     assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, tier).map((x) => x.id), carbonIds, `tier ${tier} keeps Neon and Carbon`);
@@ -136,7 +136,7 @@ test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and lis
   }
   assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, 'plus').map((x) => x.id), plusIds, 'tier plus hides Neon and Carbon');
   assert.deepEqual(buildOpenClawProviderConfig({ subscriptionTier: 'plus' }).models.map((x) => x.id), plusIds);
-  assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, 'free').map((x) => x.id), ['gemini-helium-low', 'gemini-auto']);
+  assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, 'free').map((x) => x.id), ['gemini-auto']);
   // Tier strings are not property lookups: prototype names behave like an unknown tier.
   for (const hostile of ['__proto__', 'constructor', 'prototype']) {
     assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, hostile).map((x) => x.id), carbonIds);
@@ -146,8 +146,9 @@ test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and lis
   createGeminiAppOpenClawPlugin().register({ registerProvider: (p) => providers.push(p), registerCommand: () => {} });
   assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-carbon' }), true);
   assert.equal(providers[0].isModernModelRef({ modelId: 'carbon' }), true);
-  // Helium Low is a published explicit-mode ID too, so it counts as a modern ref.
-  assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-helium-low' }), true);
+  // Helium Low now aliases to gemini-auto (temporaryChat), while explicit helium stays a modern ref.
+  assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-helium' }), true);
+  assert.equal(providers[0].isModernModelRef({ modelId: 'gemini-helium-low' }), false);
 });
 
 test('plugin register(api) registers gemini-app provider and /gemini-quota command', () => {
@@ -306,7 +307,7 @@ test('OAuth login supports local browser flow, remote VPS callback flow, scoped 
   assert.equal(localRes.profiles[0].credential.type, 'oauth');
   assert.equal(localRes.profiles[0].credential.access, 'tok_scoped_1');
   assert.equal(localRes.defaultModel, 'gemini-app/gemini-neon');
-  assert.equal(localRes.configPatch.models.providers['gemini-app'].models.length, 6);
+  assert.equal(localRes.configPatch.models.providers['gemini-app'].models.length, 5);
   // The end-of-login text follows the plan: Pro and Ultra mention Carbon, Plus does not.
   const loginNotes = (res) => res.notes[res.notes.length - 1];
   assert.equal(localRes.notes[0].includes('(AI Pro'), true);
@@ -334,7 +335,7 @@ test('OAuth login supports local browser flow, remote VPS callback flow, scoped 
   assert.equal(plusRes.defaultModel, 'gemini-app/gemini-helium');
   assert.equal(loginNotes(plusRes).includes('gemini-neon'), false);
   assert.equal(loginNotes(plusRes).includes('gemini-carbon'), false);
-  assert.equal(plusRes.configPatch.models.providers['gemini-app'].models.length, 4);
+  assert.equal(plusRes.configPatch.models.providers['gemini-app'].models.length, 3);
   const ultraProvider = buildGeminiAppOpenClawProvider({
     startLoopbackLogin: async () => ({
       authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=synthetic',
@@ -356,7 +357,7 @@ test('OAuth login supports local browser flow, remote VPS callback flow, scoped 
   });
   assert.equal(ultraRes.profiles[0].credential.subscriptionTier, 'ultra');
   assert.equal(loginNotes(ultraRes).includes('gemini-carbon (256k, Google AI Pro / Ultra)'), true);
-  assert.equal(ultraRes.configPatch.models.providers['gemini-app'].models.length, 6);
+  assert.equal(ultraRes.configPatch.models.providers['gemini-app'].models.length, 5);
 
   // Remote VPS flow (copy-paste localhost callback URL)
   const remoteRes = await provider.auth[0].run({

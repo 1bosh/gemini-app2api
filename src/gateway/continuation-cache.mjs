@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { fault } from "./oauth-client-defaults.mjs";
 import { MAX_CONTINUATION_BYTES, MAX_CONVERSATION_ID_LENGTH } from "./native-response-limits.mjs";
 import { parseBoundedJson, compileToolPolicy, isCompiledToolPolicy, getCompiledSerializedTools, formatCallerToolResult, buildToolInstruction } from "../tool-protocol.mjs";
-import { NATIVE_MODELS, PROMPT_MAX_BYTES, CANONICAL_BUILT, canonicalModel, buildToolTailReminder } from "../openai-contract.mjs";
+import { NATIVE_MODELS, MODEL_MODES, PROMPT_MAX_BYTES, CANONICAL_BUILT, canonicalModel, buildToolTailReminder, temporaryChatForMode } from "../openai-contract.mjs";
 import { RESPONSE_TOOL_IDENTITIES } from "../responses-tool-namespaces.mjs";
 
 export const DEFAULT_MAX_CONTINUATION_ENTRIES = 128;
@@ -11,8 +11,8 @@ export const MIN_CONTINUATION_ENTRIES = 1;
 export const MAX_CONTINUATION_ENTRIES = 1024;
 export const PREFIX_CACHE_MAX_ENTRIES_ENV = "GATEWAY_PREFIX_CACHE_MAX_ENTRIES";
 export const PREFIX_CACHE_MAX_PER_OWNER_ENV = "GATEWAY_PREFIX_CACHE_MAX_PER_OWNER";
-export const DEFAULT_CONTINUATION_IDLE_TTL_MS = 25 * 60 * 1000;
-export const DEFAULT_CONTINUATION_MAX_AGE_MS = 60 * 60 * 1000;
+export const DEFAULT_CONTINUATION_IDLE_TTL_MS = 60 * 60 * 1000;
+export const DEFAULT_CONTINUATION_MAX_AGE_MS = 180 * 60 * 1000;
 export const DEFAULT_MAX_TURNS_PER_CONVERSATION = 64;
 export const PREFIX_CACHE_BYPASS_REASONS = Object.freeze([
   "invalid_request",
@@ -154,7 +154,7 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   if (body.native_youtube) return makeIneligible("native_youtube");
   if (body.response_format) return makeIneligible("response_format");
   const resolvedModel = canonicalModel(body.model);
-  if (resolvedModel === "gemini-auto" || !NATIVE_MODELS.includes(resolvedModel)) return makeIneligible("unsupported_model");
+  if (!NATIVE_MODELS.includes(resolvedModel)) return makeIneligible("unsupported_model");
   if (!Array.isArray(body.messages) || body.messages.length === 0) return makeIneligible("invalid_request");
   const seenNormalizedCallIds = new Map();
   for (const msg of body.messages) {
@@ -194,6 +194,7 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   const identities = body[RESPONSE_TOOL_IDENTITIES];
   const policyHash = crypto.createHash("sha256").update(JSON.stringify({
     model: resolvedModel,
+    temporaryChat: temporaryChatForMode(resolvedModel === "gemini-auto" ? null : MODEL_MODES[resolvedModel]),
     thinkingLevel: body.thinking_level ?? null,
     parallelToolCalls: body.parallel_tool_calls ?? true,
     tools: serializedTools,

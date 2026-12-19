@@ -103,7 +103,7 @@ test('demo API actions are synthetic and never call fetch', async () => {
   const overview = await f.api('/overview');
   assert.equal(overview.mode, 'native-direct');
   assert.equal(overview.toolProtocol, 'prompt');
-  assert.deepEqual(overview.models, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite']);
+  assert.deepEqual(overview.models, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
   assert.ok(overview.accounts.every(a => a.quota.remainingPercent === null));
   assert.equal(calls, 0);
   await f.api('/accounts/acct_primary', { method: 'PATCH', data: { enabled: false } });
@@ -165,8 +165,9 @@ test('API errors preserve drafts and discard untrusted message payloads', async 
 test('playground has a single explicit call site, no startup or refresh generation', () => {
   assert.equal((source.match(/api\('\/playground'/g) || []).length, 1);
   assert.match(source, /confirmDialog\(L\('Send a model request\?/);
-  assert.match(source, /function playgroundThinkingLevel\(model\) \{ return model === 'gemini-helium-low' \? 1 : 2; \}/);
-  assert.match(source, /thinking_level: playgroundThinkingLevel\(model\)/);
+  assert.match(source, /function playgroundThinkingLevel\(model\) \{ return model === 'gemini-auto' \? null : 2; \}/);
+  assert.match(source, /thinkingLevel = playgroundThinkingLevel\(model\)/);
+  assert.match(source, /\.\.\.\(thinkingLevel !== null \? \{ thinking_level: thinkingLevel \} : \{\}\)/);
   assert.match(source, /if \(DEMO\) return demoApi\(path, method, data\)/);
   assert.match(source, /const demo = DEMO \? makeDemo\(\) : null/);
 });
@@ -1038,9 +1039,9 @@ test('Carbon is the fourth model: demo lists it, plan-gated on Free/Plus with it
   const f = fixture(true);
   f.S.overview = f.makeDemo();
   f.S.accounts = f.S.overview.accounts;
-  assert.deepEqual(plain(f.S.overview.models), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite']);
+  assert.deepEqual(plain(f.S.overview.models), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
   assert.deepEqual(Object.keys(f.S.overview.modelTelemetry.byModel), plain(f.S.overview.models));
-  assert.ok(f.S.overview.accounts[0].modelTelemetry['gemini-helium-low'].requests > 0, 'demo shows Helium Low telemetry');
+  assert.ok(f.S.overview.accounts[0].modelTelemetry['gemini-auto'].requests > 0, 'demo shows Auto telemetry');
   const [primary, secondary, reserve] = f.S.accounts;
   // Demo Pro and unknown accounts are not plan-excluded; Plus demo account is excluded from both Neon and Carbon.
   assert.equal(f.modelExcludedByPlan(primary, 'gemini-carbon'), false);
@@ -1063,7 +1064,7 @@ test('Carbon is the fourth model: demo lists it, plan-gated on Free/Plus with it
   f.S.lang = 'en';
   f.createdTexts.length = 0;
   f.accountModelChips(reserve);
-  for (const label of ['neon', 'carbon', 'helium', 'helium-low', 'lite']) assert.ok(f.createdTexts.includes(label), `chip ${label}`);
+  for (const label of ['neon', 'carbon', 'helium', 'lite', 'auto']) assert.ok(f.createdTexts.includes(label), `chip ${label}`);
   const hostile = ['__proto__', 'constructor', 'prototype'];
   f.S.overview.models = [...hostile, 'gemini-carbon'];
   f.createdTexts.length = 0;

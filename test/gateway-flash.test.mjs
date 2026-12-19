@@ -36,8 +36,8 @@ test('Hydrogen is an input alias only; both APIs and account verification use on
 });
 
 test('Neon=3/Carbon=8/Helium=1/Lite=6 with temporary gemini-argon alias; retired gemini-flash is rejected; defaults and numeric/effort controls stay explicit', async t => {
-  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', HELIUM, HELIUM_LOW, 'gemini-flash-lite']);
-  assert.deepEqual(MODEL_MODES, { 'gemini-neon': 3, 'gemini-carbon': 8, [HELIUM]: 1, [HELIUM_LOW]: 1, 'gemini-flash-lite': 6 });
+  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', HELIUM, 'gemini-auto', 'gemini-flash-lite']);
+  assert.deepEqual(MODEL_MODES, { 'gemini-neon': 3, 'gemini-carbon': 8, [HELIUM]: 1, 'gemini-flash-lite': 6 });
   assert.equal(normalizeChatRequest(input).thinking_level, 2);
   assert.equal(normalizeChatRequest({ messages: input.messages }).model, 'gemini-neon');
   assert.equal(normalizeChatRequest({ model: 'gemini-argon', messages: input.messages }).model, 'gemini-neon');
@@ -59,7 +59,8 @@ test('Neon=3/Carbon=8/Helium=1/Lite=6 with temporary gemini-argon alias; retired
   assert.throws(() => normalizeChatRequest({ ...input, model: 'gemini-flash-lite', native_search: true }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
   assert.throws(() => normalizeResponsesRequest({ model: 'gemini-carbon', input: 'Synthetic', native_search: true }), { code: 'UNSUPPORTED_NATIVE_SEARCH_MODE', status: 400 });
   assert.equal(normalizeResponsesRequest({ model: 'gemini-auto', input: 'Synthetic', native_search: true }).body.model, 'gemini-auto');
-  assert.throws(() => normalizeResponsesRequest({ model: 'gemini-auto', input: 'Synthetic', native_search: false }), { code: 'UNSUPPORTED_MODEL', status: 400 });
+  assert.equal(normalizeResponsesRequest({ model: 'gemini-auto', input: 'Synthetic', native_search: false }).body.model, 'gemini-auto');
+  assert.equal(normalizeResponsesRequest({ model: HELIUM_LOW, input: 'Synthetic' }).body.model, 'gemini-auto');
   for (const thinking of [0, 1, 2, 3, 4]) {
     const initial = buildConsumerToolInitial({ userText: 'Synthetic', modeCategory: 1, thinkingLevel: thinking });
     const request = only(only(only(initial, 1000).payload, 1001).payload, 1).payload;
@@ -90,9 +91,8 @@ test('all four Helium HTTP formats forward FAST and preserve requested/resolved 
   assert.equal(models.data.some(m => m.id === 'gemini-flash'), false);
   assert.equal(models.data.find(m => m.id === 'gemini-neon').context_window, 256000); // advisory client budget
   assert.equal(models.data.find(m => m.id === HELIUM).context_window, 256000); // advisory client budget
-  assert.equal(models.data.find(m => m.id === HELIUM_LOW).context_window, 128000); // lower free-tier safety budget
   assert.equal(models.data.find(m => m.id === 'gemini-carbon').context_window, 256000); // advisory client budget, same as Neon
-  assert.ok(models.data.filter(m => !['gemini-neon', 'gemini-carbon', HELIUM, HELIUM_LOW].includes(m.id)).every(m => !Object.hasOwn(m, 'context_window')));
+  assert.ok(models.data.filter(m => !['gemini-neon', 'gemini-carbon', HELIUM].includes(m.id)).every(m => !Object.hasOwn(m, 'context_window')));
   const before = (await (await f.admin('accounts')).json()).accounts[0];
   assert.equal(before.modelStates[HELIUM].state, 'unverified'); assert.equal(f.seen.length, 0);
   for (const api of ['chat', 'responses']) for (const stream of [false, true]) {

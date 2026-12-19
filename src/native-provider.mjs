@@ -388,7 +388,7 @@ export class NativeDirectProvider {
       messages = appendRecovery(messages);
     }
     const autoSearch = Boolean(body.native_search) && body.model === 'gemini-auto';
-    const isAutoModel = (this.allowAutoModel || autoSearch) && body.model === 'gemini-auto';
+    const isAutoModel = body.model === 'gemini-auto';
     const modeCategory = isAutoModel ? null : MODEL_MODES[body.model];
     const modeMatches = mode => isAutoModel
       ? (mode === null || (Number.isSafeInteger(mode) && mode >= 0 && mode <= 64))
@@ -409,8 +409,7 @@ export class NativeDirectProvider {
     context.signal?.addEventListener('abort', abort, { once: true });
     timer = setTimeout(() => stop(protocolError('NATIVE_TURN_TIMEOUT', 504)), timeoutMs);
     const bounded = promise => Promise.race([promise, deadline]);
-    // Attribution requirements are declared once in openai-contract (mode-1 Helium and its
-    // level-pinned gemini-helium-low variant share the same FAST attribution check).
+    // Attribution requirements are declared once in openai-contract.
     const requiredAttribution = requiresAttribution(body.model) ? ATTRIBUTION_TESTS[MODEL_ATTRIBUTION[body.model]] : null;
     let rawText = '', frames = 0, received = 0, observedMode = null, observedThinking = null;
     let modelComplete = false, modelCompleteAt = null, lastTextProgressAt = null, lastGenerationProgressAt = null, ended = false, grpc = null, httpStatus = null, downgrade = false, phase = 'auth';

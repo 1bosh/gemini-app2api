@@ -63,8 +63,8 @@ export function modelRoutingAllowed(account, model) {
   return true;
 }
 // Published chat/Responses model eligibility. Confirmed Free accounts never route the published
-// gemini-helium ID (thinking level 2, 256k) even with a verified FAST record: Free Helium is
-// gemini-helium-low (fixed level 1). Media generation reuses the 'gemini-helium' routing key
+// gemini-helium ID (thinking level 2, 256k) even with a verified FAST record: Free accounts use
+// gemini-auto. Media generation reuses the 'gemini-helium' routing key
 // purely as a tier-routing profile (Free is a valid media target), so media callers use
 // modelRoutingAllowed through the pool routing key and never pass a published model.
 export function publishedModelRoutingAllowed(account, model) {
@@ -90,8 +90,7 @@ export function isProviderRejection(error) {
   );
 }
 export function modelState(account, model) {
-  // One verification record per wire identity: gemini-helium-low is the same mode-1 Helium request,
-  // so it shares gemini-helium's record. A legacy FAST snapshot stays accepted until the first
+  // One verification record per wire identity. A legacy FAST snapshot stays accepted until the first
   // canonical Helium result.
   const key = providerStateKey(model);
   const value = account.providerStates?.[key] ?? (key === 'gemini-helium' ? account.providerStates?.['gemini-hydrogen'] : undefined);

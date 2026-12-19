@@ -11,6 +11,8 @@ import {
   ContinuationCache,
   buildContinuationPlan,
   PREFIX_CACHE_BYPASS_REASONS,
+  DEFAULT_CONTINUATION_IDLE_TTL_MS,
+  DEFAULT_CONTINUATION_MAX_AGE_MS,
   DEFAULT_MAX_CONTINUATION_ENTRIES,
   DEFAULT_MAX_CONTINUATION_PER_OWNER,
   MAX_CONTINUATION_ENTRIES,
@@ -560,7 +562,7 @@ test("fail-closed non-commit on suppressed early-stop / convId mismatch, bypasse
     [{ model: "gemini-neon", native_search: true, messages: [{ role: "user", content: "q" }] }, "native_search"],
     [{ model: "gemini-neon", native_youtube: true, messages: [{ role: "user", content: "q" }] }, "native_youtube"],
     [{ model: "gemini-neon", response_format: { type: "json_object" }, messages: [{ role: "user", content: "q" }] }, "response_format"],
-    [{ model: "gemini-auto", messages: [{ role: "user", content: "q" }] }, "unsupported_model"],
+    [{ model: "gemini-unknown", messages: [{ role: "user", content: "q" }] }, "unsupported_model"],
     [{ model: "gemini-neon", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }] }, "media"],
     [{ model: "gemini-neon", messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }] }, "trailing_assistant"],
     [{
@@ -2300,4 +2302,115 @@ test("Admin /admin/api/prefix-cache inspect & manual clear: per-account isolatio
   assert.equal(inFlightRes.headers.get("x-gemini-prefix-cache"), "hit");
   const afterSnap = await (await f.admin("prefix-cache")).json();
   assert.equal(afterSnap.entries, 0);
+});
+
+test("gemini-auto (and aliased gemini-helium-low) supports 1014 prefix cache seed -> hit, temporaryChat policyHash isolation, TTL defaults, and requests[] prefixCacheStatus/prefixCacheBypassReason metadata", async (t) => {
+  assert.equal(DEFAULT_CONTINUATION_IDLE_TTL_MS, 60 * 60 * 1000);
+  assert.equal(DEFAULT_CONTINUATION_MAX_AGE_MS, 180 * 60 * 1000);
+
+  const f = await fixture({ accountCount: 1 });
+  t.after(f.close);
+  f.store.updateSettings({ prefixCacheEnabled: true });
+
+  const calls = [];
+  f.app.provider.openTurn = (_token, opts) => {
+    const idx = calls.length + 1;
+    calls.push({
+      temporaryChat: opts.temporaryChat,
+      smartModelSelection: opts.smartModelSelection === true,
+      modeCategory: opts.modeCategory,
+      thinkingLevel: opts.thinkingLevel,
+      hasContinuation: Buffer.isBuffer(opts.continuation),
+      wireText: opts.messages[0].content,
+    });
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          yield { type: "frame", bytes: contFrame("c_auto_1", `tok_auto_${idx}`) };
+          yield { type: "frame", bytes: responseFrame(`Auto reply #${idx}`, { convId: "c_auto_1", mode: 6, thinking: 1, attribution: null }) };
+          yield { type: "end", httpStatus: 200, grpcStatus: 0 };
+        },
+      },
+      cancel() {},
+    };
+  };
+
+  const sys = "Auto prefix ledger: " + "X".repeat(3000);
+  // Turn 1: gemini-auto seed
+  const r1 = await sendChat(f, {
+    model: "gemini-auto",
+    messages: [{ role: "system", content: sys }, { role: "user", content: "Auto Q1" }],
+  });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get("x-gemini-prefix-cache"), "seed");
+  assert.equal((await r1.json()).model, "gemini-auto");
+  assert.equal(calls[0].temporaryChat, true);
+  assert.equal(calls[0].smartModelSelection, true);
+  assert.equal(calls[0].modeCategory, null);
+  assert.equal(calls[0].thinkingLevel, null);
+  assert.equal(calls[0].hasContinuation, false);
+  assert.equal(f.app.overview().requests[0].prefixCacheStatus, "seed");
+  assert.equal(f.app.overview().requests[0].prefixCacheBypassReason, undefined);
+
+  // Turn 2: gemini-helium-low alias hits the same gemini-auto 1014 cursor (delta only)
+  const r2 = await sendChat(f, {
+    model: "gemini-helium-low",
+    messages: [
+      { role: "system", content: sys },
+      { role: "user", content: "Auto Q1" },
+      { role: "assistant", content: "Auto reply #1" },
+      { role: "user", content: "Auto Q2" },
+    ],
+  });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get("x-gemini-prefix-cache"), "hit");
+  const j2 = await r2.json();
+  assert.equal(j2.model, "gemini-auto");
+  assert.ok(j2.usage.prompt_tokens_details?.cached_tokens > 600);
+  assert.equal(calls[1].temporaryChat, true);
+  assert.equal(calls[1].hasContinuation, true);
+  assert.ok(!calls[1].wireText.includes(sys));
+  assert.ok(calls[1].wireText.includes("Auto Q2"));
+  assert.equal(f.app.overview().requests[0].prefixCacheStatus, "hit");
+  assert.equal(f.app.overview().requests[0].prefixCacheBypassReason, undefined);
+
+  // Turn 3: switching to gemini-flash-lite (temporaryChat: true, mode 6) does NOT collide on policyHash (model differs -> miss, no delta)
+  const r3 = await sendChat(f, {
+    model: "gemini-flash-lite",
+    messages: [
+      { role: "system", content: sys },
+      { role: "user", content: "Auto Q1" },
+      { role: "assistant", content: "Auto reply #1" },
+      { role: "user", content: "Auto Q2" },
+      { role: "assistant", content: "Auto reply #2" },
+      { role: "user", content: "Lite Q3" },
+    ],
+  });
+  assert.equal(r3.status, 200);
+  assert.equal(r3.headers.get("x-gemini-prefix-cache"), "miss");
+  assert.equal(calls[2].hasContinuation, false);
+  assert.equal(f.app.overview().requests[0].prefixCacheStatus, "miss");
+
+  // Turn 4: bypass records prefixCacheStatus='bypass' and prefixCacheBypassReason
+  const r4 = await sendChat(f, {
+    model: "gemini-auto",
+    messages: [
+      { role: "user", content: "Bypass user" },
+      { role: "assistant", content: "Trailing assistant" },
+    ],
+  });
+  assert.equal(r4.status, 200);
+  assert.equal(r4.headers.get("x-gemini-prefix-cache"), "bypass");
+  assert.equal(f.app.overview().requests[0].prefixCacheStatus, "bypass");
+  assert.equal(f.app.overview().requests[0].prefixCacheBypassReason, "trailing_assistant");
+
+  // Turn 5: disabled prefix cache records prefixCacheStatus='disabled'
+  await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: false } });
+  const r5 = await sendChat(f, {
+    model: "gemini-auto",
+    messages: [{ role: "user", content: "Disabled turn" }],
+  });
+  assert.equal(r5.status, 200);
+  assert.equal(f.app.overview().requests[0].prefixCacheStatus, "disabled");
+  assert.equal(f.app.overview().requests[0].prefixCacheBypassReason, undefined);
 });

@@ -113,10 +113,10 @@ Usage:
   gemini-app --help                        Show this help
 
 Options for \`ask\`:
-  -m, --model <id>         gemini-neon (default), gemini-carbon (Pro/Ultra), gemini-helium, gemini-helium-low, gemini-flash-lite, gemini-auto
+  -m, --model <id>         gemini-neon (default), gemini-carbon (Pro/Ultra), gemini-helium, gemini-flash-lite, gemini-auto
   -s, --system <text>      System instructions
       --system-file <path> Read system instructions from a local file (max 512 KiB)
-  -t, --thinking <level>   0..2 or off|none|minimal|low|medium|high|xhigh (default: 2; ignored by gemini-helium-low and gemini-auto)
+  -t, --thinking <level>   0..2 or off|none|minimal|low|medium|high|xhigh (default: 2; ignored by gemini-auto)
   -f, --file <path>        Attach local UTF-8 text file(s) to prompt (repeatable, max 16)
   -i, --image <path|url>   Attach local PNG/JPEG/WebP/GIF image or data: URL (repeatable, max 16)
       --pdf <path|url>     Attach local PDF file or data:application/pdf;base64,... URL (repeatable, max 16; alias: --document)

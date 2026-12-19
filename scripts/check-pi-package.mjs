@@ -202,7 +202,7 @@ export async function verifyPiPackageStaging({
         '});',
         'assert.equal(providers.length, 1);',
         'assert.equal(providers[0].id, "gemini-app");',
-        'assert.equal(providers[0].models.length, 6);',
+        'assert.equal(providers[0].models.length, 5);',
         'assert.deepEqual(commands.map((c) => c.name), ["gemini-quota", "gemini-thoughts", "gemini-history"]);',
         'assert.equal(typeof commands.find(c => c.name === "gemini-history").spec.handler, "function");',
       ].join('\n');
