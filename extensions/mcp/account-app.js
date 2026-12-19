@@ -279,9 +279,9 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': '视频与 GIF 生成（Veo）',
   }),
   featureVideoDesc: Object.freeze({
-    en: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio or animated GIFs (non-temporary chat with best-effort cleanup).',
-    'zh-HK': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 含音訊 MP4 影片或動態 GIF（需非暫時對話輪詢，完成後會盡力自動清理）。',
-    'zh-CN': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 带音频 MP4 视频或动态 GIF（需非临时对话轮询，完成后尽力自动清理）。',
+    en: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio or animated GIFs (temporary chat; works even when History is off).',
+    'zh-HK': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 含音訊 MP4 影片或動態 GIF（暫時對話模式，即使關閉對話記錄亦可使用）。',
+    'zh-CN': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 带音频 MP4 视频或动态 GIF（临时对话模式，即使关闭对话记录也可使用）。',
   }),
   featureSearchLabel: Object.freeze({
     en: 'Google Search',
@@ -723,15 +723,35 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '尚未查詢記錄設定，面板不會自動查詢。',
     'zh-CN': '尚未查询历史记录设置，面板不会自动查询。',
   }),
-  historyOffWarning: Object.freeze({
-    en: 'Gemini History is OFF on this account. Google forces Auto model selection while History is off — explicit models (Neon, Helium, Carbon) and YouTube summary will fail until turned on at Google Gemini Activity.',
-    'zh-HK': '此帳戶的 Gemini 記錄已關閉。Google 會強制使用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，需先前往 Google Gemini 活動記錄開啟。',
-    'zh-CN': '此账号的 Gemini 历史记录已关闭。Google 会强制使用 Auto 模型，明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将失败，需先前往 Google Gemini 活动记录开启。',
+  historyOffTitle: Object.freeze({
+    en: 'Gemini History is turned off',
+    'zh-HK': 'Gemini 記錄已關閉',
+    'zh-CN': 'Gemini 历史记录已关闭',
   }),
-  historyCheckBtn: Object.freeze({
-    en: 'Check history setting',
-    'zh-HK': '查詢記錄設定',
-    'zh-CN': '查询历史记录设置',
+  historyOffWarning: Object.freeze({
+    en: 'Google forces Auto model selection while Gemini History is off — explicit models (Neon, Helium, Carbon) and YouTube summary will fail until you turn History on at Google Gemini Activity.',
+    'zh-HK': '關閉 Gemini 記錄時，Google 會強制使用 Auto 模型，導致明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要失敗。請前往 Google Gemini 活動記錄開啟。',
+    'zh-CN': '关闭 Gemini 历史记录时，Google 会强制使用 Auto 模型，导致明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要失败。请前往 Google Gemini 活动记录开启。',
+  }),
+  privacyRecheckBtn: Object.freeze({
+    en: 'Re-check',
+    'zh-HK': '重新檢查',
+    'zh-CN': '重新检查',
+  }),
+  memoryOnTitle: Object.freeze({
+    en: 'Gemini Memory is ON (strongly recommended to turn off)',
+    'zh-HK': 'Gemini 記憶已開啟（強烈建議關閉）',
+    'zh-CN': 'Gemini 记忆已开启（强烈建议关闭）',
+  }),
+  memoryOnWarning: Object.freeze({
+    en: 'Gemini Memory (Settings → Personal Intelligence → Memory) learns from chats on this Google account and can contaminate all other conversations. Turn it off for API/coding use — existing chats are not deleted and explicit models continue working.',
+    'zh-HK': 'Gemini 記憶（設定 → 個人化智能 → 記憶）會從此 Google 帳戶上的對話學習並污染其他所有對話。強烈建議在 API 與程式用途關閉；關閉不會刪除現有對話，明確模型亦可繼續正常運作。',
+    'zh-CN': 'Gemini 记忆（设置 → 个性化智能 → 记忆）会从此 Google 账号上的对话学习并污染其他所有对话。强烈建议在 API 与编程用途关闭；关闭不会删除现有对话，明确模型也可继续正常运行。',
+  }),
+  memoryTurnOffBtn: Object.freeze({
+    en: 'Turn off Memory',
+    'zh-HK': '一鍵關閉記憶',
+    'zh-CN': '一键关闭记忆',
   }),
   historyOpenActivityBtn: Object.freeze({
     en: 'Open Google Gemini Activity',
@@ -1415,6 +1435,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     quotaRows: [],
     quotaError: null,
     history: { checked: false, enabled: null, checkedAt: null },
+    memory: { checked: false, enabled: null, checkedAt: null },
     pendingLogin: null,
     features: null,
     acceptTerms: false,
@@ -1431,6 +1452,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       terms: false,
     },
   };
+
+  let autoPrivacyCheckedKey = null;
 
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -1786,8 +1809,20 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         enabled: typeof data.history.enabled === 'boolean' ? data.history.enabled : null,
         checkedAt: typeof data.history.checkedAt === 'string' && data.history.checkedAt ? data.history.checkedAt : null,
       };
-    } else if (data.connectionMode === 'gateway') {
+    } else if (data.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
       state.history = { checked: false, enabled: null, checkedAt: null };
+    }
+    if (data.memory && typeof data.memory === 'object') {
+      state.memory = {
+        checked: data.memory.checked === true,
+        enabled: typeof data.memory.enabled === 'boolean' ? data.memory.enabled : null,
+        checkedAt: typeof data.memory.checkedAt === 'string' && data.memory.checkedAt ? data.memory.checkedAt : null,
+      };
+    } else if (data.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
+      state.memory = { checked: false, enabled: null, checkedAt: null };
+    }
+    if (state.connectionMode === 'gateway' || !state.signedIn || epochChanged) {
+      autoPrivacyCheckedKey = null;
     }
     if (data.quotaIncluded === true) {
       state.quotaRows = Array.isArray(data.quotaRows) ? sortQuotaRows(data.quotaRows) : [];
@@ -1862,6 +1897,18 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const accountChanged = state.signedIn && (!wasSignedIn || epochChanged);
     if (wasPending && accountChanged && !state.quotaRows.length) {
       callTool('gemini_account_ui_action', { action: 'refresh_quota' }, { silent: true }).catch(() => {});
+    }
+    if (
+      state.connectionMode === 'direct' &&
+      state.signedIn &&
+      !nextPending &&
+      (!state.history.checked || !state.memory.checked)
+    ) {
+      const checkKey = (state.serverInstanceId || '') + ':' + String(state.accountEpoch);
+      if (autoPrivacyCheckedKey !== checkKey) {
+        autoPrivacyCheckedKey = checkKey;
+        callTool('gemini_account_ui_action', { action: 'check_privacy' }, { silent: true }).catch(() => {});
+      }
     }
   }
 
@@ -2130,9 +2177,24 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     });
   }
 
-  async function onCheckHistory() {
+  async function onCheckPrivacy() {
     if (state.busy || !state.signedIn) return;
-    await callTool('gemini_account_ui_action', { action: 'check_history' });
+    await callTool('gemini_account_ui_action', { action: 'check_privacy' });
+  }
+
+  async function onTurnOffMemory() {
+    if (state.busy || !state.signedIn) return;
+    await callTool(
+      'gemini_account_ui_action',
+      {
+        action: 'set_memory',
+        enabled: false,
+        confirmed: true,
+        expected_account_epoch: state.accountEpoch,
+        ...(state.serverInstanceId ? { expected_server_instance_id: state.serverInstanceId } : {}),
+      },
+      { timeoutMs: TERMS_RPC_TIMEOUT_MS },
+    );
   }
 
   async function openHistoryActivityLink() {
@@ -2245,67 +2307,68 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     );
   }
 
-  function renderHistoryStatusPill() {
+  // Direct OAuth mode only: silently checks History + Memory and only renders
+  // actionable warning cards when History is OFF or Memory is ON.
+  // Gateway mode renders no warning cards here at all.
+  function renderDirectPrivacyAlerts() {
+    if (state.connectionMode === 'gateway' || !state.signedIn) return [];
+    const cards = [];
     const h = state.history || { checked: false, enabled: null, checkedAt: null };
-    if (!h.checked) {
-      return el('span', { class: 'pill muted', 'data-role': 'history-status', 'data-history-state': 'unchecked' }, t('historyLabelNotChecked'));
+    const m = state.memory || { checked: false, enabled: null, checkedAt: null };
+    if (h.checked && h.enabled === false) {
+      cards.push(
+        el('div', { class: 'card', 'data-role': 'history-off-card' },
+          el('div', { class: 'section-head' },
+            el('span', { class: 'section-title' }, t('historyOffTitle')),
+            el('span', { class: 'pill warn', 'data-role': 'history-status', 'data-history-state': 'off' }, t('historyLabelOff')),
+          ),
+          el('div', { class: 'history-confirm', 'data-role': 'history-off-warning' }, t('historyOffWarning')),
+          el('div', { class: 'btn-row' },
+            el('button', {
+              type: 'button',
+              class: 'primary sm',
+              'data-role': 'history-activity-btn',
+              onclick: openHistoryActivityLink,
+            }, t('historyOpenActivityBtn')),
+            el('button', {
+              type: 'button',
+              class: 'sm',
+              'data-role': 'privacy-recheck-btn',
+              disabled: state.busy,
+              onclick: onCheckPrivacy,
+            }, t('privacyRecheckBtn')),
+          ),
+        ),
+      );
     }
-    if (h.enabled === true) {
-      return el('span', { class: 'pill ok', 'data-role': 'history-status', 'data-history-state': 'on' }, t('historyLabelOn'));
+    if (m.checked && m.enabled === true) {
+      cards.push(
+        el('div', { class: 'card', 'data-role': 'memory-on-card' },
+          el('div', { class: 'section-head' },
+            el('span', { class: 'section-title' }, t('memoryOnTitle')),
+            el('span', { class: 'pill warn', 'data-role': 'memory-status', 'data-memory-state': 'on' }, 'ON'),
+          ),
+          el('div', { class: 'history-confirm', 'data-role': 'memory-on-warning' }, t('memoryOnWarning')),
+          el('div', { class: 'btn-row' },
+            el('button', {
+              type: 'button',
+              class: 'danger sm',
+              'data-role': 'memory-turn-off-btn',
+              disabled: state.busy,
+              onclick: onTurnOffMemory,
+            }, t('memoryTurnOffBtn')),
+            el('button', {
+              type: 'button',
+              class: 'sm',
+              'data-role': 'privacy-recheck-btn',
+              disabled: state.busy,
+              onclick: onCheckPrivacy,
+            }, t('privacyRecheckBtn')),
+          ),
+        ),
+      );
     }
-    if (h.enabled === false) {
-      return el('span', { class: 'pill warn', 'data-role': 'history-status', 'data-history-state': 'off' }, t('historyLabelOff'));
-    }
-    return el('span', { class: 'pill warn', 'data-role': 'history-status', 'data-history-state': 'unknown' }, t('historyLabelUnknown'));
-  }
-
-  // Trilingual privacy disclosure + read-only Direct OAuth Gemini History diagnostic.
-  function renderPrivacyCard(isGatewayMode) {
-    const head = el('div', { class: 'section-head' },
-      el('span', { class: 'section-title' }, t('privacyCardTitle')),
-      isGatewayMode ? null : renderHistoryStatusPill(),
-    );
-    const notice = el('div', { class: 'history-notice', 'data-role': 'history-notice' },
-      el('strong', null, t(isGatewayMode ? 'historyGatewayHeadline' : 'privacyNoticeHeadline')),
-      el('div', { class: 'history-note' }, t(isGatewayMode ? 'historyGatewayBody' : 'privacyNoticeBody')),
-      el('div', { class: 'history-note' }, t('privacyNoticeFoot')),
-    );
-
-    const actions = [];
-    let statusLine = null;
-    let offWarning = null;
-    if (!isGatewayMode) {
-      const h = state.history || { checked: false, enabled: null, checkedAt: null };
-      if (state.signedIn) {
-        statusLine = el('div', { class: 'subtitle', 'data-role': 'history-status-line' },
-          h.checkedAt ? t('historyLastChecked', { time: h.checkedAt }) : t('historyStatusNotChecked'),
-        );
-        if (h.checked && h.enabled === false) {
-          offWarning = el('div', { class: 'history-confirm', 'data-role': 'history-off-warning' }, t('historyOffWarning'));
-        }
-      }
-      actions.push(el('button', {
-        type: 'button',
-        class: 'sm',
-        'data-role': 'history-check-btn',
-        disabled: state.busy || !state.signedIn,
-        onclick: onCheckHistory,
-      }, t('historyCheckBtn')));
-    }
-    actions.push(el('button', {
-      type: 'button',
-      class: 'sm',
-      'data-role': 'history-activity-btn',
-      onclick: openHistoryActivityLink,
-    }, t('historyOpenActivityBtn')));
-
-    return el('div', { class: 'card', 'data-role': 'privacy-card' },
-      head,
-      notice,
-      offWarning,
-      statusLine,
-      el('div', { class: 'btn-row' }, ...actions),
-    );
+    return cards;
   }
 
   function sameGatewayOrigin(a, b) {
@@ -2904,7 +2967,11 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
 
     root.appendChild(renderConnectionModeBar(state.busy || isPending || Boolean(state.features && state.features.corrupt)));
-    root.appendChild(renderPrivacyCard(isGatewayMode));
+    if (!isGatewayMode && !isPending && state.signedIn) {
+      for (const alertCard of renderDirectPrivacyAlerts()) {
+        root.appendChild(alertCard);
+      }
+    }
 
     if (isGatewayMode) {
       root.appendChild(renderGatewayConfigCard());

@@ -18,7 +18,7 @@ for (const lang of ['en', 'zh-HK', 'zh-CN']) test('History check is read-only an
     await page.locator('[data-account-card="acc-0"] [data-action="open-drawer"]').click();
     const panel = page.locator('#account-drawer [data-history="acc-0"]');
     await expect(panel.locator('[data-action="toggle-history"]')).toHaveCount(0);
-    await expect(page.locator('#disable-all-history, [data-action="toggle-memory"], [data-action="check-privacy"]')).toHaveCount(0);
+    await expect(page.locator('#disable-all-history, [data-action="check-privacy"]')).toHaveCount(0);
     expect(reads).toBe(0);
     await panel.locator('[data-action="check-history"]').click();
     if (lang === 'en') {
@@ -212,5 +212,38 @@ test('confirmed Free subscription clears stale pre-Free Neon access badge on car
     await expect(card.locator('[data-model-chip="gemini-helium"]')).toHaveClass(/unavailable/);
     await expect(card.locator('[data-model-chip="gemini-helium"]')).toHaveAttribute('data-plan-excluded', 'true');
     await expect(card.locator('[data-model-chip="gemini-helium-low"]')).not.toHaveClass(/unavailable/);
+  } finally { await f.close(); }
+});
+
+test('Admin Memory panel strongly recommends turning off Memory and supports one-click bulk disable and drawer toggle', async ({ page }) => {
+  const mem = new Map([['acc-0', true], ['acc-1', false]]);
+  const updates = [];
+  const f = await fixture({
+    adminPassword: '',
+    accountCount: 2,
+    historyFetch: async () => true,
+    memoryFetch: async id => mem.get(id),
+    memoryUpdate: async (id, enabled) => { updates.push([id, enabled]); mem.set(id, enabled); },
+  });
+  f.app.accounts.getValidAccessToken = async id => id;
+  try {
+    await page.goto(f.base + '/admin/#accounts');
+    await page.locator('#refresh-account-status').click();
+    await expect(page.locator('#memory-panel')).toHaveAttribute('data-memory-risk', 'on');
+    await expect(page.locator('[data-status-strip="acc-0"] .memory-chip')).toHaveAttribute('data-memory-state', 'on');
+    await expect(page.locator('[data-status-strip="acc-1"] .memory-chip')).toHaveAttribute('data-memory-state', 'off');
+    await page.locator('#disable-all-memory').click();
+    await page.locator('#action-dialog button.danger').first().click();
+    await expect(page.locator('#memory-panel')).toHaveAttribute('data-memory-risk', 'clear');
+    await expect(page.locator('[data-status-strip="acc-0"] .memory-chip')).toHaveAttribute('data-memory-state', 'off');
+    expect(updates).toEqual([['acc-0', false]]);
+
+    await page.locator('[data-account-card="acc-0"] [data-action="open-drawer"]').click();
+    const mSection = page.locator('#account-drawer [data-memory="acc-0"]');
+    await expect(mSection.locator('[data-memory-status]')).toHaveText('Off');
+    await mSection.locator('[data-action="toggle-memory"]').click();
+    await page.locator('#action-dialog button.danger').first().click();
+    await expect(mSection.locator('[data-memory-status]')).toHaveText('On');
+    expect(updates).toEqual([['acc-0', false], ['acc-0', true]]);
   } finally { await f.close(); }
 });

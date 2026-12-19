@@ -2,7 +2,7 @@ import { acceptGoogleMainTerms, termsFailureCode, safeTerms, safeTermsEvidence }
 import { fetchGoogleUsageInfo } from "./quota-transport.mjs";
 import { decodeUsageInfo, safeQuota, quotaFailureCode, mergeQuotaObservation } from "./quota.mjs";
 import {
-  fetchGoogleHistory, fetchGoogleSubscription,
+  fetchGoogleHistory, fetchGoogleMemory, updateGoogleMemory, fetchGoogleSubscription,
 } from "./subscription-transport.mjs";
 import { decodeSubscription, safeSubscription, subscriptionFailureCode } from "./subscription.mjs";
 import crypto from "node:crypto";
@@ -27,6 +27,7 @@ export class Accounts {
   #quotaEntries = new Map();
   #subscriptionEntries = new Map();
   #historyChecks = new WeakMap();
+  #memoryChecks = new WeakMap();
   constructor(
     store,
     {
@@ -39,6 +40,8 @@ export class Accounts {
       quotaFetch = fetchGoogleUsageInfo,
       subscriptionFetch = fetchGoogleSubscription,
       historyFetch = fetchGoogleHistory,
+      memoryFetch = fetchGoogleMemory,
+      memoryUpdate = updateGoogleMemory,
       termsAccept = acceptGoogleMainTerms,
       termsTimeoutMs = 35000,
       refreshRetryDelayMs = 150,
@@ -56,6 +59,8 @@ export class Accounts {
     this.quotaFetch = quotaFetch;
     this.subscriptionFetch = subscriptionFetch;
     this.historyFetch = historyFetch;
+    this.memoryFetch = memoryFetch;
+    this.memoryUpdate = memoryUpdate;
     this.subscriptionPending = new Map();
     this.subscriptionAttempts = new Map();
     this.subscriptionControllers = new Map();
@@ -710,6 +715,75 @@ export class Accounts {
       if (!valid()) throw cancelled();
       if (error?.status === 504) throw fault('HISTORY_CHECK_TIMEOUT', 504);
       throw fault('HISTORY_CHECK_FAILED', error?.status === 429 ? 429 : 502);
+    } finally {
+      check.busy = false;
+    }
+  }
+  // Read-only check for enable_personal_context_gemini (field 78, Gemini App Memory switch).
+  async checkMemory(id, { signal } = {}) {
+    const account = this.record(id);
+    if (!account.enabled) throw fault('ACCOUNT_DISABLED', 409);
+    if (!account.refreshToken || account.status === 'auth_error') throw fault('ACCOUNT_LOGIN_REQUIRED', 401);
+    const deadline = AbortSignal.timeout(15000);
+    const stop = AbortSignal.any([this.shutdownController.signal, deadline, ...(signal ? [signal] : [])]);
+    const cancelled = () => deadline.aborted ? fault('MEMORY_CHECK_TIMEOUT', 504) : fault('MEMORY_CHECK_CANCELLED', 499);
+    const valid = () => !stop.aborted && account.enabled && this.store.data.accounts.includes(account);
+    if (!valid()) throw cancelled();
+    const previous = this.#memoryChecks.get(account);
+    if (previous?.busy) throw fault('PREFERENCE_BUSY', 409);
+    const now = this.now();
+    if (now - (previous?.last ?? -Infinity) < 30000) throw fault('MEMORY_CHECK_THROTTLED', 429);
+    const check = { busy: true, last: now };
+    this.#memoryChecks.set(account, check);
+    const bounded = task => this.#raceShutdown(this.#trackBackground(task), cancelled, stop);
+    try {
+      const token = await this.#raceShutdown(this.getValidAccessToken(id), cancelled, stop);
+      if (!valid()) throw cancelled();
+      const enabled = await bounded(this.memoryFetch(token, { signal: stop }));
+      if (!valid()) throw cancelled();
+      return { enabled: typeof enabled === 'boolean' ? enabled : null, checkedAt: new Date(this.now()).toISOString() };
+    } catch (error) {
+      if (!valid()) throw cancelled();
+      if (error?.status === 504) throw fault('MEMORY_CHECK_TIMEOUT', 504);
+      throw fault('MEMORY_CHECK_FAILED', error?.status === 429 ? 429 : 502);
+    } finally {
+      check.busy = false;
+    }
+  }
+  // Explicit confirmed write + read-back verification for enable_personal_context_gemini (field 78).
+  async updateMemory(id, { enabled, confirmed, signal, onDispatch } = {}) {
+    if (typeof enabled !== 'boolean') throw fault('INVALID_MEMORY_SETTING', 400);
+    if (confirmed !== true) throw fault('MEMORY_CONFIRMATION_REQUIRED', 400);
+    const account = this.record(id);
+    if (!account.enabled) throw fault('ACCOUNT_DISABLED', 409);
+    if (!account.refreshToken || account.status === 'auth_error') throw fault('ACCOUNT_LOGIN_REQUIRED', 401);
+    const deadline = AbortSignal.timeout(30000);
+    const stop = AbortSignal.any([this.shutdownController.signal, deadline, ...(signal ? [signal] : [])]);
+    const cancelled = () => deadline.aborted ? fault('MEMORY_UPDATE_TIMEOUT', 504) : fault('MEMORY_UPDATE_CANCELLED', 499);
+    const valid = () => !stop.aborted && account.enabled && this.store.data.accounts.includes(account);
+    if (!valid()) throw cancelled();
+    const previous = this.#memoryChecks.get(account);
+    if (previous?.busy) throw fault('PREFERENCE_BUSY', 409);
+    const check = { busy: true, last: previous?.last ?? -Infinity };
+    this.#memoryChecks.set(account, check);
+    const bounded = task => this.#raceShutdown(this.#trackBackground(task), cancelled, stop);
+    try {
+      const token = await this.#raceShutdown(this.getValidAccessToken(id), cancelled, stop);
+      if (!valid()) throw cancelled();
+      onDispatch?.();
+      await bounded(this.memoryUpdate(token, enabled, { signal: stop }));
+      if (!valid()) throw cancelled();
+      const verified = await bounded(this.memoryFetch(token, { signal: stop }));
+      if (!valid()) throw cancelled();
+      if (verified !== enabled) throw fault('MEMORY_UPDATE_UNCONFIRMED', 502);
+      const checkedAt = new Date(this.now()).toISOString();
+      check.last = this.now();
+      return { enabled: verified, checkedAt, verified: true };
+    } catch (error) {
+      if (!valid()) throw cancelled();
+      if (error?.code === 'MEMORY_UPDATE_UNCONFIRMED') throw error;
+      if (error?.status === 504) throw fault('MEMORY_UPDATE_TIMEOUT', 504);
+      throw fault('MEMORY_UPDATE_FAILED', error?.status === 429 ? 429 : 502);
     } finally {
       check.busy = false;
     }

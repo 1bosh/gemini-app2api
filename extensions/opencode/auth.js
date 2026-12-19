@@ -15,7 +15,7 @@ import {
   sortQuotaUsageRows,
 } from '../../src/gateway/quota.mjs';
 import { ContinuationCache } from '../../src/gateway/continuation-cache.mjs';
-import { parseOptInBooleanEnv } from '../../src/gateway/continuation-turn.mjs';
+import { parseOptInBooleanEnv, parseOptOutBooleanEnv } from '../../src/gateway/continuation-turn.mjs';
 import { resolveOAuthConfig, computeExpiresAtMs } from '../pi/auth.js';
 import { PROVIDER_ID, VIRTUAL_BASE_URL } from './models.js';
 import { createOpenCodeFetch, DEFAULT_OPENCODE_TIMEOUT_MS } from './fetch.js';
@@ -100,7 +100,7 @@ export function resolveOpenCodeStreamThoughts(env = process.env) {
 }
 
 export function resolveOpenCodePrefixCache(env = process.env) {
-  return parseOptInBooleanEnv(env?.GEMINI_OPENCODE_PREFIX_CACHE);
+  return parseOptOutBooleanEnv(env?.GEMINI_OPENCODE_PREFIX_CACHE);
 }
 
 export { DEFAULT_OPENCODE_TIMEOUT_MS };

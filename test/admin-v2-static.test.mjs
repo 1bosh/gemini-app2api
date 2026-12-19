@@ -974,7 +974,7 @@ test('admin-v2 supports /mcp path metadata, mcpEnabled editable setting, and MCP
   assert.equal(f.makeDemo().settings.queueWaitMs, 0);
   assert.equal(f.makeDemo().settings.queueMaxPending, 16);
   assert.equal(f.makeDemo().settings.downgradeBackoffRetries, 0);
-  assert.equal(f.makeDemo().settings.prefixCacheEnabled, false);
+  assert.equal(f.makeDemo().settings.prefixCacheEnabled, true);
   assert.match(source, /Object\.keys\(S\.draft\)\.filter\(key => editableSettings\.includes\(key\)/);
   assert.match(source, /const updated = await api\('\/settings'/);
   assert.match(source, /id: 'native-youtube-risk'/);

@@ -65,7 +65,7 @@ function gateControl() {
   return { promise, release };
 }
 
-test('opt-in env & config precedence fails closed across OpenCode, Pi, and OpenClaw with zero cross-host leak', () => {
+test('default-ON prefixCache env & config opt-out precedence across OpenCode, Pi, and OpenClaw with zero cross-host leak', () => {
   assert.equal(parseOptInBooleanEnv(undefined), false);
   assert.equal(parseOptInBooleanEnv(''), false);
   assert.equal(parseOptInBooleanEnv('0'), false);
@@ -78,28 +78,33 @@ test('opt-in env & config precedence fails closed across OpenCode, Pi, and OpenC
   assert.equal(resolveOptInBoolean(true, '0'), true);
   assert.equal(resolveOptInBoolean('true', '0'), false);
 
-  assert.equal(resolveOpenCodePrefixCache({}), false);
+  assert.equal(resolveOpenCodePrefixCache({}), true);
   assert.equal(resolveOpenCodePrefixCache({ GEMINI_OPENCODE_PREFIX_CACHE: '0' }), false);
+  assert.equal(resolveOpenCodePrefixCache({ GEMINI_OPENCODE_PREFIX_CACHE: 'false' }), false);
   assert.equal(resolveOpenCodePrefixCache({ GEMINI_OPENCODE_PREFIX_CACHE: '1' }), true);
-  assert.equal(resolveOpenCodePrefixCache({ GEMINI_PI_PREFIX_CACHE: '1' }), false);
+  assert.equal(resolveOpenCodePrefixCache({ GEMINI_PI_PREFIX_CACHE: '0' }), true);
 
-  assert.equal(resolvePiPrefixCache({}), false);
+  assert.equal(resolvePiPrefixCache({}), true);
   assert.equal(resolvePiPrefixCache({ GEMINI_PI_PREFIX_CACHE: '0' }), false);
+  assert.equal(resolvePiPrefixCache({ GEMINI_PI_PREFIX_CACHE: 'false' }), false);
   assert.equal(resolvePiPrefixCache({ GEMINI_PI_PREFIX_CACHE: '1' }), true);
-  assert.equal(resolvePiPrefixCache({ GEMINI_OPENCLAW_PREFIX_CACHE: '1' }), false);
+  assert.equal(resolvePiPrefixCache({ GEMINI_OPENCLAW_PREFIX_CACHE: '0' }), true);
 
-  assert.equal(resolveOpenClawPrefixCache(null, {}), false);
-  assert.equal(resolveOpenClawPrefixCache(null, { GEMINI_PI_PREFIX_CACHE: '1' }), false);
+  assert.equal(resolveOpenClawPrefixCache(null, {}), true);
+  assert.equal(resolveOpenClawPrefixCache(null, { GEMINI_PI_PREFIX_CACHE: '0' }), true);
+  assert.equal(resolveOpenClawPrefixCache(null, { GEMINI_OPENCLAW_PREFIX_CACHE: '0' }), false);
   assert.equal(resolveOpenClawPrefixCache(null, { GEMINI_OPENCLAW_PREFIX_CACHE: '1' }), true);
   assert.equal(resolveOpenClawPrefixCache({ prefixCache: false }, { GEMINI_OPENCLAW_PREFIX_CACHE: '1' }), false);
   assert.equal(resolveOpenClawPrefixCache({ prefixCache: true }, { GEMINI_OPENCLAW_PREFIX_CACHE: '0' }), true);
   assert.equal(PLUGIN_CONFIG_SCHEMA.properties.prefixCache.type, 'boolean');
+  assert.equal(PLUGIN_CONFIG_SCHEMA.properties.prefixCache.default, true);
   assert.equal(PLUGIN_CONFIG_SCHEMA.additionalProperties, false);
 });
 
-test('OpenCode V1: default OFF never captures continuation; opt-in seeds, hits with delta + full/cached usage, handles text-part arrays without collision, and bypasses Free/gemini-auto', async () => {
+test('OpenCode V1: explicit opt-out never captures continuation; default/enabled seeds, hits with delta + full/cached usage, handles text-part arrays without collision, and bypasses Free/gemini-auto', async () => {
   const seenOff = [];
   const offFetch = createOpenCodeFetch({
+    prefixCache: false,
     resolveAccessToken: async () => ({ accessToken: 'tok-off', subscriptionTier: 'pro', accountEpoch: 0 }),
     openTurn: (_tok, opts) => {
       seenOff.push(opts);
@@ -970,10 +975,10 @@ test('OpenClaw: pluginConfig enables prefix cache without Pi env leak, survives 
   let failAssertOnNext = false;
   let turnMode = 'normal';
 
-  // 1. Verify GEMINI_PI_PREFIX_CACHE=1 does NOT enable OpenClaw cache
+  // 1. Verify GEMINI_OPENCLAW_PREFIX_CACHE=0 disables OpenClaw cache even when GEMINI_PI_PREFIX_CACHE=1 is set (no Pi env leak)
   const providersNoLeak = [];
   createGeminiAppOpenClawPlugin({
-    env: { GEMINI_PI_PREFIX_CACHE: '1' },
+    env: { GEMINI_OPENCLAW_PREFIX_CACHE: '0', GEMINI_PI_PREFIX_CACHE: '1' },
     openTurn: (_tok, opts) => {
       seen.push(opts);
       return {
@@ -1673,9 +1678,9 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
   assert.equal(rEnvOff.status, 200);
   assert.equal(rEnvOff.headers.get('x-gemini-prefix-cache'), null);
 
-  // 4) Non-boolean or null host options are ignored (strict boolean opt-in; preserve lower-precedence defaults).
+  // 4) Non-boolean or null host options are ignored (strict boolean override; preserve lower-precedence env/default).
   for (const badOpts of [null, 'bad', { prefixCache: 'true' }, { prefixCache: 1 }]) {
-    const fBad = makeFactory({});
+    const fBad = makeFactory({ GEMINI_OPENCODE_PREFIX_CACHE: '0' });
     const hooksBad = await fBad.plugin({}, badOpts);
     const loadedBad = await hooksBad.auth.loader(getAuth, {});
     const rBad = await postChat(loadedBad, [{ role: 'user', content: 'Bad host option' }]);
@@ -1683,10 +1688,10 @@ test('OpenCode V1: host plugin options (2nd arg) enable/disable prefixCache whil
     assert.equal(rBad.headers.get('x-gemini-prefix-cache'), null);
   }
   for (const badOpts of [null, 'bad', { prefixCache: 'false' }, { prefixCache: 0 }]) {
-    const fBadEnvOn = makeFactory({ GEMINI_OPENCODE_PREFIX_CACHE: '1' });
+    const fBadEnvOn = makeFactory({});
     const hooksBadEnvOn = await fBadEnvOn.plugin({}, badOpts);
     const loadedBadEnvOn = await hooksBadEnvOn.auth.loader(getAuth, {});
-    const rBadEnvOn = await postChat(loadedBadEnvOn, [{ role: 'user', content: 'Preserve env ON' }]);
+    const rBadEnvOn = await postChat(loadedBadEnvOn, [{ role: 'user', content: 'Preserve default ON' }]);
     assert.equal(rBadEnvOn.status, 200);
     assert.equal(rBadEnvOn.headers.get('x-gemini-prefix-cache'), 'seed');
   }

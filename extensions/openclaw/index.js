@@ -35,9 +35,9 @@ export const PLUGIN_CONFIG_SCHEMA = Object.freeze({
   properties: Object.freeze({
     prefixCache: Object.freeze({
       type: 'boolean',
-      default: false,
+      default: true,
       description:
-        'Opt-in stateless prefix caching using in-memory Robin continuation handles (saves prompt payload bytes on long multi-turn text/tool sessions; off by default; explicit Neon/Carbon/Helium turns persist in Gemini history, only Auto/mode 6 stay temporaryChat).',
+        'Stateless prefix caching using in-memory Robin continuation handles (on by default; set to false or GEMINI_OPENCLAW_PREFIX_CACHE=0 to opt out; saves prompt payload bytes and avoids creating a new Gemini history chat on every turn; explicit Neon/Carbon/Helium turns persist in Gemini history, only Auto/mode 6 stay temporaryChat).',
     }),
   }),
 });

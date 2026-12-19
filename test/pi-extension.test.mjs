@@ -1954,7 +1954,19 @@ test('formatFriendlyError exposes upstreamMessage for NATIVE_PRECONDITION_REQUIR
     .streamSimple(model, context, { apiKey: 'tok' })
     .result();
   assert.match(downgradeRes.errorMessage, /MODEL_DOWNGRADE_REJECTED/);
+  assert.match(downgradeRes.errorMessage, /myactivity\.google\.com\/product\/gemini/);
+  assert.match(downgradeRes.errorMessage, /try gemini-helium/);
   assert.match(downgradeRes.errorMessage, /gemini-auto/);
+
+  // When already requesting gemini-helium, do not redundantly tell the user to try gemini-helium.
+  const heliumModel = MODELS.find((item) => item.id === 'gemini-helium');
+  const heliumDowngradeRes = await makeHandler(protocolError('MODEL_DOWNGRADE_REJECTED', 502))
+    .streamSimple(heliumModel, context, { apiKey: 'tok' })
+    .result();
+  assert.match(heliumDowngradeRes.errorMessage, /MODEL_DOWNGRADE_REJECTED/);
+  assert.match(heliumDowngradeRes.errorMessage, /myactivity\.google\.com\/product\/gemini/);
+  assert.doesNotMatch(heliumDowngradeRes.errorMessage, /try gemini-helium/);
+  assert.match(heliumDowngradeRes.errorMessage, /gemini-auto/);
 });
 
 test('pi-gemini-app suppresses hallucinated [Caller tool result] after streamed tool calls on gemini-helium', async () => {

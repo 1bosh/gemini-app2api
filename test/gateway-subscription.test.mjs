@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { parse, lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import { decodeSubscription, safeSubscription, buildSubscriptionRequest, SUBSCRIPTION_CAPABILITY_USER_TIER } from '../src/gateway/subscription.mjs';
-import { fetchGoogleHistory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
+import { fetchGoogleHistory, fetchGoogleMemory, updateGoogleMemory, fetchGoogleSubscription, SUBSCRIPTION_ORIGIN, SUBSCRIPTION_RPC } from '../src/gateway/subscription-transport.mjs';
 import { hasCarbonAttribution, isConfirmedNeonExcludedSubscription, isConfirmedCarbonExcludedSubscription, modelRoutingAllowed, publishedModelRoutingAllowed, modelState, verifiedState } from '../src/gateway/provider-state.mjs';
 import { fixture } from './gateway-fixture.mjs';
 const snapshot = (tier = 2) => v(21, tier);
@@ -166,11 +166,80 @@ test('History write endpoint and experimental account controls are not exposed',
   const valid = { enabled: false, confirmed: true };
   assert.ok((await f.admin(root + 'history', patch(valid))).status >= 400);
   for (const sender of [f.request, f.api]) assert.ok((await sender('/admin/api/' + root + 'history', patch(valid))).status >= 400);
-  for (const kind of ['memory','personal-context','gemini-context']) {
+  for (const kind of ['personal-context','gemini-context']) {
     assert.ok((await f.admin(root + kind, patch(valid))).status >= 400);
     assert.ok((await f.admin(root + kind, { method: 'POST', body: {} })).status >= 400);
   }
   assert.equal(reads, 0);
+});
+
+test('Memory read/write transport is scoped strictly to field 78 (enable_personal_context_gemini)', async () => {
+  const seen = [];
+  const reply = (bytes, rpcExpected) => ({
+    connect: () => {
+      const client = new EventEmitter(); client.destroy = () => {}; client.close = () => client.emit('close');
+      client.request = headers => {
+        if (rpcExpected) assert.equal(headers[':path'], rpcExpected);
+        const req = new EventEmitter(); req.rstCode = 0; req.close = () => {};
+        req.end = payload => {
+          seen.push(parse(payload.subarray(5)));
+          queueMicrotask(() => {
+            req.emit('response', { ':status': 200 });
+            req.emit('data', frameGrpcMessage(bytes));
+            req.emit('trailers', { 'grpc-status': '0' });
+            req.emit('end');
+          });
+        };
+        return req;
+      };
+      return client;
+    },
+  });
+  assert.equal(await fetchGoogleMemory('synthetic', reply(m(1, Buffer.concat([v(5, 1), v(78, 0), v(200, 1)])))), false);
+  assert.equal(await fetchGoogleMemory('synthetic', reply(m(1, v(78, 1)))), true);
+  for (const bytes of [v(1, 0), m(1, v(78, 2)), m(1, Buffer.concat([v(78, 1), v(78, 0)]))]) {
+    await assert.rejects(fetchGoogleMemory('synthetic', reply(bytes)), { code: 'INVALID_MEMORY_PREFERENCE' });
+  }
+  await updateGoogleMemory('synthetic', false, reply(v(1, 1)));
+  const writeMsg = parse(seen.at(-1)[0].payload);
+  assert.deepEqual(writeMsg.map(f => [f.number, f.payload[0]]), [[78, 0]]);
+  await assert.rejects(updateGoogleMemory('synthetic', false, reply(v(1, 2))), { code: 'MEMORY_UPDATE_UNCONFIRMED' });
+});
+
+test('Memory check and confirmed update enforce CSRF, confirmation, and read-back verification', async t => {
+  let currentMemory = true;
+  let reads = 0;
+  let writes = [];
+  const f = await fixture({
+    memoryFetch: async () => { reads++; return currentMemory; },
+    memoryUpdate: async (_id, enabled) => { writes.push(enabled); currentMemory = enabled; },
+  });
+  t.after(f.close);
+  const path = 'accounts/acc-0/memory';
+  assert.ok((await f.api('/admin/api/' + path, { method: 'POST', body: {} })).status >= 400);
+  assert.ok((await f.request('/admin/api/' + path, { method: 'PATCH', body: { enabled: false, confirmed: true } })).status >= 400);
+  assert.equal((await f.admin(path, { method: 'PATCH', body: { enabled: false } })).status, 400);
+  assert.equal((await f.admin(path, { method: 'PATCH', body: { enabled: 'no', confirmed: true } })).status, 400);
+  assert.equal(writes.length, 0);
+
+  const checkRes = await f.admin(path, { method: 'POST', body: {} });
+  assert.equal(checkRes.status, 200);
+  assert.equal((await checkRes.json()).memory.enabled, true);
+  assert.equal((await f.admin(path, { method: 'POST', body: {} })).status, 429);
+  assert.equal(reads, 1);
+
+  const updateRes = await f.admin(path, { method: 'PATCH', body: { enabled: false, confirmed: true } });
+  assert.equal(updateRes.status, 200);
+  assert.equal((await updateRes.json()).memory.enabled, false);
+  assert.deepEqual(writes, [false]);
+  assert.equal(reads, 2);
+  assert.ok(f.store.data.accounts.every(a => !Object.hasOwn(a, 'memory')));
+
+  // Read-back mismatch fails closed with MEMORY_UPDATE_UNCONFIRMED.
+  f.app.accounts.memoryUpdate = async () => {};
+  const badRes = await f.admin(path, { method: 'PATCH', body: { enabled: true, confirmed: true } });
+  assert.equal(badRes.status, 502);
+  assert.equal((await badRes.json()).error?.code, 'MEMORY_UPDATE_UNCONFIRMED');
 });
 
 test('History check is explicit, scoped, throttled, CSRF protected, and not persisted', async t => {

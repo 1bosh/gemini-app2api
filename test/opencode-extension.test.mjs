@@ -2981,3 +2981,31 @@ test('OpenCode ignores conflicting or unknown thinking inputs for thinking-contr
   assert.equal(autoRes.status, 200);
   assert.deepEqual(autoLevels, [null]);
 });
+
+test('OpenCode fetch surfaces History-ON guidance on MODEL_DOWNGRADE_REJECTED', async () => {
+  const ocFetch = createOpenCodeFetch({
+    resolveAccessToken: async () => 'tok-off',
+    openTurn: () => ({
+      cancel() {},
+      events: (async function* () {
+        yield { type: 'frame', bytes: makeFrame('downgraded to auto', { mode: 6, thinking: 0, attribution: 'Used auto model selection' }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  const res = await ocFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-helium',
+      stream: false,
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+  });
+  assert.equal(res.status, 502);
+  assert.equal(res.headers.get('x-should-retry'), 'false');
+  const body = await res.json();
+  assert.equal(body?.error?.code, 'MODEL_DOWNGRADE_REJECTED');
+  assert.match(body?.error?.message || '', /myactivity\.google\.com\/product\/gemini/);
+  assert.match(body?.error?.message || '', /gemini-app\/gemini-auto/);
+});

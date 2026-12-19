@@ -950,11 +950,28 @@ button.terms-help {
 .help { display: block; color: var(--muted); font-weight: 400; margin-top: 0; }
 
 .account-status-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-button.history-chip { min-height: 22px; padding: 2px 6px; font-size: 11px; border-radius: 6px; font-weight: 600; }
-button.history-chip[data-history-state=on] { color: var(--teal); background: var(--teal-bg); }
-button.history-chip[data-history-state=off] { color: var(--amber); background: var(--amber-bg); }
+button.history-chip, button.memory-chip { min-height: 22px; padding: 2px 6px; font-size: 11px; border-radius: 6px; font-weight: 600; }
+button.history-chip[data-history-state=on], button.memory-chip[data-memory-state=off] { color: var(--teal); background: var(--teal-bg); }
+button.history-chip[data-history-state=off], button.memory-chip[data-memory-state=on] { color: var(--amber); background: var(--amber-bg); }
+.privacy-stack { display: grid; gap: 10px; }
+.privacy-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--panel-shadow);
+}
+.privacy-panel[data-memory-risk=on] { border-color: var(--amber); background: color-mix(in srgb, var(--amber-bg) 35%, var(--surface)); }
+.privacy-copy { flex: 1 1 360px; min-width: 0; display: grid; gap: 4px; }
+.privacy-progress { font-size: 12px; color: var(--muted); margin: 0; }
+.privacy-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 740px) {
-  button.history-chip { min-height: 28px; }
+  button.history-chip, button.memory-chip { min-height: 28px; }
 }
 
 /* Accounts Command Bar — Unified Status + Quick Filter Pills + Filter Deck */

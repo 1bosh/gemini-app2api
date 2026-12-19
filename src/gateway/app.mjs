@@ -1659,20 +1659,40 @@ export function createGateway({
           // A fixed-level model ignores caller thinking hints, so ask for its wire level (else the default 2).
           return await execute(req, res, { model, messages: [{ role: "user", content: "Reply with OK." }], thinking_level: fixedThinkingLevelFor(model) ?? 2 }, { owner: "admin-account-test", route: "chat", accountTestId: accountTest[1] });
         }
-        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|history|quota)$/);
-        if (accountLookup && req.method === 'POST') {
+        const accountLookup = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/(subscription|history|memory|quota)$/);
+        const updateMemory = accountLookup?.[2] === 'memory' && req.method === 'PATCH';
+        if (accountLookup && (req.method === 'POST' || updateMemory)) {
           const [, id, kind] = accountLookup;
           const body = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;
-          only(body, []);
+          only(body, updateMemory ? ['enabled', 'confirmed'] : []);
           const controller = new AbortController();
           const cancel = () => { if (!res.writableEnded) controller.abort(); };
           req.once("aborted", cancel); res.once("close", cancel); controllers.add(controller);
           if (req.aborted || res.destroyed) cancel();
           try {
             const options = { signal: controller.signal };
+            if (updateMemory) {
+              let dispatched = false;
+              try {
+                const memory = await accounts.updateMemory(id, {
+                  ...options,
+                  enabled: body.enabled,
+                  confirmed: body.confirmed,
+                  onDispatch: () => { dispatched = true; },
+                });
+                auditEvent('memory.updated', id);
+                return json(res, { memory });
+              } catch (error) {
+                if (dispatched) auditEvent('memory.unconfirmed', id);
+                throw error;
+              } finally {
+                if (dispatched) continuationCache.evictByAccount(id);
+              }
+            }
             const result = kind === 'subscription' ? await accounts.refreshSubscription(id, options)
               : kind === 'quota' ? await accounts.refreshQuota(id, options)
+              : kind === 'memory' ? await accounts.checkMemory(id, options)
               : await accounts.checkHistory(id, options);
             auditEvent(`${kind}.${kind === 'subscription' || kind === 'quota' ? 'refresh' : 'check'}`, id);
             return json(res, { [kind]: result });

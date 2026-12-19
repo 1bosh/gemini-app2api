@@ -87,6 +87,7 @@ export async function runNativeSearchDiagnostic({
   timeoutMs = 180000,
   maxPromptBytes,
   allowNativeTools = false,
+  failFastUnexpectedTool = false,
   timing,
   executeTurn,
 } = {}) {
@@ -236,6 +237,10 @@ export async function runNativeSearchDiagnostic({
                 const reports = inspectNativeToolReports(fields, toolMode, 256 - toolStatusCount);
                 toolStatusCount += reports.count;
                 otherToolStatusCount += reports.unexpected;
+                if (failFastUnexpectedTool && reports.unexpected > 0) {
+                  try { turn.cancel?.(); } catch {}
+                  throw Object.assign(new Error(), { code: "UNSUPPORTED_NATIVE_TOOL_REPORT" });
+                }
                 for (const event of reports.events) matchedToolEvents.push({ frameIndex: frameCount, ...event });
                 const model = one(fields, 1);
                 if (model) {
@@ -476,6 +481,7 @@ export async function runNativeToolTurn({ provider, accountId, body, onDelta, co
     maxPromptBytes: effectiveMaxPromptBytes,
     ...(provider.deleteConversation ? { deleteConversation: provider.deleteConversation } : {}),
     allowNativeTools: true,
+    failFastUnexpectedTool: true,
     timeoutMs: effectiveTimeoutMs,
     signal: context.signal,
     ...(context.timing ? { timing: context.timing } : {}),

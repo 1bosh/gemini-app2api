@@ -3084,6 +3084,9 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
     recordVerifiedSubscription: () => true,
   };
 
+  let memoryCurrent = true;
+  let memoryChecked = 0;
+  let memoryWrites = [];
   const handlers = createMcpToolHandlers({
     authManager,
     featureSettings,
@@ -3102,6 +3105,16 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
         throw err;
       }
       return google.current;
+    },
+    fetchGoogleMemory: async (accessToken) => {
+      assert.equal(accessToken, 'tok-history');
+      memoryChecked++;
+      return memoryCurrent;
+    },
+    updateGoogleMemory: async (accessToken, enabled) => {
+      assert.equal(accessToken, 'tok-history');
+      memoryWrites.push(enabled);
+      memoryCurrent = enabled;
     },
   });
   t.after(() => handlers.dispose());
@@ -3207,14 +3220,41 @@ test('MCP Gemini History Direct-OAuth flow: read-only check/throttle, OFF warnin
   assert.equal(signedOutCheck.isError, true);
   assert.match(signedOutCheck.content[0].text, /MCP_AUTH_REQUIRED/);
   assert.equal(google.checked, checkedBeforeGateway);
+
+  // 10. check_privacy checks both History and Memory together; set_memory writes field 78 with confirmation & read-back.
+  signedIn = true;
+  epoch = 8;
+  google.current = true;
+  memoryCurrent = true;
+  advance(31_000);
+  const privRes = await uiCall({ action: 'check_privacy' });
+  assert.equal(privRes.isError, undefined);
+  assert.equal(privRes.structuredContent.history.enabled, true);
+  assert.equal(privRes.structuredContent.memory.enabled, true);
+  assert.equal(privRes.structuredContent.notice, undefined, 'silent check_privacy must not pop a top banner');
+  const srvId = privRes.structuredContent.serverInstanceId;
+
+  const badMemNoConfirm = await uiCall({ action: 'set_memory', enabled: false, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(badMemNoConfirm.isError, true);
+  assert.match(badMemNoConfirm.content[0].text, /INVALID_MEMORY_CONFIRMATION/);
+
+  const memOff = await uiCall({ action: 'set_memory', enabled: false, confirmed: true, expected_account_epoch: 8, expected_server_instance_id: srvId });
+  assert.equal(memOff.isError, undefined, memOff.content?.[0]?.text);
+  assert.equal(memOff.structuredContent.memory.enabled, false);
+  assert.deepEqual(memoryWrites, [false]);
+  assert.equal(memoryChecked, 2);
+
+  // Model-callable tools never expose memory either.
+  const statusAfterMem = await handlers.callTool('gemini_account', { action: 'status' });
+  assert.equal(Object.hasOwn(statusAfterMem.structuredContent, 'memory'), false);
 });
 
-test('MCP App UI trilingual chat-privacy notice + read-only Gemini History diagnostic (Direct OAuth only, OFF warning, Gateway admin guidance)', async (t) => {
+test('MCP App UI hides warning cards in Gateway mode and auto-detects History/Memory in Direct OAuth mode', async (t) => {
   const vm = await import('node:vm');
   const html = renderAccountAppHtml();
 
-  // 1. Notice copy exists in all three locales and states the core facts.
-  for (const key of ['privacyNoticeHeadline', 'privacyNoticeBody', 'privacyNoticeFoot', 'historyGatewayHeadline', 'historyGatewayBody', 'historyOffWarning']) {
+  // 1. Trilingual copy for History OFF and Memory ON warning cards.
+  for (const key of ['historyOffTitle', 'historyOffWarning', 'privacyRecheckBtn', 'memoryOnTitle', 'memoryOnWarning', 'memoryTurnOffBtn', 'historyOpenActivityBtn']) {
     const entry = ACCOUNT_APP_I18N[key];
     assert.ok(entry, `missing i18n key ${key}`);
     for (const loc of ACCOUNT_APP_LOCALES) {
@@ -3223,17 +3263,8 @@ test('MCP App UI trilingual chat-privacy notice + read-only Gemini History diagn
     }
   }
   for (const loc of ACCOUNT_APP_LOCALES) {
-    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Neon/, `notice must name Neon (${loc})`);
-    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Helium/, `notice must name Helium (${loc})`);
-    assert.match(ACCOUNT_APP_I18N.privacyNoticeBody[loc], /Carbon/, `notice must name Carbon (${loc})`);
     assert.match(ACCOUNT_APP_I18N.historyOffWarning[loc], /Auto/, `OFF warning must mention Auto (${loc})`);
-    assert.match(ACCOUNT_APP_I18N.historyGatewayBody[loc], /Gateway/, `gateway guidance must name the Gateway admin path (${loc})`);
   }
-  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody.en, /prompts, code and tool results/);
-  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody.en, /dedicated Google account/);
-  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody['zh-HK'], /專用/);
-  assert.match(ACCOUNT_APP_I18N.privacyNoticeBody['zh-CN'], /专用/);
-  // Notice ships inside the MCP App resource only (never in stdio/tool JSON) and only opens the fixed Google Activity page.
   assert.ok(html.includes('https://myactivity.google.com/product/gemini'));
   assert.doesNotMatch(html, /localStorage/);
   assert.doesNotMatch(html, /innerHTML/);
@@ -3348,7 +3379,7 @@ test('MCP App UI trilingual chat-privacy notice + read-only Gemini History diagn
   };
   const flush = () => new Promise((r) => setTimeout(r, 25));
 
-  const SIGNED_IN_ON = {
+  const SIGNED_IN_UNCHECKED = {
     connectionMode: 'direct',
     signedIn: true,
     accountEpoch: 7,
@@ -3361,59 +3392,90 @@ test('MCP App UI trilingual chat-privacy notice + read-only Gemini History diagn
     eligibleModels: ['gemini-neon'],
     quotaIncluded: false,
     quotaRows: [],
-    history: { checked: true, enabled: true, checkedAt: '2026-12-13T20:00:00Z' },
+    history: { checked: false, enabled: null, checkedAt: null },
+    memory: { checked: false, enabled: null, checkedAt: null },
   };
 
-  const h = createHarness();
-  t.after(() => h.teardown());
-  let nextHistory = { checked: true, enabled: false, checkedAt: '2026-12-13T20:05:00Z' };
-  h.setToolHandler((params) => {
-    if (params.arguments?.action === 'check_history') return { structuredContent: { ...SIGNED_IN_ON, history: nextHistory, notice: 'checked' } };
-    if (params.arguments?.action === 'poll') return { structuredContent: { ...SIGNED_IN_ON, history: nextHistory } };
-    return { structuredContent: SIGNED_IN_ON };
+  // 2. Direct OAuth auto-detects History + Memory on signed-in load; History ON + Memory OFF shows clean UI (zero warning cards).
+  const hClean = createHarness();
+  t.after(() => hClean.teardown());
+  hClean.setToolHandler((params) => {
+    if (params.arguments?.action === 'check_privacy') {
+      return {
+        structuredContent: {
+          ...SIGNED_IN_UNCHECKED,
+          history: { checked: true, enabled: true, checkedAt: '2026-12-13T20:00:00Z' },
+          memory: { checked: true, enabled: false, checkedAt: '2026-12-13T20:00:00Z' },
+        },
+      };
+    }
+    return { structuredContent: SIGNED_IN_UNCHECKED };
   });
-  h.sendNotification('ui/notifications/tool-result', { structuredContent: SIGNED_IN_ON });
+  hClean.sendNotification('ui/notifications/tool-result', { structuredContent: SIGNED_IN_UNCHECKED });
   await flush();
-
-  // 2. Notice card renders in Direct OAuth mode with ON pill (ok tone) and zero write controls.
-  const card = h.rootEl.querySelector('[data-role="privacy-card"]');
-  assert.ok(card, 'privacy card must render in Direct OAuth mode');
-  const noticeText = h.rootEl.querySelector('[data-role="history-notice"]')?.textContent || '';
-  assert.match(noticeText, /Neon, Helium and Carbon/);
-  assert.match(noticeText, /dedicated Google account/);
-  const onPill = h.rootEl.querySelector('[data-role="history-status"]');
-  assert.match(onPill?.textContent || '', /History on/);
-  assert.equal(onPill?.className, 'pill ok');
-  assert.equal(h.rootEl.querySelector('[data-role="history-off-warning"]'), null, 'no OFF warning when History is ON');
-  assert.equal(h.rootEl.querySelector('[data-role="history-toggle-btn"]'), null, 'no history write toggle button');
-  assert.match(h.rootEl.querySelector('[data-role="history-status-line"]')?.textContent || '', /Last checked/);
-
-  // 3. Check button triggers read-only check_history; OFF state renders warn pill + warning callout.
-  const checkBtn = h.rootEl.querySelector('[data-role="history-check-btn"]');
-  assert.ok(checkBtn);
-  assert.equal(h.toolCalls().filter((c) => c.arguments?.action === 'check_history').length, 0, 'panel must not auto-query Gemini History');
-  await checkBtn.trigger('click');
   await flush();
-  assert.deepEqual(h.toolCalls().at(-1), { name: 'gemini_account_ui_action', arguments: { action: 'check_history' } });
-  const offPill = h.rootEl.querySelector('[data-role="history-status"]');
-  assert.match(offPill?.textContent || '', /History off/);
-  assert.equal(offPill?.className, 'pill warn');
-  const offWarn = h.rootEl.querySelector('[data-role="history-off-warning"]');
-  assert.ok(offWarn, 'History OFF must display the amber warning box');
-  assert.match(offWarn.textContent, /forces Auto model selection/);
-  assert.equal(h.rootEl.querySelector('[data-role="history-toggle-btn"]'), null);
+  assert.equal(hClean.toolCalls().filter((c) => c.arguments?.action === 'check_privacy').length, 1, 'signed-in Direct OAuth must auto-check History + Memory once');
+  assert.equal(hClean.rootEl.querySelector('[data-role="history-off-card"]'), null, 'no History warning when History is ON');
+  assert.equal(hClean.rootEl.querySelector('[data-role="memory-on-card"]'), null, 'no Memory warning when Memory is OFF');
+  assert.equal(hClean.rootEl.querySelector('[data-role="privacy-card"]'), null);
 
-  // 4. Official Google Activity page opens through ui/open-link with the fixed URL only.
-  await h.rootEl.querySelector('[data-role="history-activity-btn"]').trigger('click');
+  // 3. History OFF + Memory ON auto-detects and renders both warning cards; 1-click Turn off Memory calls set_memory and clears the Memory card.
+  const hWarn = createHarness();
+  t.after(() => hWarn.teardown());
+  let currentMem = { checked: true, enabled: true, checkedAt: '2026-12-13T20:05:00Z' };
+  const histOff = { checked: true, enabled: false, checkedAt: '2026-12-13T20:05:00Z' };
+  hWarn.setToolHandler((params) => {
+    if (params.arguments?.action === 'check_privacy') {
+      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: histOff, memory: currentMem } };
+    }
+    if (params.arguments?.action === 'set_memory' && params.arguments?.enabled === false && params.arguments?.confirmed === true) {
+      currentMem = { checked: true, enabled: false, checkedAt: '2026-12-13T20:06:00Z' };
+      return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: histOff, memory: currentMem, notice: 'Memory OFF', noticeKind: 'ok' } };
+    }
+    return { structuredContent: { ...SIGNED_IN_UNCHECKED, history: histOff, memory: currentMem } };
+  });
+  hWarn.sendNotification('ui/notifications/tool-result', { structuredContent: SIGNED_IN_UNCHECKED });
   await flush();
-  const openCalls = h.posted.filter((p) => p.method === 'ui/open-link').map((p) => JSON.parse(JSON.stringify(p.params)));
+  await flush();
+  assert.ok(hWarn.rootEl.querySelector('[data-role="history-off-card"]'), 'History OFF must render warning card');
+  assert.match(hWarn.rootEl.querySelector('[data-role="history-off-warning"]')?.textContent || '', /forces Auto model selection/);
+  assert.ok(hWarn.rootEl.querySelector('[data-role="memory-on-card"]'), 'Memory ON must render warning card');
+  assert.equal(hWarn.rootEl.querySelector('[data-role="history-toggle-btn"]'), null);
+
+  // Official Google Activity page opens through ui/open-link with the fixed URL only.
+  await hWarn.rootEl.querySelector('[data-role="history-activity-btn"]').trigger('click');
+  await flush();
+  const openCalls = hWarn.posted.filter((p) => p.method === 'ui/open-link').map((p) => JSON.parse(JSON.stringify(p.params)));
   assert.equal(openCalls.length, 1);
   assert.equal(openCalls[0].url, 'https://myactivity.google.com/product/gemini');
 
-  // 5. Gateway mode: notice only, managed via Gateway Admin Panel, zero history controls.
+  // 1-click Turn off Memory sends confirmed set_memory with account epoch + serverInstanceId, then hides the Memory warning card.
+  await hWarn.rootEl.querySelector('[data-role="memory-turn-off-btn"]').trigger('click');
+  await flush();
+  assert.deepEqual(hWarn.toolCalls().at(-1), {
+    name: 'gemini_account_ui_action',
+    arguments: {
+      action: 'set_memory',
+      enabled: false,
+      confirmed: true,
+      expected_account_epoch: 7,
+      expected_server_instance_id: 'srv-1',
+    },
+  });
+  assert.equal(hWarn.rootEl.querySelector('[data-role="memory-on-card"]'), null, 'Memory warning card disappears once Memory is OFF');
+
+  // 4. Gateway mode: ZERO privacy/history/memory warning cards and ZERO privacy RPC calls.
   const gwHarness = createHarness();
   t.after(() => gwHarness.teardown());
-  gwHarness.setToolHandler(() => ({ structuredContent: { connectionMode: 'gateway', signedIn: false, gateway: { configured: true, url: 'http://127.0.0.1:18989', connected: true, models: ['gemini-neon'] }, history: { checked: false, enabled: null, checkedAt: null } } }));
+  gwHarness.setToolHandler(() => ({
+    structuredContent: {
+      connectionMode: 'gateway',
+      signedIn: false,
+      gateway: { configured: true, url: 'http://127.0.0.1:18989', connected: true, models: ['gemini-neon'] },
+      history: { checked: false, enabled: null, checkedAt: null },
+      memory: { checked: false, enabled: null, checkedAt: null },
+    },
+  }));
   gwHarness.sendNotification('ui/notifications/tool-result', {
     structuredContent: {
       connectionMode: 'gateway',
@@ -3421,26 +3483,25 @@ test('MCP App UI trilingual chat-privacy notice + read-only Gemini History diagn
       accountEpoch: 0,
       gateway: { configured: true, url: 'http://127.0.0.1:18989', connected: true, models: ['gemini-neon'] },
       history: { checked: false, enabled: null, checkedAt: null },
+      memory: { checked: false, enabled: null, checkedAt: null },
     },
   });
   await flush();
-  const gwNotice = gwHarness.rootEl.querySelector('[data-role="history-notice"]')?.textContent || '';
-  assert.match(gwNotice, /Gateway/);
-  assert.match(gwNotice, /Gateway Admin Panel → Accounts/);
-  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-check-btn"]'), null, 'Gateway mode must not offer Google account history checks');
-  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-toggle-btn"]'), null, 'Gateway mode must not offer Google account history writes');
-  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-status"]'), null);
-  assert.equal(gwHarness.toolCalls().filter((c) => c.arguments?.action === 'check_history').length, 0);
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="privacy-card"]'), null, 'Gateway mode must not show a privacy/history card');
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-off-card"]'), null);
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="memory-on-card"]'), null);
+  assert.equal(gwHarness.rootEl.querySelector('[data-role="history-notice"]'), null);
+  assert.equal(gwHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_memory'].includes(c.arguments?.action)).length, 0);
 
-  // 6. Signed-out Direct mode still shows the notice, with check button disabled and no write control.
+  // 5. Signed-out Direct mode renders clean sign-in UI with no warning cards and no privacy RPC calls.
   const outHarness = createHarness();
   t.after(() => outHarness.teardown());
-  outHarness.setToolHandler(() => ({ structuredContent: { connectionMode: 'direct', signedIn: false, history: { checked: false, enabled: null, checkedAt: null } } }));
+  outHarness.setToolHandler(() => ({ structuredContent: { connectionMode: 'direct', signedIn: false, history: { checked: false, enabled: null, checkedAt: null }, memory: { checked: false, enabled: null, checkedAt: null } } }));
   outHarness.sendNotification('ui/notifications/tool-result', {
-    structuredContent: { connectionMode: 'direct', signedIn: false, accountEpoch: 0, history: { checked: false, enabled: null, checkedAt: null } },
+    structuredContent: { connectionMode: 'direct', signedIn: false, accountEpoch: 0, history: { checked: false, enabled: null, checkedAt: null }, memory: { checked: false, enabled: null, checkedAt: null } },
   });
   await flush();
-  assert.match(outHarness.rootEl.querySelector('[data-role="history-notice"]')?.textContent || '', /Neon, Helium and Carbon/);
-  assert.equal(outHarness.rootEl.querySelector('[data-role="history-toggle-btn"]'), null);
-  assert.equal(outHarness.rootEl.querySelector('[data-role="history-check-btn"]')?.disabled, true);
+  assert.equal(outHarness.rootEl.querySelector('[data-role="history-off-card"]'), null);
+  assert.equal(outHarness.rootEl.querySelector('[data-role="memory-on-card"]'), null);
+  assert.equal(outHarness.toolCalls().filter((c) => ['check_history', 'check_privacy', 'set_memory'].includes(c.arguments?.action)).length, 0);
 });

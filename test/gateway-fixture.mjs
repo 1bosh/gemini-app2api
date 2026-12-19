@@ -49,6 +49,7 @@ export const textFrame = (
       1,
       Buffer.concat([
         m(1, m(2, m(1, Buffer.from(text)))),
+        m(2, m(1, Buffer.from("synthetic-conversation"))),
         v(9, 1),
         v(11, 0),
         ...(typeof attribution === "string"
@@ -73,6 +74,8 @@ export async function fixture({
   subscriptionFetch,
   checkUpdates = async () => ({ current: '1.0.0', latest: null, available: null, checkedAt: Date.now() }),
   historyFetch = async () => null,
+  memoryFetch = async () => null,
+  memoryUpdate = async () => {},
   downloadImages,
   termsAccept = async () => ({ status: "accepted", version: 1, legacyVersion: null, acceptedAt: new Date().toISOString() }),
   routingAccountIds = null,
@@ -127,6 +130,8 @@ export async function fixture({
     quotaFetch: quotaFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
     subscriptionFetch: subscriptionFetch ?? (async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() })),
     historyFetch,
+    memoryFetch,
+    memoryUpdate,
     termsAccept,
   });
   const seen = [];

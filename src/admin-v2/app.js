@@ -306,7 +306,7 @@ async function api(path, { method = 'GET', data, signal, onResponse } = {}) {
 }
 function expireSession() {
   modelTests.clear(); revealedKeys.clear();
-  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); historyChecks.clear(); accountDisclosures.clear();
+  quotaRefreshErrors.clear(); subscriptionRefreshErrors.clear(); historyChecks.clear(); memoryChecks.clear(); memoryBatch = null; accountDisclosures.clear();
   statusScan = null; statusChecked.clear();
   S.epoch++; S.routeEpoch++; S.authenticated = false; S.csrf = ''; S.overview = null; S.accounts = null; S.keys = null; S.settings = null; S.draft = null; S.diagnostics = null; S.configCopied = false; S.lastInspectedRequestId = ''; S.folds = {}; S.deepLink = {}; S.accountNotice = '';
   S.accountQuery = ''; S.accountStatus = ''; S.accountAttention = false; S.accountCategory = ''; S.accountQuickFilter = ''; S.selectedAccountId = ''; S.pendingAccountLookup = ''; closeAccountDrawer(false);
@@ -884,6 +884,7 @@ async function refreshAccountQuota(account) {
   }
 }
 const historyChecks = new Map();
+const memoryChecks = new Map();
 function accountPrivacyView(a) {
   const blocked = quotaRefreshBlockReason(a), check = historyChecks.get(a.id);
   const enabled = blocked ? null : check?.enabled;
@@ -896,24 +897,123 @@ function accountPrivacyView(a) {
     : check?.checkedAt && enabled == null ? L('Google did not report this setting.', 'Google 沒有提供這項設定的狀態。', 'Google 未提供这项设置的状态。')
     : enabled === false ? L('Gemini History is off. Google forces Auto model selection for this account, so explicit models (Neon, Helium, Carbon) and YouTube summary will fail until turned on in Google Activity.', '此帳戶的 Gemini 對話記錄已關閉。Google 會強制改用 Auto 模型，明確指定模型（Neon、Helium、Carbon）與 YouTube 摘要將失敗，需先在 Google 開啟記錄。', '此账户的 Gemini 对话历史记录已关闭。Google 会强制使用 Auto 模型，明确指定模型（Neon、Helium、Carbon）与 YouTube 摘要将失败，需先在 Google 开启记录。')
     : L('Explicit models (Neon, Helium, Carbon) and YouTube require Gemini History on and run as normal Gemini chats — use a dedicated Google account. Auto, Search, Image, Music and Video use temporary chat.', '明確指定模型（Neon、Helium、Carbon）與 YouTube 需開啟 Gemini 對話記錄並以一般對話執行，建議使用專用 Google 帳戶；Auto、搜尋、圖片、音樂與影片使用臨時對話。', '明确指定模型（Neon、Helium、Carbon）与 YouTube 需开启 Gemini 对话历史记录并以普通对话运行，建议使用专用 Google 账户；Auto、搜索、图片、音乐与视频使用临时对话。');
-  return el('section', { class: 'account-subscription', 'data-history': a.id },
-    el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录')), badge(label, badgeTone, false, { 'data-history-status': '' }),
-      btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending || accountBusy()) })),
-    el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
-      el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage on Google', '到 Google 管理對話記錄', '前往 Google 管理历史记录')),
-      !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(check.checkedAt))));
+
+  const mCheck = memoryChecks.get(a.id);
+  const mEnabled = blocked ? null : mCheck?.enabled;
+  const mLabel = mCheck?.pending ? L('Checking…', '查詢中…', '查询中…')
+    : !mCheck || blocked ? L('Not checked', '尚未查詢', '尚未查询')
+    : mCheck?.unconfirmed ? L('Not verified', '未能確認', '未能确认')
+    : mEnabled == null ? t('unknown') : mEnabled ? L('On', '已開啟', '已开启') : L('Off', '已關閉', '已关闭');
+  const mTone = mEnabled === true || mCheck?.unconfirmed ? 'amber' : mEnabled === false ? 'teal' : '';
+  const mHint = mCheck?.throttled ? L('Wait 30 seconds between checks.', '每隔 30 秒可查詢一次。', '每隔 30 秒可查询一次。')
+    : mCheck?.unconfirmed ? L('Memory change could not be verified — check again before relying on it.', '記憶設定變更未能確認，請重新查詢核實。', '记忆设置变更未能确认，请重新查询核实。')
+    : mCheck?.failed ? L('Could not check this setting.', '暫時無法取得設定。', '暂时无法获取设置。')
+    : mCheck?.checkedAt && mEnabled == null ? L('Google did not report this setting.', 'Google 沒有提供這項設定的狀態。', 'Google 未提供这项设置的状态。')
+    : mEnabled === true ? L('Strongly recommended to turn off: leaving Gemini Memory (Personal Intelligence) on lets API prompts and coding chats contaminate all conversations on this Google account.', '強烈建議關閉：開啟 Gemini 記憶（個人化智能）會讓 API 與程式開發對話滲入帳戶記憶，污染此 Google 帳戶上的所有對話。', '强烈建议关闭：开启 Gemini 记忆（个性化智能）会让 API 与编程对话渗入账号记忆，污染此 Google 账号上的所有对话。')
+    : L('Controls Gemini App Settings → Personal Intelligence → Memory (enable_personal_context_gemini). Turning off keeps API chats from contaminating other conversations without deleting existing chats.', '對應 Gemini App「設定 → 個人化智能 → 記憶」（enable_personal_context_gemini）。關閉可防止 API 對話污染其他對話，且不會刪除現有對話記錄。', '对应 Gemini App「设置 → 个性化智能 → 记忆」（enable_personal_context_gemini）。关闭可防止 API 对话污染其他对话，且不会删除现有对话记录。');
+
+  return el('div', { class: 'privacy-stack' },
+    el('section', { class: 'account-subscription', 'data-history': a.id },
+      el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini chat history', 'Gemini 對話記錄', 'Gemini 对话历史记录')), badge(label, badgeTone, false, { 'data-history-status': '' }),
+        btn(L('Check history setting', '查看記錄設定', '查看历史记录设置'), () => requestHistory(a.id), { class: 'compact quiet', 'data-action': 'check-history', 'data-id': a.id, disabled: Boolean(blocked || check?.pending || accountBusy()) })),
+      el('div', { class: 'subscription-meta help', role: 'status' }, blocked || hint,
+        el('a', { href: 'https://myactivity.google.com/product/gemini', target: '_blank', rel: 'noopener noreferrer' }, L('Manage on Google', '到 Google 管理對話記錄', '前往 Google 管理历史记录')),
+        !blocked && check?.checkedAt && el('time', { datetime: check.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(check.checkedAt)))),
+    el('section', { class: 'account-subscription', 'data-memory': a.id },
+      el('div', { class: 'subscription-summary' }, el('strong', {}, L('Gemini Memory (Personal Intelligence)', 'Gemini 記憶（個人化智能）', 'Gemini 记忆（个性化智能）')), badge(mLabel, mTone, false, { 'data-memory-status': '' }),
+        btn(L('Check memory', '查看記憶設定', '查看记忆设置'), () => requestMemory(a.id), { class: 'compact quiet', 'data-action': 'check-memory', 'data-id': a.id, disabled: Boolean(blocked || mCheck?.pending || accountBusy()) }),
+        !blocked && typeof mEnabled === 'boolean' && btn(mEnabled ? L('Turn off Memory', '關閉記憶', '关闭记忆') : L('Turn on Memory', '開啟記憶', '开启记忆'), () => confirmMemoryChange(a, !mEnabled), { class: mEnabled ? 'compact primary' : 'compact quiet', 'data-action': 'toggle-memory', 'data-id': a.id, disabled: Boolean(mCheck?.pending || accountBusy() || DEMO) })),
+      el('div', { class: 'subscription-meta help', role: 'status' }, blocked || mHint,
+        !blocked && mCheck?.checkedAt && el('time', { datetime: mCheck.checkedAt }, L('Last checked ', '上次查詢：', '上次查询：') + date(mCheck.checkedAt)))));
+}
+function confirmMemoryChange(a, enabled) {
+  const title = enabled ? L('Turn on Gemini Memory?', '開啟 Gemini 記憶？', '开启 Gemini 记忆？') : L('Turn off Gemini Memory?', '關閉 Gemini 記憶？', '关闭 Gemini 记忆？');
+  const description = enabled
+    ? L('Turning on Gemini Memory (Personal Intelligence) lets Gemini learn from API and coding conversations on this Google account, which can contaminate all other chats.', '開啟 Gemini 記憶（個人化智能）會讓 Gemini 從此 Google 帳戶上的 API 與程式對話學習，可能污染所有其他對話。', '开启 Gemini 记忆（个性化智能）会让 Gemini 从此 Google 账号上的 API 与编程对话学习，可能污染所有其他对话。')
+    : L('Recommended for API accounts: turns off Settings → Personal Intelligence → Memory (enable_personal_context_gemini) for this Google account and verifies the change by reading back. Existing chats are not deleted.', 'API 帳戶強烈建議關閉：將停用此 Google 帳戶的「設定 → 個人化智能 → 記憶」（enable_personal_context_gemini）並讀回確認，不會刪除現有對話。', 'API 账号强烈建议关闭：将停用此 Google 账号的「设置 → 个性化智能 → 记忆」（enable_personal_context_gemini）并读回确认，不会删除现有对话。');
+  confirmDialog(title, description, accountDisplayName(a) + ' · ' + a.id, async () => { await requestMemory(a.id, enabled); }, enabled ? L('Turn on Memory', '開啟記憶', '开启记忆') : L('Turn off Memory', '關閉記憶', '关闭记忆'), true);
 }
 // Only an authenticated, visible Accounts page schedules read-only status checks.
-let statusScan = null;
+let statusScan = null, memoryBatch = null;
 const statusChecked = new Map();
 const canManageStatus = a => a.enabled && a.authenticationStatus === 'signed_in' && a.routingAllowed !== false;
 const activeAccount = id => S.accounts?.find(a => a.id === id && canManageStatus(a));
-const accountBusy = () => Boolean(statusScan);
+const accountBusy = () => Boolean(statusScan || memoryBatch?.busy);
 function historyGroups() {
   const eligible = (S.accounts || []).filter(canManageStatus);
   const on = eligible.filter(a => historyChecks.get(a.id)?.enabled === true);
   const off = eligible.filter(a => historyChecks.get(a.id)?.enabled === false).length;
   return { on, off, total: eligible.length, unknown: eligible.length - off - on.length };
+}
+function memoryGroups() {
+  const eligible = (S.accounts || []).filter(canManageStatus);
+  const on = eligible.filter(a => memoryChecks.get(a.id)?.enabled === true);
+  const off = eligible.filter(a => memoryChecks.get(a.id)?.enabled === false).length;
+  return { on, off, total: eligible.length, unknown: eligible.length - off - on.length };
+}
+function memoryPanel() {
+  const { on, off, total, unknown } = memoryGroups();
+  const risk = on.length > 0 ? 'on' : total > 0 && off === total ? 'clear' : 'unknown';
+  const summary = memoryBatch?.busy
+    ? L(`Turning off Memory… ${memoryBatch.done}/${memoryBatch.total}`, `正在關閉記憶… ${memoryBatch.done}/${memoryBatch.total}`, `正在关闭记忆… ${memoryBatch.done}/${memoryBatch.total}`)
+    : memoryBatch?.summary
+      ? memoryBatch.summary
+      : statusScan
+        ? L(`Checking account status… ${statusScan.total - statusScan.waiting.size}/${statusScan.total}`, `正在查詢帳戶狀態… ${statusScan.total - statusScan.waiting.size}/${statusScan.total}`, `正在查询账户状态… ${statusScan.total - statusScan.waiting.size}/${statusScan.total}`)
+        : on.length > 0
+          ? L(`${on.length} account(s) have Memory ON · ${off} off · ${unknown} unchecked`, `${on.length} 個帳戶已開啟記憶 · ${off} 個已關閉 · ${unknown} 個未確認`, `${on.length} 个账号已开启记忆 · ${off} 个已关闭 · ${unknown} 个未确认`)
+          : L(`${off} / ${total} accounts confirmed Memory OFF · ${unknown} unchecked`, `${off} / ${total} 個帳戶已確認關閉記憶 · ${unknown} 個未確認`, `${off} / ${total} 个账号已确认关闭记忆 · ${unknown} 个未确认`);
+  return el('section', { class: 'privacy-panel', id: 'memory-panel', 'data-memory-risk': risk, 'aria-label': L('Gemini Memory protection', 'Gemini 記憶防護', 'Gemini 记忆防护') },
+    el('div', { class: 'privacy-copy' },
+      el('div', { class: 'row' },
+        el('strong', {}, on.length > 0
+          ? L('Strongly recommended: turn off Gemini Memory across API accounts', '強烈建議：立即關閉 API 帳戶的 Gemini 記憶（個人化智能）', '强烈建议：立即关闭 API 账号的 Gemini 记忆（个性化智能）')
+          : L('Gemini Memory (Personal Intelligence) guard', 'Gemini 記憶（個人化智能）防護', 'Gemini 记忆（个性化智能）防护')),
+        on.length > 0
+          ? badge(L(`${on.length} on`, `${on.length} 個開啟`, `${on.length} 个开启`), 'amber', true)
+          : risk === 'clear'
+            ? badge(L('All off', '已全部關閉', '已全部关闭'), 'teal', true)
+            : badge(L('Unchecked', '待檢查', '待检查'), '', true)),
+      el('p', { class: 'help' }, L('Explicit models require History on, so leaving Memory (enable_personal_context_gemini) on lets API prompts and code pollute all other conversations on the Google account. Turning Memory off does not delete existing chats or break explicit models.', '明確指定模型必須開啟對話記錄，若同時開啟「記憶（enable_personal_context_gemini）」，API 與程式碼對話會滲入帳戶記憶並污染所有其他對話。關閉記憶不會刪除舊對話，也不影響明確模型運作。', '明确指定模型必须开启历史记录，若同时开启「记忆（enable_personal_context_gemini）」，API 与代码对话会渗入账号记忆并污染所有其他对话。关闭记忆不会删除旧对话，也不影响明确模型运行。')),
+      el('p', { class: 'privacy-progress', role: 'status', id: 'memory-progress' }, summary)),
+    el('div', { class: 'privacy-actions' },
+      btn(L('Check status', '檢查狀態', '检查状态'), () => scanAccountStatus('manual'), { id: 'refresh-account-status-panel', class: 'quiet', disabled: DEMO || accountBusy() || !total }),
+      btn(L('Turn off Memory for all', '一鍵關閉全部記憶', '一键关闭全部记忆') + ' (' + on.length + ')', () => confirmMemoryBatch(on), { id: 'disable-all-memory', class: 'primary', disabled: DEMO || accountBusy() || !on.length })));
+}
+function confirmMemoryBatch(targets) {
+  if (!targets.length) return;
+  const ids = targets.map(a => a.id);
+  const names = targets.map(a => accountDisplayName(a)).join(', ');
+  confirmDialog(
+    L(`Turn off Gemini Memory for ${ids.length} account(s)?`, `關閉這 ${ids.length} 個帳戶的 Gemini 記憶？`, `关闭这 ${ids.length} 个账号的 Gemini 记忆？`),
+    L('Disables Settings → Personal Intelligence → Memory (enable_personal_context_gemini) for each selected Google account and verifies by reading back. Existing chats are not deleted and explicit models continue working normally.', '將為所選 Google 帳戶逐一關閉「設定 → 個人化智能 → 記憶」（enable_personal_context_gemini）並讀回確認。不會刪除現有對話，明確模型亦可繼續正常使用。', '将为所选 Google 账号逐一关闭「设置 → 个性化智能 → 记忆」（enable_personal_context_gemini）并读回确认。不会删除现有对话，明确模型也可继续正常使用。'),
+    names,
+    () => runMemoryBatchOff(ids),
+    L(`Turn off Memory (${ids.length})`, `關閉記憶（${ids.length}）`, `关闭记忆（${ids.length}）`),
+    true,
+  );
+}
+async function runMemoryBatchOff(ids) {
+  if (DEMO || accountBusy() || !ids.length) return;
+  const epoch = S.epoch;
+  const job = { busy: true, done: 0, ok: 0, failed: 0, total: ids.length, summary: '' };
+  memoryBatch = job; paintStatus();
+  try {
+    for (const id of ids) {
+      if (S.epoch !== epoch || !S.authenticated || memoryBatch !== job) break;
+      const ok = await requestMemory(id, false, true);
+      job.done++;
+      if (ok) job.ok++; else job.failed++;
+      paintStatus(id);
+    }
+    job.summary = job.failed
+      ? L(`Turned off Memory for ${job.ok}/${job.total} accounts (${job.failed} failed — retry individually).`, `已關閉 ${job.ok}/${job.total} 個帳戶的記憶（${job.failed} 個失敗，請個別重試）。`, `已关闭 ${job.ok}/${job.total} 个账号的记忆（${job.failed} 个失败，请单独重试）。`)
+      : L(`Verified Memory OFF for ${job.ok}/${job.total} accounts.`, `已確認關閉 ${job.ok}/${job.total} 個帳戶的記憶。`, `已确认关闭 ${job.ok}/${job.total} 个账号的记忆。`);
+    if (S.epoch === epoch && S.authenticated) toast(job.summary);
+  } finally {
+    job.busy = false;
+    if (S.epoch === epoch && S.authenticated) paintStatus();
+  }
 }
 function historyPulse() {
   const { on, off, total, unknown } = historyGroups();
@@ -930,26 +1030,38 @@ function historyPulse() {
       btn(L('Refresh', '更新', '刷新'), () => scanAccountStatus('manual'), { id: 'refresh-account-status', class: 'compact quiet', disabled: DEMO || accountBusy() || !total })));
 }
 function accountStatusStrip(a) {
-  const eligible = canManageStatus(a), h = eligible ? historyChecks.get(a.id) : null;
+  const eligible = canManageStatus(a), h = eligible ? historyChecks.get(a.id) : null, m = eligible ? memoryChecks.get(a.id) : null;
   const sub = a.subscription;
   const plan = sub?.source === 'official' && sub.status === 'ok' ? subscriptionLabel(sub) : null;
-  const checking = h?.pending || statusScan?.waiting.has(a.id);
-  const history = !eligible ? L('Skipped', '略過', '跳过') : checking ? L('Checking…', '查詢中…', '查询中…')
+  const checkingH = h?.pending || statusScan?.waiting.has(a.id);
+  const checkingM = m?.pending || statusScan?.waiting.has(a.id);
+  const history = !eligible ? L('Skipped', '略過', '跳过') : checkingH ? L('Checking…', '查詢中…', '查询中…')
     : h?.enabled === false ? L('Off', '已關閉', '已关闭') : h?.enabled === true ? L('On', '已開啟', '已开启')
     : h?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : h?.failed ? L('Failed', '查詢失敗', '查询失败') : h?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
   const historyLabel = L('History: ', '記錄：', '历史：') + history;
   const historyDetail = h?.errorCode ? ` (${h.errorCode}${h.errorStatus ? ` · HTTP ${h.errorStatus}` : ''})` : '';
+  const memory = !eligible ? L('Skipped', '略過', '跳过') : checkingM ? L('Checking…', '查詢中…', '查询中…')
+    : m?.enabled === false ? L('Off', '已關閉', '已关闭') : m?.enabled === true ? L('On', '已開啟', '已开启')
+    : m?.unconfirmed ? L('Unverified', '未確認', '未确认') : m?.throttled ? L('Wait 30s', '稍後重試', '稍后重试') : m?.failed ? L('Failed', '查詢失敗', '查询失败') : m?.checkedAt ? t('unknown') : L('Check', '查詢', '查询');
+  const memoryLabel = L('Memory: ', '記憶：', '记忆：') + memory;
+  const memoryDetail = m?.errorCode ? ` (${m.errorCode}${m.errorStatus ? ` · HTTP ${m.errorStatus}` : ''})` : '';
   return el('span', { class: 'account-status-strip', 'data-status-strip': a.id },
-    el('span', { class: 'plan-pill' }, plan || (checking ? L('Checking plan…', '查詢訂閱中…', '查询订阅中…') : L('Plan unknown', '訂閱未確認', '订阅未确认'))),
+    el('span', { class: 'plan-pill' }, plan || (checkingH ? L('Checking plan…', '查詢訂閱中…', '查询订阅中…') : L('Plan unknown', '訂閱未確認', '订阅未确认'))),
     btn(historyLabel, () => requestHistory(a.id), {
       class: 'history-chip', 'data-history-state': h?.enabled === true ? 'on' : h?.enabled === false ? 'off' : 'unknown',
-      'data-action': 'row-history', 'data-id': a.id, disabled: !eligible || Boolean(checking || accountBusy() || DEMO),
+      'data-action': 'row-history', 'data-id': a.id, disabled: !eligible || Boolean(checkingH || accountBusy() || DEMO),
       title: (h?.checkedAt ? L('Last checked: ', '上次查詢：', '上次查询：') + date(h.checkedAt) : historyLabel) + historyDetail,
+    }),
+    (m && (typeof m.enabled === 'boolean' || m.pending || m.failed || m.throttled || m.unconfirmed || m.checkedAt)) && btn(memoryLabel, () => requestMemory(a.id), {
+      class: 'memory-chip', 'data-memory-state': m?.enabled === false ? 'off' : m?.enabled === true ? 'on' : 'unknown',
+      'data-action': 'row-memory', 'data-id': a.id, disabled: !eligible || Boolean(checkingM || accountBusy() || DEMO),
+      title: (m?.checkedAt ? L('Last checked: ', '上次查詢：', '上次查询：') + date(m.checkedAt) : memoryLabel) + memoryDetail,
     }));
 }
 function paintStatus(id) {
   if (S.route !== 'accounts' || !S.authenticated) return;
   const saved = captureFocus();
+  $('memory-panel')?.replaceWith(memoryPanel());
   $('history-pulse')?.replaceWith(historyPulse());
   for (const a of S.accounts || []) {
     if (id && id !== a.id) continue;
@@ -983,6 +1095,36 @@ async function requestHistory(id, batch = false) {
     if (!batch && S.epoch === epoch && S.authenticated) paintStatus(id);
   }
 }
+async function requestMemory(id, enabled, batch = false) {
+  if (DEMO || !S.authenticated || (!batch && accountBusy())) return false;
+  const previous = memoryChecks.get(id);
+  if (previous?.pending) return false;
+  const write = typeof enabled === 'boolean';
+  const epoch = S.epoch, check = { pending: true };
+  if (!batch) memoryBatch = null;
+  memoryChecks.set(id, check);
+  if (!batch) paintStatus(id);
+  try {
+    const options = write ? { method: 'PATCH', data: { enabled, confirmed: true } } : { method: 'POST', data: {} };
+    const { memory: result } = await api('/accounts/' + encodeURIComponent(id) + '/memory', options);
+    if (write && result?.enabled !== enabled) throw { code: 'INVALID_RESPONSE' };
+    check.enabled = result.enabled;
+    check.checkedAt = result.checkedAt;
+    if (write && !batch && S.epoch === epoch) toast(enabled ? L('Gemini Memory turned on.', '已開啟 Gemini 記憶。', '已开启 Gemini 记忆。') : L('Gemini Memory turned off and verified.', '已關閉 Gemini 記憶並完成驗證。', '已关闭 Gemini 记忆并完成验证。'));
+    return true;
+  } catch (error) {
+    check.throttled = !write && Boolean(error?.code?.endsWith('_CHECK_THROTTLED'));
+    if (check.throttled && previous) Object.assign(check, { enabled: previous.enabled, checkedAt: previous.checkedAt });
+    check.errorCode = error?.code || '';
+    check.errorStatus = error?.status || null;
+    check.unconfirmed = write;
+    check.failed = true;
+    return false;
+  } finally {
+    check.pending = false;
+    if (!batch && S.epoch === epoch && S.authenticated) paintStatus(id);
+  }
+}
 async function eachAccount(ids, work) {
   let next = 0;
   async function worker() { while (next < ids.length) await work(ids[next++]); }
@@ -991,17 +1133,19 @@ async function eachAccount(ids, work) {
 async function scanAccountStatus(trigger) {
   if (DEMO || accountBusy() || S.route !== 'accounts' || !S.authenticated || document.hidden) return;
   const manual = trigger === 'manual';
-  const due = (S.accounts || []).filter(a => canManageStatus(a) && !historyChecks.get(a.id)?.pending &&
+  const due = (S.accounts || []).filter(a => canManageStatus(a) && !historyChecks.get(a.id)?.pending && !memoryChecks.get(a.id)?.pending &&
     (manual || Date.now() - (statusChecked.get(a.id) ?? -Infinity) >= 300000));
   if (!due.length) return;
   const job = { waiting: new Set(due.map(a => a.id)), total: due.length };
-  statusScan = job; paintStatus();
+  statusScan = job; memoryBatch = null; paintStatus();
   const current = () => statusScan === job && S.authenticated && S.route === 'accounts' && !document.hidden && (manual || S.auto);
   try {
     await eachAccount([...job.waiting], async id => {
       const account = activeAccount(id);
       if (!current() || !account) return;
       await requestHistory(id, true);
+      if (!current()) return;
+      await requestMemory(id, undefined, true);
       if (!current()) return;
       const last = Date.parse(account.subscription?.lastAttemptAt || account.subscription?.updatedAt || '');
       if (!subscriptionPending.has(id) && (manual || !Number.isFinite(last) || Date.now() - last >= 3600000)) {
@@ -1665,6 +1809,7 @@ function accountsPage() {
   if (!models.includes(S.testModel)) S.testModel = models.includes('gemini-helium') ? 'gemini-helium' : (models[0] || '');
   return [S.accountNotice && notice(S.accountNotice, '', { id: 'account-onboarding-note' }), S.accountNotice && link('keys', L('Next: create a caller key →', '下一步：建立呼叫端金鑰 →'), { class: 'button' }),
     poolPulseGrid(),
+    memoryPanel(),
     el('section', { class: 'accounts-command', 'aria-label': L('Account controls', '帳戶控制項') },
       el('div', { class: 'refresh-strip' }, el('p', { id: 'bulk-status', class: 'help', role: 'status', 'aria-live': 'polite', 'data-state': S.bulkError || S.bulkJob?.failed ? 'error' : S.bulkBusy ? 'running' : 'idle' }, bulkStatusText()), autoRefreshControl()),
       el('div', { class: 'daily-filters' },
@@ -2044,7 +2189,7 @@ function settingsPage() {
     el('fieldset', {}, el('legend', {}, L('Remote image URLs', '遠端圖片網址')), el('label', { class: 'check-label' }, el('input', { id: 'setting-allowRemoteImages', name: 'allowRemoteImages', type: 'checkbox', role: 'switch', checked: draft.allowRemoteImages === true, disabled: S.settingsBusy, 'aria-describedby': 'remote-images-help', onChange: event => changed('allowRemoteImages', event.target.checked) }), L('Allow remote image URLs', '允許遠端圖片 URL')), el('p', { class: 'help', id: 'remote-images-help' }, L('Off by default. When enabled, the gateway downloads public images and uploads them to Google. The image host sees the gateway IP. Public-address, redirect, size and timeout protections always apply. Base64 images are unaffected. Save to apply to new requests; requests already running may finish.', '預設關閉。開啟後，閘道會下載公網圖片並上傳 Google；圖片網站會見到閘道 IP。公網位址、重新導向、大小及逾時保護一直有效。Base64 圖片不受影響。儲存後套用至新請求；已執行的請求可能繼續完成。'))),
     el('fieldset', {}, el('legend', {}, L('MCP endpoint (POST /mcp)', 'MCP 端點（POST /mcp）')), el('label', { class: 'check-label' }, el('input', { id: 'setting-mcpEnabled', name: 'mcpEnabled', type: 'checkbox', role: 'switch', checked: draft.mcpEnabled !== false, disabled: S.settingsBusy, 'aria-describedby': 'mcp-enabled-help', onChange: event => changed('mcpEnabled', event.target.checked) }), L('Enable MCP Streamable HTTP endpoint', '啟用 MCP Streamable HTTP 端點')), el('p', { class: 'help', id: 'mcp-enabled-help' }, L('On by default. Exposes ask_gemini, gemini_search, and gemini_quota at POST /mcp using the same Bearer API keys, Origin allowlist, and multi-account pool. Local image file paths are blocked on HTTP /mcp. Save to apply to new requests; requests already running may finish.', '預設開啟。於 POST /mcp 提供 ask_gemini、gemini_search 與 gemini_quota 工具，共用 Bearer API 金鑰、Origin 白名單及多帳戶路由池；HTTP /mcp 會封鎖本機圖片檔案路徑。儲存後套用至新請求；已執行的請求可能繼續完成。'))),
     el('fieldset', {}, el('legend', {}, L('Native YouTube analysis (native_youtube)', '原生 YouTube 影片分析（native_youtube）', '原生 YouTube 视频分析（native_youtube）')), el('label', { class: 'check-label' }, el('input', { id: 'setting-nativeYoutubeEnabled', name: 'nativeYoutubeEnabled', type: 'checkbox', role: 'switch', checked: draft.nativeYoutubeEnabled === true, disabled: S.settingsBusy, 'aria-describedby': 'native-youtube-help native-youtube-risk', onChange: event => changed('nativeYoutubeEnabled', event.target.checked) }), L('Enable Native YouTube video analysis', '啟用原生 YouTube 影片分析', '启用原生 YouTube 视频分析')), el('p', { class: 'help', id: 'native-youtube-help' }, L('Off by default (can also be defaulted via GATEWAY_NATIVE_YOUTUBE=1|0 or set via gemini-gateway native-youtube). Enables native_youtube on /v1/* and gemini_youtube on POST /mcp using Google native youtube_tool. native_search stays temporaryChat: true; explicit gemini-neon/gemini-carbon/gemini-helium turns use persisted (non-temporary) chat because temporaryChat makes upstream ignore the requested mode. Save to apply to new requests.', '預設關閉（亦可透過 GATEWAY_NATIVE_YOUTUBE=1|0 設預設值，或用 gemini-gateway native-youtube 指令控制）。開啟後於 /v1/* 提供 native_youtube 及於 POST /mcp 提供 gemini_youtube；native_search 維持臨時對話（temporaryChat: true）；gemini-neon／gemini-carbon／gemini-helium 等指定模式回合必須使用非臨時對話（會寫入 Gemini 歷史），因為 temporaryChat 會令上游忽略指定模式。儲存後套用至新請求。', '默认关闭（也可通过 GATEWAY_NATIVE_YOUTUBE=1|0 设置默认值，或用 gemini-gateway native-youtube 命令控制）。开启后在 /v1/* 提供 native_youtube 并在 POST /mcp 提供 gemini_youtube；native_search 维持临时对话（temporaryChat: true）；gemini-neon／gemini-carbon／gemini-helium 等指定模式回合必须使用非临时对话（会写入 Gemini 历史），因为 temporaryChat 会让上游忽略指定模式。保存后应用于新请求。')), notice(L('Risk & boundary: Google upstream has no YouTube-only scope — each native_youtube turn temporarily disables temporaryChat with global native tools enabled. The gateway rejects and withholds any response reporting other native tools (502) and runs best-effort DeleteConversation cleanup afterward, but cannot prevent Google server-side from attempting connected personal extensions (e.g. Gmail/Drive) under prompt injection, and a network error during cleanup may leave that conversation in Gemini history (conversationCleanedUp: false). Enable only for trusted callers, or disable personal Workspace extensions / use a dedicated Google account when sharing access.', '風險與邊界：Google 上游協議沒有「僅限 YouTube」權限鎖，每次 native_youtube 回合均須暫時停用 temporaryChat 並開啟全域原生工具。閘道會攔截並扣留任何回報非 YouTube 工具的回應（502），並於結束後盡力以 DeleteConversation 刪除該對話，但無法阻止 Google 伺服器端在遭遇提示詞注入時嘗試存取已連結的個人擴充功能（如 Gmail／Drive）；若刪除時斷網，該回合亦可能殘留於 Gemini 歷史紀錄（conversationCleanedUp: false）。建議只對受信任呼叫端啟用；如需共用存取，請關閉個人 Workspace 擴充功能或改用不含私人資料的獨立帳號。', '风险与边界：Google 上游协议没有“仅限 YouTube”权限锁，每次 native_youtube 回合均须暂时停用 temporaryChat 并开启全局原生工具。网关会拦截并扣留任何回报非 YouTube 工具的响应（502），并在结束后尽力通过 DeleteConversation 删除该对话，但无法阻止 Google 服务器端在遭遇提示词注入时尝试访问已关联的个人扩展（如 Gmail/Drive）；若删除时断网，该回合也可能残留在 Gemini 历史记录中（conversationCleanedUp: false）。建议仅对受信任调用方启用；如需共享访问，请关闭个人 Workspace 扩展或改用不含私人数据的独立账号。'), 'amber', { id: 'native-youtube-risk' })),
-    el('fieldset', {}, el('legend', {}, L('Prefix cache (Robin continuation)', '前綴重用（Robin 對話續接）', '前缀复用（Robin 对话续接）')), el('label', { class: 'check-label' }, el('input', { id: 'setting-prefixCacheEnabled', name: 'prefixCacheEnabled', type: 'checkbox', role: 'switch', checked: draft.prefixCacheEnabled === true, disabled: S.settingsBusy, 'aria-describedby': 'prefix-cache-help', onChange: event => changed('prefixCacheEnabled', event.target.checked) }), L('Enable stateless prefix-cache continuation', '啟用無狀態前綴重用續接', '启用无状态前缀复用续接')), S.overview?.prefixCache && el('p', { class: 'help mono', id: 'prefix-cache-stats' }, prefixCacheStatsText(S.overview.prefixCache)), el('p', { class: 'help', id: 'prefix-cache-help' }, L('Off by default (can also be defaulted via GATEWAY_PREFIX_CACHE=1|0; cursor limits tunable at startup via GATEWAY_PREFIX_CACHE_MAX_ENTRIES and GATEWAY_PREFIX_CACHE_MAX_PER_OWNER). Reuses in-memory Robin continuation handles for exact-matching conversation prefixes (note: explicit gemini-neon/gemini-carbon/gemini-helium turns are persisted in the Google account Gemini history; only Auto/mode 6 stay temporaryChat: true) so multi-turn text and prompt-tool sessions send only the new delta (prompt-payload bytes saved only; no guaranteed proportional drop in weekly quota). Clients remain 100% stateless; media/file attachments, structured output, native search/YouTube, and gemini-auto bypass automatically, and stale handles fall back seamlessly to full replay. Enabling this option overrides store: false for continuation caching only (store: true still returns HTTP 400): cursors live in RAM only, are isolated per API key, and stay reusable for up to 25 minutes idle or 60 minutes total; the prefix cache keeps no retrievable responses. Turning off immediately clears in-memory cursors.', '預設關閉（亦可透過 GATEWAY_PREFIX_CACHE=1|0 設預設值；游標上限可於啟動時以 GATEWAY_PREFIX_CACHE_MAX_ENTRIES 及 GATEWAY_PREFIX_CACHE_MAX_PER_OWNER 調整）。對完全吻合的對話前綴重用記憶體中的 Robin 續接控制碼（注意：gemini-neon／gemini-carbon／gemini-helium 等指定模式回合會寫入 Google 帳戶的 Gemini 歷史；只有 Auto／mode 6 維持 temporaryChat: true），讓多輪文字與工具迴圈只傳送新 Delta（只節省提示內容位元組，不保證每週配額按比例下降）。客戶端維持 100% 無狀態；圖片／音訊／影片／檔案附件、結構化輸出、原生搜尋／YouTube 與 gemini-auto 會自動略過，失效控制碼則於首字輸出前無縫回退完整重播。啟用此選項會忽略 store: false，但僅用於續接控制碼（store: true 仍然回傳 HTTP 400）：游標只存於記憶體、按 API 金鑰隔離，最長於閒置 25 分鐘或建立後 60 分鐘內可重用；此重用機制不會保存任何可供日後檢索的回覆。關閉時會立即清空記憶體游標。', '默认关闭（也可通过 GATEWAY_PREFIX_CACHE=1|0 设置默认值；游标上限可在启动时通过 GATEWAY_PREFIX_CACHE_MAX_ENTRIES 和 GATEWAY_PREFIX_CACHE_MAX_PER_OWNER 调整）。对完全匹配的对话前缀复用内存中的 Robin 续接句柄（注意：gemini-neon／gemini-carbon／gemini-helium 等指定模式回合会写入 Google 账户的 Gemini 历史；只有 Auto／mode 6 维持 temporaryChat: true），让多轮文本与工具循环只发送新 Delta（仅节省提示内容字节，不保证每周配额按比例下降）。客户端保持 100% 无状态；图片／音频／视频／文件附件、结构化输出、原生搜索／YouTube 与 gemini-auto 会自动跳过，失效句柄在首字输出前无缝回退完整重播。启用此选项会忽略 store: false，但仅用于续接句柄（store: true 仍返回 HTTP 400）：游标只保存在内存、按 API 密钥隔离，最长在闲置 25 分钟或创建后 60 分钟内可复用；此复用机制不会保存任何可供日后检索的回复。关闭时会立即清空内存游标。'))),
+    el('fieldset', {}, el('legend', {}, L('Prefix cache (Robin continuation)', '前綴重用（Robin 對話續接）', '前缀复用（Robin 对话续接）')), el('label', { class: 'check-label' }, el('input', { id: 'setting-prefixCacheEnabled', name: 'prefixCacheEnabled', type: 'checkbox', role: 'switch', checked: draft.prefixCacheEnabled === true, disabled: S.settingsBusy, 'aria-describedby': 'prefix-cache-help', onChange: event => changed('prefixCacheEnabled', event.target.checked) }), L('Enable stateless prefix-cache continuation', '啟用無狀態前綴重用續接', '启用无状态前缀复用续接')), S.overview?.prefixCache && el('p', { class: 'help mono', id: 'prefix-cache-stats' }, prefixCacheStatsText(S.overview.prefixCache)), el('p', { class: 'help', id: 'prefix-cache-help' }, L('On by default (set GATEWAY_PREFIX_CACHE=0 to opt out; cursor limits tunable at startup via GATEWAY_PREFIX_CACHE_MAX_ENTRIES and GATEWAY_PREFIX_CACHE_MAX_PER_OWNER). Reuses in-memory Robin continuation handles for exact-matching conversation prefixes (note: explicit gemini-neon/gemini-carbon/gemini-helium turns are persisted in the Google account Gemini history; only Auto/mode 6 stay temporaryChat: true) so multi-turn text and prompt-tool sessions send only the new delta and avoid creating a new Gemini history chat on every turn (prompt-payload bytes saved only; no guaranteed proportional drop in weekly quota). Clients remain 100% stateless; media/file attachments, structured output, native search/YouTube, and gemini-auto bypass automatically, and stale handles fall back seamlessly to full replay. Enabling this option overrides store: false for continuation caching only (store: true still returns HTTP 400): cursors live in RAM only, are isolated per API key, and stay reusable for up to 25 minutes idle or 60 minutes total; the prefix cache keeps no retrievable responses. Turning off immediately clears in-memory cursors.', '預設開啟（可透過 GATEWAY_PREFIX_CACHE=0 停用；游標上限可於啟動時以 GATEWAY_PREFIX_CACHE_MAX_ENTRIES 及 GATEWAY_PREFIX_CACHE_MAX_PER_OWNER 調整）。對完全吻合的對話前綴重用記憶體中的 Robin 續接控制碼（注意：gemini-neon／gemini-carbon／gemini-helium 等指定模式回合會寫入 Google 帳戶的 Gemini 歷史；只有 Auto／mode 6 維持 temporaryChat: true），讓多輪文字與工具迴圈只傳送新 Delta 並大幅減少 Gemini 歷史對話堆積（只節省提示內容位元組，不保證每週配額按比例下降）。客戶端維持 100% 無狀態；圖片／音訊／影片／檔案附件、結構化輸出、原生搜尋／YouTube 與 gemini-auto 會自動略過，失效控制碼則於首字輸出前無縫回退完整重播。啟用此選項會忽略 store: false，但僅用於續接控制碼（store: true 仍然回傳 HTTP 400）：游標只存於記憶體、按 API 金鑰隔離，最長於閒置 25 分鐘或建立後 60 分鐘內可重用；此重用機制不會保存任何可供日後檢索的回覆。關閉時會立即清空記憶體游標。', '默认开启（可通过 GATEWAY_PREFIX_CACHE=0 停用；游标上限可在启动时通过 GATEWAY_PREFIX_CACHE_MAX_ENTRIES 和 GATEWAY_PREFIX_CACHE_MAX_PER_OWNER 调整）。对完全匹配的对话前缀复用内存中的 Robin 续接句柄（注意：gemini-neon／gemini-carbon／gemini-helium 等指定模式回合会写入 Google 账户的 Gemini 历史；只有 Auto／mode 6 维持 temporaryChat: true），让多轮文本与工具循环只发送新 Delta 并大幅减少 Gemini 历史对话堆积（仅节省提示内容字节，不保证每周配额按比例下降）。客户端保持 100% 无状态；图片／音频／视频／文件附件、结构化输出、原生搜索／YouTube 与 gemini-auto 会自动跳过，失效句柄在首字输出前无缝回退完整重播。启用此选项会忽略 store: false，但仅用于续接句柄（store: true 仍返回 HTTP 400）：游标只保存在内存、按 API 密钥隔离，最长在闲置 25 分钟或创建后 60 分钟内可复用；此复用机制不会保存任何可供日后检索的回复。关闭时会立即清空内存游标。'))),
     el('div', { class: 'capability-fact', id: 'setting-continuation' }, el('strong', {}, L('Opaque continuation: unsupported', '不透明對話續接：不支援')), el('p', { class: 'help' }, L('Read-only capability. Clients replay full history; the gateway does not summarize it. Session limits control local routing, not stored conversations.', '唯讀能力說明。客戶端重播完整歷史，閘道不會另做摘要。工作階段限制僅控制本機路由，並非對話儲存。'))),
     el('p', { class: 'help', id: 'draft-state', role: 'status' }, settingsDirty() ? L('Unsaved draft retained when changing pages.', '未儲存草稿會在切換頁面時保留。') : L('No unsaved changes.', '沒有未儲存變更。')),
     el('div', { class: 'actions' }, el('button', { type: 'submit', id: 'save-settings', class: 'primary', disabled: S.settingsBusy || !settingsDirty() }, S.settingsBusy ? L('Saving…', '儲存中…') : L('Save changes', '儲存變更')), btn(L('Discard draft', '捨棄草稿'), () => { S.draft = null; S.settingsError = ''; S.settingsSaved = false; updateContent(); }, { id: 'discard-settings', disabled: S.settingsBusy || !S.draft })),
@@ -2519,7 +2664,7 @@ function makeDemo() {
   ];
   const requests = Array.from({ length: 64 }, (_, i) => ({ id: `req_demo_${String(6400 - i).padStart(5, '0')}`, at: ago(i * 22 + 12), path: i % 4 ? '/v1/chat/completions' : '/v1/responses', model: ['gemini-helium', 'gemini-neon', 'gemini-flash-lite'][i % 3], accountId: i % 5 === 0 ? 'acct_reserve' : i % 2 ? 'acct_primary' : 'acct_secondary', status: i % 17 === 5 ? 429 : i % 23 === 12 ? 502 : 200, durationMs: 360 + ((i * 237 + 103) % 1850) + (i % 9 === 0 ? 900 : 0), errorCode: i % 17 === 5 ? 'RATE_LIMITED' : i % 23 === 12 ? 'UPSTREAM_UNAVAILABLE' : null, toolCalls: i % 6 === 0 ? 1 : 0, continued: false }));
   const sessions = Array.from({ length: 8 }, (_, i) => ({ id: `sess_demo_${String(i + 1).padStart(3, '0')}`, accountId: i % 2 ? 'acct_secondary' : 'acct_primary', turns: [12, 6, 3, 8, 2, 17, 4, 1][i], lastUsedAt: ago(i * 58 + 12), inFlight: i < 3 ? 1 : 0 }));
-  const settings = { host: '127.0.0.1', port: 18989, timeoutMs: 120000, maxConcurrent: 6, maxRequestImages: 24, queueWaitMs: 0, queueMaxPending: 16, downgradeBackoffRetries: 0, prefixCacheEnabled: false, maxBodyBytes: 4194304, continuation: false, allowRemoteImages: false, mcpEnabled: true, nativeYoutubeEnabled: false, sessionTtlMs: 1800000, maxSessions: 256 };
+  const settings = { host: '127.0.0.1', port: 18989, timeoutMs: 120000, maxConcurrent: 6, maxRequestImages: 24, queueWaitMs: 0, queueMaxPending: 16, downgradeBackoffRetries: 0, prefixCacheEnabled: true, maxBodyBytes: 4194304, continuation: false, allowRemoteImages: false, mcpEnabled: true, nativeYoutubeEnabled: false, sessionTtlMs: 1800000, maxSessions: 256 };
   return syncDemoState({
     version: 'demo', uptimeSeconds: 31384, mode: 'native-direct', toolProtocol: 'prompt', ready: true,
     metrics: { requests: 3132, errors: 20, active: 3, successRate: 99.36, p50Ms: 1248, p95Ms: 2840 },

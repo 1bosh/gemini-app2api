@@ -65,9 +65,11 @@ function jsonErrorResponse(error) {
   const upstreamMessage = extractSafeUpstreamMessage(error, { singleLine: true });
   const message = code === 'NATIVE_PRECONDITION_REQUIRED'
     ? `[${code}] Google rejected this request as a precondition failure${upstreamMessage ? ` (upstream: ${upstreamMessage})` : ''}. Try gemini-app/gemini-auto to check whether an explicit model mode is restricted, or if native Gemini Terms of Service have not been accepted, run /connect again (with GEMINI_OPENCODE_ACCEPT_TERMS unset or 1) or accept terms in the official Gemini mobile app.`
-    : upstreamMessage
-      ? `${code} (upstream: ${upstreamMessage})`
-      : error?.message || code;
+    : code === 'MODEL_DOWNGRADE_REJECTED'
+      ? `[${code}] Google downgraded the requested model to Auto${upstreamMessage ? ` (upstream: ${upstreamMessage})` : ''}. Ensure Gemini History is enabled at https://myactivity.google.com/product/gemini (Google forces Auto when History is off), check account plan eligibility, or switch to gemini-app/gemini-auto.`
+      : upstreamMessage
+        ? `${code} (upstream: ${upstreamMessage})`
+        : error?.message || code;
   const headers = { 'content-type': 'application/json' };
   if (status === 413 || NON_RETRYABLE_ERROR_CODES.has(code)) {
     headers['x-should-retry'] = 'false';
@@ -218,7 +220,7 @@ export function createOpenCodeFetch({
   sseHighWaterBytes = DEFAULT_SSE_HIGH_WATER_BYTES,
   sseMaxBufferedBytes = DEFAULT_SSE_MAX_BUFFERED_BYTES,
   streamThoughts = false,
-  prefixCache = false,
+  prefixCache = true,
   continuationCache: providedContinuationCache = null,
 } = {}) {
   if (typeof resolveAccessToken !== 'function') {
@@ -573,7 +575,10 @@ export function createOpenCodeFetch({
           'utf8',
         );
         const effectivePromptChars =
-          continuationTurn?.active && Number.isFinite(canonicalPromptChars) && canonicalPromptChars > 0
+          continuationTurn?.active &&
+          continuationTurn.status !== 'bypass' &&
+          Number.isFinite(canonicalPromptChars) &&
+          canonicalPromptChars > 0
             ? canonicalPromptChars
             : promptChars;
         const usage = estimateUsage({
@@ -911,7 +916,12 @@ export function createOpenCodeFetch({
           },
         });
         activeStreamContinuationTurn = continuationTurn;
-        if (continuationTurn?.active && Number.isFinite(canonicalPromptChars) && canonicalPromptChars > 0) {
+        if (
+          continuationTurn?.active &&
+          continuationTurn.status !== 'bypass' &&
+          Number.isFinite(canonicalPromptChars) &&
+          canonicalPromptChars > 0
+        ) {
           effectiveStreamPromptChars = canonicalPromptChars;
         }
 

@@ -17,7 +17,7 @@ Use this skill when the user wants to:
     - **Tool Routing**: five live ON/OFF switches persisted per profile (`--profile antigravity` in `~/.gemini-app2api-mcp/settings.json`):
       - **Image Generation (Nano Banana)** (default ON)
       - **Music Generation (Lyria)** (default ON)
-      - **Video Generation (Veo)** (default ON; AI Plus / Pro / Ultra; non-temporary chat with best-effort cleanup)
+      - **Video Generation (Veo)** (default ON; AI Plus / Pro / Ultra; temporary chat)
       - **Google Search** (default ON)
       - **YouTube Summary** (default OFF; opt-in non-temporary chat with best-effort cleanup due to third-party video prompt-injection risk)
     - **Worker Subagent**: default model selector (`Auto (by plan)` or any eligible model for the active plan) used by `gemini-app-worker` / `ask_gemini` when `model` is omitted.

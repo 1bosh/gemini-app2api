@@ -479,7 +479,8 @@ test('createStreamFn honors OpenClaw requestAuth v1 with assertCurrent() and str
   assert.equal(doneEvent.reason, 'toolUse');
   assert.equal(seenToken, 'fresh_oauth_token');
   assert.equal(resolveCount, 1);
-  assert.equal(assertCurrentCount, 1);
+  // 1 pre-dispatch check + 1 pre-commit prefix-cache guard (default ON).
+  assert.equal(assertCurrentCount, 2);
   assert.equal(doneEvent.message.content.some((b) => b.type === 'toolCall' && b.name === 'read'), true);
 });
 

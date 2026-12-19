@@ -55,7 +55,7 @@ function gateControl() {
   return { promise, release };
 }
 
-test("prefixCacheEnabled defaults OFF, respects GATEWAY_PREFIX_CACHE env precedence, and toggles live via Admin API", async (t) => {
+test("prefixCacheEnabled defaults ON, respects GATEWAY_PREFIX_CACHE=0 opt-out precedence, and toggles live via Admin API", async (t) => {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "g2a-pc-state-"));
   fs.chmodSync(dir, 0o700);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -65,22 +65,21 @@ test("prefixCacheEnabled defaults OFF, respects GATEWAY_PREFIX_CACHE env precede
   assert.equal(parsePrefixCacheEnv("0"), false);
   assert.throws(() => parsePrefixCacheEnv("yes"), { code: "INVALID_PREFIX_CACHE" });
 
-  const sEnv = new StateStore({ directory: dir, prefixCacheDefault: true });
-  assert.equal(sEnv.settings().prefixCacheEnabled, true);
-  assert.equal(Object.hasOwn(sEnv.data.settings, "prefixCacheEnabled"), false);
-  sEnv.updateSettings({ prefixCacheEnabled: false });
+  const sEnv = new StateStore({ directory: dir, prefixCacheDefault: false });
   assert.equal(sEnv.settings().prefixCacheEnabled, false);
+  assert.equal(Object.hasOwn(sEnv.data.settings, "prefixCacheEnabled"), false);
+  sEnv.updateSettings({ prefixCacheEnabled: true });
+  assert.equal(sEnv.settings().prefixCacheEnabled, true);
 
   const f = await fixture({ accountCount: 1 });
   t.after(f.close);
-  assert.equal(f.store.settings().prefixCacheEnabled, false);
+  assert.equal(f.store.settings().prefixCacheEnabled, true);
 
   // Invalid type rejected cleanly.
   const bad = await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: "true" } });
   assert.equal(bad.status, 400);
   assert.equal((await bad.json()).error.code, "INVALID_SETTINGS");
 
-  // Default OFF: no X-Gemini-Prefix-Cache header, never passes continuation.
   const seen = [];
   f.app.provider.openTurn = (_token, opts) => {
     seen.push(opts);
@@ -95,29 +94,33 @@ test("prefixCacheEnabled defaults OFF, respects GATEWAY_PREFIX_CACHE env precede
       cancel() {},
     };
   };
-  // store:false is irrelevant while the toggle is off: still no capture, no header.
-  const offRes = await sendChat(f, { model: "gemini-neon", store: false, messages: [{ role: "user", content: "Hi" }] });
-  assert.equal(offRes.status, 200);
-  assert.equal(offRes.headers.get("x-gemini-prefix-cache"), null);
-  assert.equal(seen[0].continuation, undefined);
-  assert.equal(f.app.overview().prefixCache.enabled, false);
-  assert.equal(f.app.overview().prefixCache.entries, 0);
 
-  // Toggle ON live via Admin API.
-  const onPatch = await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: true } });
-  assert.equal(onPatch.status, 200);
-  assert.equal((await onPatch.json()).prefixCacheEnabled, true);
+  // Default ON: seeds immediately.
   assert.equal(f.app.overview().prefixCache.enabled, true);
-
   const r1 = await sendChat(f, { model: "gemini-neon", messages: [{ role: "user", content: "Seed turn" }] });
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get("x-gemini-prefix-cache"), "seed");
   assert.equal(f.app.overview().prefixCache.entries, 1);
 
-  // Toggle OFF live -> clears in-memory cursors immediately.
+  // Toggle OFF live -> clears in-memory cursors immediately and stops capturing.
   const offPatch = await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: false } });
   assert.equal(offPatch.status, 200);
+  assert.equal((await offPatch.json()).prefixCacheEnabled, false);
+  assert.equal(f.app.overview().prefixCache.enabled, false);
   assert.equal(f.app.overview().prefixCache.entries, 0);
+
+  // store:false is irrelevant while the toggle is off: still no capture, no header.
+  const offRes = await sendChat(f, { model: "gemini-neon", store: false, messages: [{ role: "user", content: "Hi" }] });
+  assert.equal(offRes.status, 200);
+  assert.equal(offRes.headers.get("x-gemini-prefix-cache"), null);
+  assert.equal(seen[1].continuation, undefined);
+  assert.equal(f.app.overview().prefixCache.entries, 0);
+
+  // Toggle back ON live via Admin API.
+  const onPatch = await f.admin("settings", { method: "PATCH", body: { prefixCacheEnabled: true } });
+  assert.equal(onPatch.status, 200);
+  assert.equal((await onPatch.json()).prefixCacheEnabled, true);
+  assert.equal(f.app.overview().prefixCache.enabled, true);
 });
 
 test("multi-turn seed -> delta hit sends only delta with persisted (non-temporary) chat, keeps full prompt_tokens + cached_tokens across Chat/Responses & stream/buffered", async (t) => {

@@ -2,13 +2,13 @@ import crypto from 'node:crypto';
 import { openDirectTurn as defaultOpenDirectTurn } from '../../src/gateway/native-transport.mjs';
 import { NativeDirectProvider as DefaultNativeDirectProvider } from '../../src/native-provider.mjs';
 import { ContinuationCache } from '../../src/gateway/continuation-cache.mjs';
-import { resolveOptInBoolean } from '../../src/gateway/continuation-turn.mjs';
+import { resolveOptOutBoolean } from '../../src/gateway/continuation-turn.mjs';
 import { createGeminiStreamHandler } from '../pi/stream.js';
 import { normalizeGeminiAppModelId, PROVIDER_ID } from './models.js';
 
 export function resolveOpenClawPrefixCache(pluginConfig, env = process.env, explicitOverride = undefined) {
   if (typeof explicitOverride === 'boolean') return explicitOverride;
-  return resolveOptInBoolean(pluginConfig?.prefixCache, env?.GEMINI_OPENCLAW_PREFIX_CACHE);
+  return resolveOptOutBoolean(pluginConfig?.prefixCache, env?.GEMINI_OPENCLAW_PREFIX_CACHE);
 }
 
 export function createOpenClawStreamFnFactory({
