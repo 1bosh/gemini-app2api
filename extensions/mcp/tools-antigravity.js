@@ -244,6 +244,7 @@ export function createAntigravityUiActions({
     if (!restartRequired) {
       lastUiRestartKind = null;
     }
+    const modeSwitchLocked = Boolean(profileName === 'antigravity' && status.managedByPlugin);
     return {
       supported: true,
       ...status,
@@ -257,6 +258,7 @@ export function createAntigravityUiActions({
       directModeActive,
       directBridge,
       directBridgeTargetActive,
+      modeSwitchLocked,
       restartRequired,
       restartKind,
     };

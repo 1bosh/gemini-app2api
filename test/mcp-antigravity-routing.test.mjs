@@ -244,7 +244,17 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
   const lockedSwitch = await handlers.callTool('gemini_account_ui_action', { action: 'set_connection_mode', connection_mode: 'direct' }, app);
   assert.equal(lockedSwitch.isError, true);
   assert.match(lockedSwitch.content[0].text, /ANTIGRAVITY_ROUTING_ACTIVE/);
+  const lockedOmittedSwitch = await handlers.callTool('gemini_account_ui_action', { action: 'set_connection_mode' }, app);
+  assert.equal(lockedOmittedSwitch.isError, true);
+  assert.match(lockedOmittedSwitch.content[0].text, /ANTIGRAVITY_ROUTING_ACTIVE/);
   assert.equal(settingsStore.readState().connectionMode, 'gateway');
+
+  // Separate non-Antigravity profile is NOT cross-locked by Antigravity routing
+  const otherProfileStore = createMcpFeatureSettingsStore({ settingsPath: path.join(tmpDir, 'other-profile-settings.json'), profile: 'default' });
+  const otherProfileHandlers = makeHandlers(t, routingMgr, otherProfileStore);
+  const otherModeSwitch = await otherProfileHandlers.callTool('gemini_account_ui_action', { action: 'set_connection_mode', connection_mode: CONNECTION_MODE_GATEWAY }, app);
+  assert.equal(otherModeSwitch.isError, undefined);
+  assert.equal(otherProfileStore.readState().connectionMode, CONNECTION_MODE_GATEWAY);
 
   // 4. Switching MCP back to Direct Mode STILL allows Disable & Restore
   settingsStore.setConnectionMode(CONNECTION_MODE_DIRECT);

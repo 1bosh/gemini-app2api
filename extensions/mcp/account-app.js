@@ -1839,7 +1839,13 @@ ${ACCOUNT_APP_CSS}
     const isGateway = state.connectionMode === 'gateway';
     const targetMode = isGateway ? 'direct' : 'gateway';
     const agy = state.antigravityRouting;
-    const lockedByRouting = Boolean(agy && agy.supported && agy.managedByPlugin);
+    const lockedByRouting = Boolean(
+      agy && agy.supported && (
+        typeof agy.modeSwitchLocked === 'boolean'
+          ? agy.modeSwitchLocked
+          : (agy.managedByPlugin && state.features?.profile === 'antigravity')
+      ),
+    );
     const btnDisabled = Boolean(disabled || lockedByRouting);
     return el('div', { class: 'mode-bar' + (lockedByRouting ? ' locked' : ''), 'data-role': 'connection-mode-bar' },
       el('div', { class: 'mode-bar-row' },
