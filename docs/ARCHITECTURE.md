@@ -142,12 +142,13 @@ Standalone zero-dependency stdio MCP server, Gateway Mode client, and Antigravit
 
 | Module(s) | Role |
 | :--- | :--- |
-| `cli.js`, `server.js` | CLI entry (`serve`, login/status/config commands) & stdio JSON-RPC server (`DEFAULT_MAX_CONCURRENT_REQUESTS = 8`). |
+| `cli.js`, `server.js` | CLI entry (`serve`, `login`/`status`/`quota`/`proxy`/`antigravity-routing`) & stdio JSON-RPC server (`DEFAULT_MAX_CONCURRENT_REQUESTS = 8`). |
 | `tools.js` | Core MCP tool handlers (`ask_gemini`, `gemini_search`, `gemini_generate_image`, `gemini_generate_music`, `gemini_generate_video`, `gemini_quota`, `gemini_account`). |
 | `tools-attachments.js` | Local image, audio, video, and PDF attachment validation, MIME detection, and payload limits. |
-| `tools-antigravity.js` | App-only UI actions for Antigravity Gateway Mode, model profiles, and routing. |
+| `tools-antigravity.js` | App-only UI actions for Antigravity Gateway / Direct Bridge routing, model profiles, and bridge health checks. |
 | `account-app.js`, `account-app-i18n.js`, `account-app-styles.js` | Interactive MCP App (`ui://gemini-app/account.html`) HTML, CSS, and i18n (`en`, `zh-HK`, `zh-CN`) for OAuth, quota, and routing. |
-| `antigravity-routing.js`, `antigravity-routing-io.js`, `antigravity-routing-models.js` | Transactional `~/.gemini/config/config.json` manager (`gateway` & `models` keys only) with `O_NOFOLLOW`/symlink guards, cross-process locking, HTTPS/loopback validation, and MDM/env override checks. |
+| `direct-bridge.js`, `direct-bridge-config.js` | Loopback OpenAI-compatible HTTP bridge (`mcp-gemini-app proxy`, default `127.0.0.1:49690`) for Direct OAuth Antigravity routing, with `0600` atomic bridge config (`direct-bridge.json`), bearer auth, and `/health` probing. |
+| `antigravity-routing.js`, `antigravity-routing-io.js`, `antigravity-routing-models.js` | Transactional `~/.gemini/config/config.json` manager (`gateway` & `models` keys only) supporting Gateway and Direct Bridge (`enable --direct`) targets with `O_NOFOLLOW`/symlink guards, cross-process locking, HTTPS/loopback validation, and MDM/env override checks. |
 | `gateway-client.js` | HTTP client for Gateway Connection Mode (`/v1/*` + optional `POST /mcp`). |
 | `settings.js`, `auth.js` | Profile-scoped feature/worker settings (`0600` atomic store) and OAuth loopback/token/terms manager. |
 

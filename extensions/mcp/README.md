@@ -85,7 +85,11 @@ claude mcp add gemini-app -- npx -y mcp-gemini-app
 npx -y mcp-gemini-app status   # Check auth status & token validity
 npx -y mcp-gemini-app quota    # Print subscription tier & remaining quota
 npx -y mcp-gemini-app logout   # Remove locally stored credentials
+npx -y mcp-gemini-app proxy    # Start local Direct OAuth bridge (127.0.0.1:49690)
+npx -y mcp-gemini-app antigravity-routing enable --direct  # Route Antigravity via Direct Bridge
 ```
+
+- **Antigravity Direct OAuth Bridge**: When running Antigravity without a full Gateway, keep `npx -y mcp-gemini-app proxy` running in the background and enable routing with `npx -y mcp-gemini-app antigravity-routing enable --direct` (or via the **Antigravity Model Routing** card in `gemini_account`). Bridge port and dedicated loopback bearer key are stored in `~/.gemini-app2api-mcp/direct-bridge.json` (`0600`). Use `antigravity-routing status` / `antigravity-routing disable [--force]` to inspect or restore `~/.gemini/config/config.json`.
 
 ## Bridge runtime updates
 

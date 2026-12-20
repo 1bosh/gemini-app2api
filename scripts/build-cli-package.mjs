@@ -29,6 +29,7 @@ export const ALLOWED_CLI_RUNTIME_FILES = Object.freeze([
   'extensions/mcp/antigravity-routing.js',
   'extensions/mcp/antigravity-routing-io.js',
   'extensions/mcp/antigravity-routing-models.js',
+  'extensions/mcp/direct-bridge-config.js',
   'extensions/mcp/gateway-client.js',
   'extensions/mcp/settings.js',
   'extensions/mcp/account-app.js',

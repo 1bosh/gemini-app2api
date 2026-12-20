@@ -968,6 +968,46 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '離線 CLI 緊急還原',
     'zh-CN': '离线 CLI 紧急恢复',
   }),
+  agyRoutingDirectSignInFirst: Object.freeze({
+    en: 'Sign in with your Google account above first to use Direct OAuth with Antigravity.',
+    'zh-HK': '請先於上方登入 Google 帳號，即可於直連 OAuth 模式下套用至 Antigravity。',
+    'zh-CN': '请先在上方登录 Google 账号，即可在直连 OAuth 模式下应用至 Antigravity。',
+  }),
+  agyRoutingBridgeRunning: Object.freeze({
+    en: 'Local Bridge running',
+    'zh-HK': '本機橋接運行中',
+    'zh-CN': '本地桥接运行中',
+  }),
+  agyRoutingBridgeStopped: Object.freeze({
+    en: 'Start local bridge to enable without Gateway',
+    'zh-HK': '啟動輕量本機橋接即可免安裝 Gateway 套用',
+    'zh-CN': '启动轻量本地桥接即可免安装 Gateway 应用',
+  }),
+  agyRoutingBridgePortConflict: Object.freeze({
+    en: 'Another local service is using the bridge port. Stop it or run the bridge with a different --port.',
+    'zh-HK': '本機橋接連接埠正被其他服務佔用，請釋放該連接埠或以 --port 指定其他連接埠啟動。',
+    'zh-CN': '本地桥接端口正被其他服务占用，请释放该端口或使用 --port 指定其他端口启动。',
+  }),
+  agyRoutingBridgeCheckBtn: Object.freeze({
+    en: 'Check Bridge',
+    'zh-HK': '檢查連線',
+    'zh-CN': '检查连接',
+  }),
+  agyRoutingConfirmDirectItem1: Object.freeze({
+    en: 'Routes ALL Antigravity chats through your local Direct Bridge using this Google sign-in (replaces built-in Google account quota).',
+    'zh-HK': '將所有 Antigravity 對話經本機輕量橋接路由至此 Google 登入帳號（會取代內建 Google 帳號額度）。',
+    'zh-CN': '将所有 Antigravity 对话经本地轻量桥接路由至此 Google 登录账号（会替代内置 Google 账号额度）。',
+  }),
+  agyRoutingConfirmDirectItem3: Object.freeze({
+    en: 'Writes a dedicated local loopback key to ~/.gemini/config/config.json (0600); your Google OAuth token is never written there.',
+    'zh-HK': '僅將本機專用金鑰寫入 ~/.gemini/config/config.json（0600），不會寫入您的 Google OAuth 憑證。',
+    'zh-CN': '仅将本地专用密钥写入 ~/.gemini/config/config.json（0600），不会写入你的 Google OAuth 凭据。',
+  }),
+  agyRoutingBridgeKeepRunningNote: Object.freeze({
+    en: 'Keep `npx -y mcp-gemini-app proxy` running while using Antigravity with Direct OAuth routing.',
+    'zh-HK': '使用直連 OAuth 全局模型路由期間，請保持 `npx -y mcp-gemini-app proxy` 運行。',
+    'zh-CN': '使用直连 OAuth 全局模型路由期间，请保持 `npx -y mcp-gemini-app proxy` 运行。',
+  }),
   agyRoutingRestartBadge: Object.freeze({
     en: 'Restart required',
     'zh-HK': '需要重新啟動',

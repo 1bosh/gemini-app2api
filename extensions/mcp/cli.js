@@ -8,6 +8,14 @@ import {
 } from '../../src/gateway/native-conversation-cleanup.mjs';
 import { createMcpAuthManager } from './auth.js';
 import { createAntigravityRoutingManager } from './antigravity-routing.js';
+import {
+  DEFAULT_DIRECT_BRIDGE_PORT,
+  ensureDirectBridgeConfig,
+  probeDirectBridge as defaultProbeDirectBridge,
+  readDirectBridgeConfig,
+  resolveDirectBridgeConfigPath,
+} from './direct-bridge-config.js';
+import { createDirectOpenAiBridge as defaultCreateDirectOpenAiBridge } from './direct-bridge.js';
 import { createMcpFeatureSettingsStore, normalizeSettingsProfile } from './settings.js';
 import { createMcpToolHandlers, parseMcpNativeYoutubeEnv } from './tools.js';
 import { createMcpServer, MCP_SERVER_VERSION } from './server.js';
@@ -27,7 +35,10 @@ Usage:
   mcp-gemini-app conversations clear-all [--yes] [--json]  Permanently delete ALL Gemini conversations on this account
   mcp-gemini-app logout          Remove locally stored OAuth credentials
   mcp-gemini-app antigravity-routing status             Inspect Antigravity config.json Gateway routing status
+  mcp-gemini-app antigravity-routing enable --direct  Configure Antigravity config.json to use the running local bridge
   mcp-gemini-app antigravity-routing disable [--force]  Restore Antigravity config.json and disable Gateway routing
+  mcp-gemini-app proxy [--port <n>]                 Run lightweight loopback OpenAI bridge using Direct OAuth
+  mcp-gemini-app proxy status                       Check if the local Direct OAuth bridge is running
   mcp-gemini-app --version       Print version
   mcp-gemini-app --help          Show this help
 
@@ -60,6 +71,10 @@ export async function runMcpCli(
     authManager,
     toolHandlers,
     antigravityRoutingManager,
+    directBridgeConfigPath,
+    probeBridge = defaultProbeDirectBridge,
+    createBridge = defaultCreateDirectOpenAiBridge,
+    signal,
     listAllConversations = defaultListAllNativeConversations,
     clearAllConversations = defaultClearAllNativeConversations,
   } = {},
@@ -87,6 +102,74 @@ export async function runMcpCli(
       const info = manager.getStatus();
       stdout.write(JSON.stringify(info, null, 2) + '\n');
       return 0;
+    }
+    if (sub === 'enable') {
+      for (const arg of args) {
+        if (arg !== '--direct') {
+          stderr.write(`Unknown argument for \`antigravity-routing enable\`: ${arg}\n`);
+          return 2;
+        }
+      }
+      if (!args.includes('--direct')) {
+        stderr.write(
+          'Missing `--direct` flag for `antigravity-routing enable` (expected `mcp-gemini-app antigravity-routing enable --direct`).\n',
+        );
+        return 2;
+      }
+      const bridgeConfigPath = directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env });
+      let cfg;
+      try {
+        cfg = readDirectBridgeConfig(bridgeConfigPath);
+      } catch (err) {
+        const prefix = err?.code ? `[${err.code}] ` : '';
+        stderr.write(`${prefix}${err?.message || String(err)}\n`);
+        return 1;
+      }
+      if (!cfg) {
+        stderr.write('Local Direct Bridge is not running. Start it first with `npx -y mcp-gemini-app proxy`.\n');
+        return 1;
+      }
+      const probe = await probeBridge(cfg);
+      if (!probe?.running) {
+        if (probe?.portConflict) {
+          stderr.write(
+            `[DIRECT_BRIDGE_PORT_CONFLICT] Port ${cfg.port} is in use by another process instead of the Local Direct Bridge. Start the bridge on another port with \`npx -y mcp-gemini-app proxy --port <n>\`.\n`,
+          );
+        } else {
+          stderr.write(
+            '[DIRECT_BRIDGE_NOT_RUNNING] Local Direct Bridge is not running. Start it first with `npx -y mcp-gemini-app proxy`.\n',
+          );
+        }
+        return 1;
+      }
+      if (!probe.signedIn) {
+        stderr.write('[MCP_AUTH_REQUIRED] Sign in first with `mcp-gemini-app login`.\n');
+        return 1;
+      }
+      const routableModels = Array.isArray(probe.routableModels) ? probe.routableModels : [];
+      if (routableModels.length === 0) {
+        stderr.write('[NO_ROUTABLE_GATEWAY_MODELS] No routable models available.\n');
+        return 1;
+      }
+      const manager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
+      try {
+        const res = manager.enable({
+          url: probe.url,
+          apiKey: cfg.apiKey,
+          routableModels,
+        });
+        const modelCount = res.status?.modelIds?.length ?? routableModels.length;
+        const defaultId = res.status?.defaultModelId || 'auto';
+        stdout.write(
+          `Antigravity model routing configured for Local Direct Bridge (${probe.url}, ${modelCount} model(s), default: ${defaultId}).\n` +
+          'Restart Antigravity for changes to take effect.\n',
+        );
+        return 0;
+      } catch (err) {
+        const prefix = err?.code ? `[${err.code}] ` : '';
+        stderr.write(`${prefix}${err?.message || String(err)}\n`);
+        return 1;
+      }
     }
     if (sub === 'disable') {
       const allowedDisableFlags = new Set(['--force']);
@@ -123,10 +206,160 @@ export async function runMcpCli(
       }
     }
     stderr.write(
-      `${sub ? `Unknown subcommand for \`antigravity-routing\`: ${sub}` : 'Missing subcommand for `antigravity-routing` (expected `status` or `disable`)'}\n` +
+      `${sub ? `Unknown subcommand for \`antigravity-routing\`: ${sub}` : 'Missing subcommand for `antigravity-routing` (expected `status`, `enable --direct`, or `disable`)'}\n` +
       'Run `mcp-gemini-app --help` for usage.\n',
     );
     return 2;
+  }
+
+  if (command === 'proxy') {
+    const bridgeConfigPath = directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env });
+    let statusMode = false;
+    let port;
+    const parsePort = (rawPort) => {
+      if (!/^\d+$/.test(rawPort)) return null;
+      const parsed = Number(rawPort);
+      return Number.isSafeInteger(parsed) && parsed >= 1024 && parsed <= 65535 ? parsed : null;
+    };
+    if (args[0] === 'status') {
+      args.shift();
+      statusMode = true;
+      if (args.length > 0) {
+        stderr.write(`Unknown argument for \`proxy status\`: ${args[0]}\n`);
+        return 2;
+      }
+    } else {
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === '--status') {
+          statusMode = true;
+        } else if (arg === '--port') {
+          if (i + 1 >= args.length || !args[i + 1] || args[i + 1].startsWith('-')) {
+            stderr.write('Missing value for --port\nRun `mcp-gemini-app --help` for usage.\n');
+            return 2;
+          }
+          const parsed = parsePort(args[++i]);
+          if (parsed === null) {
+            stderr.write(`Invalid --port value (expected integer 1024..65535)\n`);
+            return 2;
+          }
+          port = parsed;
+        } else if (arg.startsWith('--port=')) {
+          const parsed = parsePort(arg.slice('--port='.length));
+          if (parsed === null) {
+            stderr.write(`Invalid --port value (expected integer 1024..65535)\n`);
+            return 2;
+          }
+          port = parsed;
+        } else {
+          stderr.write(`Unknown argument for \`proxy\`: ${arg}\n`);
+          return 2;
+        }
+      }
+      if (statusMode && port !== undefined) {
+        stderr.write('Cannot combine --status and --port.\n');
+        return 2;
+      }
+    }
+
+    if (statusMode) {
+      let cfg;
+      try {
+        cfg = readDirectBridgeConfig(bridgeConfigPath);
+      } catch (err) {
+        const prefix = err?.code ? `[${err.code}] ` : '';
+        stderr.write(`${prefix}${err?.message || String(err)}\n`);
+        return 1;
+      }
+      if (!cfg) {
+        stdout.write(
+          JSON.stringify(
+            {
+              running: false,
+              configured: false,
+              port: DEFAULT_DIRECT_BRIDGE_PORT,
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+        return 1;
+      }
+      const res = await probeBridge(cfg);
+      const statusPayload = {
+        running: Boolean(res?.running),
+        configured: true,
+        port: cfg.port,
+        url: res?.url ?? `http://127.0.0.1:${cfg.port}`,
+        portConflict: Boolean(res?.portConflict),
+        signedIn: Boolean(res?.signedIn ?? false),
+        routableModels: Array.isArray(res?.routableModels) ? res.routableModels : [],
+      };
+      stdout.write(JSON.stringify(statusPayload, null, 2) + '\n');
+      return statusPayload.running ? 0 : 1;
+    }
+
+    let cfg;
+    try {
+      cfg = ensureDirectBridgeConfig(bridgeConfigPath, { port });
+    } catch (err) {
+      const prefix = err?.code ? `[${err.code}] ` : '';
+      stderr.write(`${prefix}${err?.message || String(err)}\n`);
+      return 1;
+    }
+    const auth = authManager ?? createMcpAuthManager({ env });
+    const bridge = createBridge({
+      authManager: auth,
+      config: cfg,
+      env,
+      version: MCP_SERVER_VERSION,
+    });
+    let startInfo;
+    try {
+      startInfo = await bridge.start();
+    } catch (err) {
+      if (err?.code === 'EADDRINUSE') {
+        const probe = await probeBridge(cfg);
+        if (probe?.running) {
+          stdout.write(`Local Direct Bridge is already running on http://127.0.0.1:${cfg.port}\n`);
+          return 0;
+        }
+        stderr.write(`Port ${cfg.port} is already in use by another process. Pass --port <n> to use another port.\n`);
+        return 1;
+      }
+      const prefix = err?.code ? `[${err.code}] ` : '';
+      stderr.write(`${prefix}${err?.message || String(err)}\n`);
+      return 1;
+    }
+    const listeningPort = startInfo?.port ?? cfg.port;
+    stdout.write(`mcp-gemini-app Direct Bridge listening on http://127.0.0.1:${listeningPort}\n`);
+    if (!auth.status?.()?.signedIn) {
+      stderr.write('Not signed in yet. Run `mcp-gemini-app login` or sign in via the Gemini App panel.\n');
+    }
+    stdout.write(
+      'Enable Antigravity routing via the Gemini App panel or `mcp-gemini-app antigravity-routing enable --direct`. Press Ctrl+C to stop.\n',
+    );
+    try {
+      if (!signal?.aborted) {
+        await new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            process.off('SIGINT', finish);
+            process.off('SIGTERM', finish);
+            signal?.removeEventListener('abort', finish);
+            resolve();
+          };
+          process.once('SIGINT', finish);
+          process.once('SIGTERM', finish);
+          signal?.addEventListener('abort', finish, { once: true });
+        });
+      }
+    } finally {
+      await bridge.stop();
+    }
+    return 0;
   }
 
   const auth = authManager ?? createMcpAuthManager({ env });

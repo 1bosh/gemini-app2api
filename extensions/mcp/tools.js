@@ -112,6 +112,11 @@ import {
   createAntigravityRoutingManager,
   validateAntigravityGatewayUrl,
 } from './antigravity-routing.js';
+import {
+  probeDirectBridge as defaultProbeDirectBridge,
+  readDirectBridgeConfig as defaultReadDirectBridgeConfig,
+  resolveDirectBridgeConfigPath,
+} from './direct-bridge-config.js';
 import { createUpdateChecker } from '../../src/gateway/update-check.mjs';
 
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -392,6 +397,9 @@ export function createMcpToolHandlers({
   featureSettings,
   gatewayFetch,
   antigravityRoutingManager,
+  directBridgeConfigPath,
+  probeDirectBridge = defaultProbeDirectBridge,
+  readDirectBridgeConfig = defaultReadDirectBridgeConfig,
   env = process.env,
 } = {}) {
   const youtubeEnabled = enableYoutube === true;
@@ -2869,6 +2877,11 @@ export function createMcpToolHandlers({
     formatFriendlyMcpError,
     loginCommand,
     validateAntigravityGatewayUrl,
+    authManager,
+    env,
+    directBridgeConfigPath: directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env }),
+    probeDirectBridge,
+    readDirectBridgeConfig,
   });
 
   async function runAccountUiAction(args = {}, { signal } = {}) {

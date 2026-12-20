@@ -157,6 +157,7 @@ ${ACCOUNT_APP_CSS}
   let lastGatewayQuotaSyncedAt = 0;
   let copiedResetTimer = null;
   let agyCliCopiedTimer = null;
+  let agyBridgeCopiedTimer = null;
   let resizeObserver = null;
   let activePendingFlowDomId = null;
   let activePendingFlowHasUrl = false;
@@ -219,6 +220,7 @@ ${ACCOUNT_APP_CSS}
     antigravityPendingRestart: null, // null | 'enabled' | 'synced' | 'disabled'
     antigravityRestartDismissed: false,
     agyCliCopied: false,
+    agyBridgeCopied: false,
     banner: null,
     openDetails: {
       pendingCallback: false,
@@ -340,6 +342,10 @@ ${ACCOUNT_APP_CSS}
     if (agyCliCopiedTimer) {
       clearTimeout(agyCliCopiedTimer);
       agyCliCopiedTimer = null;
+    }
+    if (agyBridgeCopiedTimer) {
+      clearTimeout(agyBridgeCopiedTimer);
+      agyBridgeCopiedTimer = null;
     }
     state.manualCopyFlowId = null;
     state.copiedFlowId = null;
@@ -484,6 +490,10 @@ ${ACCOUNT_APP_CSS}
     if (agyCliCopiedTimer) {
       clearTimeout(agyCliCopiedTimer);
       agyCliCopiedTimer = null;
+    }
+    if (agyBridgeCopiedTimer) {
+      clearTimeout(agyBridgeCopiedTimer);
+      agyBridgeCopiedTimer = null;
     }
     if (typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', onViewResume);
@@ -657,6 +667,11 @@ ${ACCOUNT_APP_CSS}
       if (agyCliCopiedTimer) {
         clearTimeout(agyCliCopiedTimer);
         agyCliCopiedTimer = null;
+      }
+      state.agyBridgeCopied = false;
+      if (agyBridgeCopiedTimer) {
+        clearTimeout(agyBridgeCopiedTimer);
+        agyBridgeCopiedTimer = null;
       }
       autoAntigravityCheckedKey = null;
     }
@@ -918,6 +933,10 @@ ${ACCOUNT_APP_CSS}
     if (agyCliCopiedTimer) {
       clearTimeout(agyCliCopiedTimer);
       agyCliCopiedTimer = null;
+    }
+    if (agyBridgeCopiedTimer) {
+      clearTimeout(agyBridgeCopiedTimer);
+      agyBridgeCopiedTimer = null;
     }
       copiedResetTimer = setTimeout(() => {
         copiedResetTimer = null;
@@ -1284,6 +1303,29 @@ ${ACCOUNT_APP_CSS}
     render();
   }
 
+  async function onCopyAgyBridgeCommand() {
+    const cmd = 'npx -y mcp-gemini-app proxy';
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(cmd);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) copied = copyWithExecCommand(cmd);
+    if (!copied || disposed) return;
+    state.agyBridgeCopied = true;
+    if (agyBridgeCopiedTimer) clearTimeout(agyBridgeCopiedTimer);
+    agyBridgeCopiedTimer = setTimeout(() => {
+      agyBridgeCopiedTimer = null;
+      if (!disposed) {
+        state.agyBridgeCopied = false;
+        render();
+      }
+    }, COPIED_LABEL_MS);
+    render();
+  }
+
   async function onEnableAntigravityRouting() {
     if (state.busy) return;
     const agy = state.antigravityRouting;
@@ -1436,6 +1478,7 @@ ${ACCOUNT_APP_CSS}
     const isGateway = state.connectionMode === 'gateway';
     const gw = state.gateway || {};
     const overrides = agy.overrides || {};
+    const bridge = agy.directBridge || null;
     const isPendingRestart = state.antigravityPendingRestart !== null;
 
     let pillClass = 'muted';
@@ -1515,6 +1558,9 @@ ${ACCOUNT_APP_CSS}
               ),
               el('div', { class: 'agy-stepper-title' }, restartCardTitle),
               el('div', { class: 'agy-stepper-note' }, t('agyRoutingRestartHint')),
+              (agy.enabled && !agy.configCorrupt && (agy.directBridgeTargetActive || !isGateway))
+                ? el('div', { class: 'agy-stepper-note' }, t('agyRoutingBridgeKeepRunningNote'))
+                : null,
             ),
           ),
           el('div', { class: 'agy-stepper-kbds' },
@@ -1542,7 +1588,33 @@ ${ACCOUNT_APP_CSS}
     let preEnableHint = null;
     if (!agy.configCorrupt && !agy.unmanagedConflict) {
       if (!isGateway && !agy.enabled && !agy.managedByPlugin) {
-        preEnableHint = el('div', { class: 'subtitle', 'data-role': 'agy-direct-hint' }, t('agyRoutingDirectHint'));
+        if (!state.signedIn) {
+          preEnableHint = el('div', { class: 'subtitle', 'data-role': 'agy-direct-hint' }, t('agyRoutingDirectSignInFirst'));
+        } else if (bridge && bridge.running) {
+          preEnableHint = el('div', { class: 'agy-bridge-ready', 'data-role': 'agy-bridge-status' }, el('span', { class: 'dot' }), t('agyRoutingBridgeRunning'));
+        } else if (bridge && bridge.portConflict) {
+          preEnableHint = el('div', { class: 'history-notice', 'data-role': 'agy-bridge-conflict' }, t('agyRoutingBridgePortConflict'));
+        } else {
+          preEnableHint = el('div', { class: 'agy-bridge-box', 'data-role': 'agy-direct-hint' },
+            el('div', { class: 'agy-bridge-label' }, t('agyRoutingBridgeStopped')),
+            el('div', { class: 'agy-cli-cmd-row' },
+              el('code', { class: 'agy-cli-code' }, 'npx -y mcp-gemini-app proxy'),
+              el('button', {
+                type: 'button',
+                class: 'sm',
+                'data-role': 'agy-bridge-copy-btn',
+                onclick: onCopyAgyBridgeCommand,
+              }, state.agyBridgeCopied ? t('agyRoutingCopiedCmd') : t('agyRoutingCopyCmd')),
+              el('button', {
+                type: 'button',
+                class: 'sm',
+                'data-role': 'agy-bridge-check-btn',
+                disabled: state.busy,
+                onclick: onRefreshAntigravityRouting,
+              }, t('agyRoutingBridgeCheckBtn')),
+            ),
+          );
+        }
       } else if (isGateway && !gw.configured) {
         preEnableHint = el('div', { class: 'subtitle', 'data-role': 'agy-need-gateway' }, t('agyRoutingNeedGatewayHint'));
       } else if (isGateway && !agy.urlEligible) {
@@ -1569,9 +1641,9 @@ ${ACCOUNT_APP_CSS}
       ? el('div', { class: 'history-notice', 'data-role': 'agy-confirm-enable-box' },
           el('div', { class: 'agy-confirm-title' }, t('agyRoutingConfirmTitle')),
           el('ul', { class: 'agy-confirm-list' },
-            el('li', null, t('agyRoutingConfirmItem1')),
+            el('li', null, t(isGateway ? 'agyRoutingConfirmItem1' : 'agyRoutingConfirmDirectItem1')),
             el('li', null, t('agyRoutingConfirmItem2')),
-            el('li', null, t('agyRoutingConfirmItem3')),
+            el('li', null, t(isGateway ? 'agyRoutingConfirmItem3' : 'agyRoutingConfirmDirectItem3')),
             el('li', null, el('strong', null, t('agyRoutingConfirmItem4'))),
           ),
           el('div', { class: 'btn-row', style: 'margin-top:6px' },
@@ -1579,7 +1651,7 @@ ${ACCOUNT_APP_CSS}
               type: 'button',
               class: 'primary sm',
               'data-role': 'antigravity-confirm-enable-btn',
-              disabled: state.busy || !agy.canEnable || state.gatewayDirty,
+              disabled: state.busy || !agy.canEnable || (isGateway && state.gatewayDirty),
               onclick: onEnableAntigravityRouting,
             }, t('agyRoutingConfirmEnableBtn')),
             el('button', {
@@ -1613,7 +1685,7 @@ ${ACCOUNT_APP_CSS}
 
     const actionButtons = [];
     if (
-      isGateway &&
+      (isGateway || agy.canEnable) &&
       !agy.configCorrupt &&
       !agy.unmanagedConflict &&
       !agy.externallyModified &&
@@ -1627,7 +1699,7 @@ ${ACCOUNT_APP_CSS}
           type: 'button',
           class: agy.enabled ? 'sm' : 'primary',
           'data-role': agy.enabled ? 'antigravity-sync-btn' : 'antigravity-enable-btn',
-          disabled: state.busy || !agy.canEnable || state.gatewayDirty,
+          disabled: state.busy || !agy.canEnable || (isGateway && state.gatewayDirty),
           onclick: onEnableAntigravityRouting,
         }, agy.enabled ? t('agyRoutingSyncBtn') : t('agyRoutingEnableBtn')),
       );
