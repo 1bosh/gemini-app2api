@@ -704,15 +704,16 @@ function sleepAbortable(ms, signal) {
   });
 }
 
-function throwVideoBlockError(videoErr) {
+function throwVideoBlockError(videoErr, { committed = true } = {}) {
   const errName = videoErr?.errorName || 'UNSPECIFIED';
   const cleaned = videoErr?.userMessage ? sanitizeUpstreamMessage(videoErr.userMessage) : '';
+  const extra = committed ? { generationCommitted: true } : {};
   if (errName === 'OUT_OF_QUOTA') {
     reject(
       'NATIVE_QUOTA_EXHAUSTED',
       cleaned || 'Google Gemini video generation quota is temporarily exhausted.',
       429,
-      { generationCommitted: true },
+      extra,
     );
   }
   if (errName === 'UNSAFE_QUERY_FOR_VIDEO_GEN' || errName === 'UNSAFE_VIDEO_GENERATED') {
@@ -720,7 +721,7 @@ function throwVideoBlockError(videoErr) {
       'VIDEO_GENERATION_REJECTED',
       cleaned || `Google rejected the video generation request (${errName}).`,
       422,
-      { generationCommitted: true },
+      extra,
     );
   }
   if (errName === 'GENERATION_CANCELED') {
@@ -728,14 +729,14 @@ function throwVideoBlockError(videoErr) {
       'REQUEST_CANCELLED',
       cleaned || 'Video generation was cancelled by upstream.',
       499,
-      { generationCommitted: true },
+      extra,
     );
   }
   reject(
     'VIDEO_GENERATION_FAILED',
     cleaned || `Upstream video generation failed (${errName}).`,
     502,
-    { generationCommitted: true },
+    extra,
   );
 }
 
@@ -809,6 +810,8 @@ export async function startNativeVideoGeneration(
   let endEvent = null;
   let hadMalformedFrame = false;
   let committed = false;
+  let sawTurnIds = false;
+  let sawVideoEvidence = false;
 
   const markCommitted = () => {
     if (committed) return;
@@ -858,10 +861,11 @@ export async function startNativeVideoGeneration(
           responseId = ids.responseId;
         }
 
-        // Once upstream assigned a conversation + request ID for this Veo turn, treat it as
-        // committed so transient transport failures never replay ProcessQuery on another account.
+        // Record once upstream assigned a conversation + request ID for this Veo turn.
+        // We defer marking committed until non-quota video evidence or abnormal termination
+        // so a clean Phase-1 OUT_OF_QUOTA refusal (zero video started) can fail over in pools.
         if (conversationId && requestId) {
-          markCommitted();
+          sawTurnIds = true;
         }
 
         // 2. Typed native-tool isolation: fail closed if upstream reported a foreign tool.
@@ -883,14 +887,16 @@ export async function startNativeVideoGeneration(
         // 4. Decode VideoGenerationBlock (field 38) / GIF ImageGenerationBlock (field 21) and update monotonic state.
         const detailed = decodeGeneratedVideosDetailed(fields);
         if (detailed.malformed) hadMalformedFrame = true;
+        const hasNonQuotaError = detailed.errors.some((e) => e?.errorName !== 'OUT_OF_QUOTA');
         if (
           detailed.sawVideoBlock ||
           detailed.hasGeneratedVideoEvidence ||
           detailed.videos.length > 0 ||
           detailed.gifs.length > 0 ||
           detailed.pending.length > 0 ||
-          detailed.errors.length > 0
+          hasNonQuotaError
         ) {
+          sawVideoEvidence = true;
           markCommitted();
         }
         blockState = applyVideoBlockState(blockState, detailed, targetFormat);
@@ -899,6 +905,7 @@ export async function startNativeVideoGeneration(
       }
     }
   } catch (err) {
+    if (sawTurnIds) markCommitted();
     const cid = safeCleanupId();
     if (cid && err && typeof err === 'object') err.conversationId = cid;
     if (committed) throw ensureCommittedError(err);
@@ -910,12 +917,14 @@ export async function startNativeVideoGeneration(
   const cid = safeCleanupId();
   const terminalError = classifyNativeTurnEnd(endEvent, { signal, mediaLabel: 'video' });
   if (terminalError) {
+    if (sawTurnIds) markCommitted();
     if (committed) terminalError.generationCommitted = true;
     if (cid) terminalError.conversationId = cid;
     throw terminalError;
   }
 
   if (unexpectedToolSeen) {
+    if (sawTurnIds) markCommitted();
     reject(
       'NATIVE_VIDEO_UNEXPECTED_TOOL',
       'Upstream reported an unexpected non-video native tool invocation; response withheld for safety.',
@@ -925,6 +934,7 @@ export async function startNativeVideoGeneration(
   }
 
   if (conversationIdAmbiguous) {
+    if (sawTurnIds) markCommitted();
     reject(
       'NATIVE_VIDEO_RESPONSE_INVALID',
       'Upstream returned conflicting or invalid conversation identifiers during video generation.',
@@ -934,8 +944,10 @@ export async function startNativeVideoGeneration(
   }
 
   if (blockState.kind === 'error') {
+    const isPreCommitQuotaRefusal = blockState.error?.errorName === 'OUT_OF_QUOTA' && !sawVideoEvidence;
+    if (!isPreCommitQuotaRefusal && sawTurnIds) markCommitted();
     try {
-      throwVideoBlockError(blockState.error);
+      throwVideoBlockError(blockState.error, { committed: !isPreCommitQuotaRefusal });
     } catch (err) {
       if (cid && err && typeof err === 'object') err.conversationId = cid;
       throw err;
@@ -943,6 +955,7 @@ export async function startNativeVideoGeneration(
   }
 
   if (blockState.kind !== 'available' && blockState.kind !== 'pending') {
+    if (sawTurnIds) markCommitted();
     const errExtra = {
       ...(committed ? { generationCommitted: true } : {}),
       ...(cid ? { conversationId: cid } : {}),
@@ -963,6 +976,9 @@ export async function startNativeVideoGeneration(
       errExtra,
     );
   }
+
+  // Phase 1 returned available or pending video — ensure committed before returning to Phase 1b/2.
+  markCommitted();
 
   return {
     created: Math.floor(now() / 1000),

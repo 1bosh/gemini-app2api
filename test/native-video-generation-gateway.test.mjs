@@ -120,6 +120,18 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
       if (mode === 'malformed_block_then_unavailable') {
         return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'malformed' })], { type: 'end', httpStatus: 200, grpcStatus: 14, grpcMessage: 'unavailable' });
       }
+      if (mode === 'quota_failover_once' && openedTokens.length === 1) {
+        const quotaToolInner = m(2, Buffer.concat([m(1, Buffer.from('video_generation')), v(3, 4), m(4, m(2, m(9, v(1, 1))))]));
+        const quotaFrame = Buffer.concat([
+          v(1, 1),
+          m(1003, m(1, Buffer.concat([
+            m(2, Buffer.concat([m(1, Buffer.from('c_quota_1')), m(2, Buffer.from('r_quota_1'))])),
+            m(8, quotaToolInner),
+            v(9, 1),
+          ]))),
+        ]);
+        return makeFakeTurn([quotaFrame]);
+      }
       return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'available' })]);
     },
     downloadGeneratedVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'video.mp4' }),
@@ -143,6 +155,13 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
     assert.equal(rFail.headers.get('x-should-retry'), 'false');
     assert.equal(openedTokens.length, 1);
   }
+
+  // Clean Phase-1 structured ToolReport OUT_OF_QUOTA on Plus fails over to next paid account (no video burned)
+  openedTokens.length = 0;
+  mode = 'quota_failover_once';
+  const rQuotaFailover = await postJson('/v1/videos/generations', { prompt: 'Failover on Veo daily limit' });
+  assert.equal(rQuotaFailover.status, 200);
+  assert.equal(openedTokens.length, 2);
 });
 
 test('Gateway Veo Image-to-Video (I2V / R2V) and animated GIF generation on HTTP + /mcp', async (t) => {
