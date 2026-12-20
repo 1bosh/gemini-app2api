@@ -1450,6 +1450,7 @@ export function createGateway({
           pollTurn: pollVideoTurn,
           downloadVideo: downloadGeneratedVideo,
           downloadThumbnail: downloadGeneratedImage,
+          deleteConversation: effectiveDeleteConversation,
           onGenerationCommitted,
         });
       },

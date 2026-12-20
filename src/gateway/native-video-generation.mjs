@@ -6,8 +6,9 @@
  * enforces strict origin allowlist (contribution.usercontent.google.com/download +
  * lh3.googleusercontent.com/gg|gg-dl for thumbnails), redirect: 'error', strict HTTP 200
  * + MP4 container validation, typed native-tool isolation, irreversible generationCommitted
- * boundaries, pinned conversation identity tracking, and temporaryChat: true on both
- * ProcessQuery and GetConversationTurn (field 8 = 1) so no Gemini History conversation is saved.
+ * boundaries, pinned conversation identity tracking, and best-effort DeleteConversation
+ * cleanup in finally (temporaryChat must be false so Google's async Veo worker writes
+ * completed video results back for GetConversationTurn polling).
  */
 import crypto from 'node:crypto';
 import { parse } from '../../native-wire/protobuf.mjs';
@@ -28,7 +29,10 @@ import { openDirectTurn as defaultOpenDirectTurn } from './native-transport.mjs'
 import { uploadNativeImages as defaultUploadNativeImages } from './image-upload.mjs';
 import { connectHttp2, resolveOutboundUserAgent } from './outbound-proxy.mjs';
 import { decodeGrpcMessage, sanitizeUpstreamMessage } from './native-evidence.mjs';
-import { isValidConversationId } from './native-conversation-cleanup.mjs';
+import {
+  deleteNativeConversation as defaultDeleteNativeConversation,
+  isValidConversationId,
+} from './native-conversation-cleanup.mjs';
 import {
   downloadContributionMedia,
   validateContributionDownloadUrl,
@@ -514,7 +518,7 @@ export async function pollNativeVideoTurn(
       videoGenerationCapabilities: true,
     },
     generateMessageTree: true,
-    temporaryChat: true,
+    temporaryChat: false,
   });
 
   const result = await new Promise((resolve, rejectPromise) => {
@@ -785,7 +789,7 @@ export async function startNativeVideoGeneration(
     modeCategory,
     thinkingLevel,
     smartModelSelection,
-    temporaryChat: true,
+    temporaryChat: false,
     allowNativeTools: true,
     nativeToolMode: 'video_generation',
     videoAspectRatio: normalizedRequest.aspectRatio,
@@ -813,6 +817,7 @@ export async function startNativeVideoGeneration(
       try { onGenerationCommitted(); } catch {}
     }
   };
+  const safeCleanupId = () => (!conversationIdAmbiguous && conversationId ? conversationId : null);
 
   try {
     for await (const ev of turn.events) {
@@ -894,15 +899,19 @@ export async function startNativeVideoGeneration(
       }
     }
   } catch (err) {
+    const cid = safeCleanupId();
+    if (cid && err && typeof err === 'object') err.conversationId = cid;
     if (committed) throw ensureCommittedError(err);
     throw err;
   } finally {
     try { turn.cancel?.(); } catch {}
   }
 
+  const cid = safeCleanupId();
   const terminalError = classifyNativeTurnEnd(endEvent, { signal, mediaLabel: 'video' });
   if (terminalError) {
     if (committed) terminalError.generationCommitted = true;
+    if (cid) terminalError.conversationId = cid;
     throw terminalError;
   }
 
@@ -911,7 +920,7 @@ export async function startNativeVideoGeneration(
       'NATIVE_VIDEO_UNEXPECTED_TOOL',
       'Upstream reported an unexpected non-video native tool invocation; response withheld for safety.',
       502,
-      { ...(committed ? { generationCommitted: true } : {}) },
+      { ...(committed ? { generationCommitted: true } : {}), ...(cid ? { conversationId: cid } : {}) },
     );
   }
 
@@ -925,11 +934,19 @@ export async function startNativeVideoGeneration(
   }
 
   if (blockState.kind === 'error') {
-    throwVideoBlockError(blockState.error);
+    try {
+      throwVideoBlockError(blockState.error);
+    } catch (err) {
+      if (cid && err && typeof err === 'object') err.conversationId = cid;
+      throw err;
+    }
   }
 
   if (blockState.kind !== 'available' && blockState.kind !== 'pending') {
-    const errExtra = { ...(committed ? { generationCommitted: true } : {}) };
+    const errExtra = {
+      ...(committed ? { generationCommitted: true } : {}),
+      ...(cid ? { conversationId: cid } : {}),
+    };
     if (hadMalformedFrame) {
       reject(
         'NATIVE_VIDEO_RESPONSE_INVALID',
@@ -952,7 +969,7 @@ export async function startNativeVideoGeneration(
     model: normalizedRequest.model,
     attribution: attribution || (modelDisplayName ? `Used ${modelDisplayName} model` : null),
     modelDisplayName: modelDisplayName || null,
-    conversationId,
+    conversationId: cid,
     requestId,
     responseId,
     videos: blockState.kind === 'available' ? blockState.videos : [],
@@ -961,8 +978,8 @@ export async function startNativeVideoGeneration(
 }
 
 /** End-to-end Veo orchestrator:
- * Phase 1 (ProcessQuery, temporaryChat: true) -> Phase 1b (GetConversationTurn polling if pending, temporaryChat: true) ->
- * Phase 2 (same-account MP4/GIF download + optional thumbnail).
+ * Phase 1 (ProcessQuery, temporaryChat: false) -> Phase 1b (GetConversationTurn polling if pending, temporaryChat: false) ->
+ * Phase 2 (same-account MP4/GIF download + optional thumbnail) -> finally (best-effort DeleteConversation).
  */
 export async function runNativeVideoGeneration(
   accessToken,
@@ -982,6 +999,7 @@ export async function runNativeVideoGeneration(
     downloadVideo = downloadGeneratedVideo,
     downloadGif,
     downloadThumbnail = downloadGeneratedImage,
+    deleteConversation = defaultDeleteNativeConversation,
     onGenerationCommitted,
     now = Date.now,
   } = {},
@@ -990,16 +1008,28 @@ export async function runNativeVideoGeneration(
   const effectiveDeadlineAt = Number.isFinite(deadlineAt) ? deadlineAt : now() + timeoutMs;
   const remainingMs = () => Math.floor(effectiveDeadlineAt - now());
   let activeToken = accessToken;
+  let createdConversationId = null;
 
-  const started = await startNativeVideoGeneration(activeToken, normalizedRequest, {
-    signal,
-    deadlineAt: effectiveDeadlineAt,
-    timeoutMs,
-    uploadImages,
-    openTurn,
-    onGenerationCommitted,
-    now,
-  });
+  let started;
+  try {
+    started = await startNativeVideoGeneration(activeToken, normalizedRequest, {
+      signal,
+      deadlineAt: effectiveDeadlineAt,
+      timeoutMs,
+      uploadImages,
+      openTurn,
+      onGenerationCommitted,
+      now,
+    });
+    createdConversationId = started.conversationId || null;
+  } catch (err) {
+    if (err?.conversationId && typeof deleteConversation === 'function') {
+      try {
+        await deleteConversation(activeToken, err.conversationId, { timeoutMs: 10_000 });
+      } catch {}
+    }
+    throw err;
+  }
 
   let refreshedOnce = false;
   const refreshSameAccountTokenOnce = async () => {
@@ -1019,8 +1049,22 @@ export async function runNativeVideoGeneration(
     }
   };
 
+  let conversationCleanedUp = null;
+  const runCleanupOnce = async () => {
+    if (!createdConversationId || typeof deleteConversation !== 'function') return null;
+    const targetId = createdConversationId;
+    createdConversationId = null;
+    try {
+      const res = await deleteConversation(activeToken, targetId, { timeoutMs: 10_000 });
+      return res?.ok === true;
+    } catch {
+      return false;
+    }
+  };
+
   // Once Phase 1 returned video or pending, generation is irrevocably committed.
-  // Wrap both Phase 1b (polling) and Phase 2 (download) in one committed boundary.
+  // Wrap both Phase 1b (polling) and Phase 2 (download) in one committed boundary
+  // and run best-effort DeleteConversation cleanup in `finally`.
   try {
     let blockState = started.videos.length
       ? { kind: 'available', videos: started.videos, pending: [], error: null }
@@ -1262,11 +1306,16 @@ export async function runNativeVideoGeneration(
       }
     }
 
+    // Run cleanup before returning so callers can observe `conversationCleanedUp: true | false | null`
+    // without ever discarding a successfully downloaded MP4/GIF.
+    conversationCleanedUp = await runCleanupOnce();
+
     return {
       created: started.created,
       model: started.model,
       attribution: attribution || (modelDisplayName ? `Used ${modelDisplayName} model` : null),
       modelDisplayName: modelDisplayName || null,
+      conversationCleanedUp,
       videos: [
         {
           data: downloaded.data,
@@ -1296,5 +1345,9 @@ export async function runNativeVideoGeneration(
     };
   } catch (err) {
     throw ensureCommittedError(err);
+  } finally {
+    if (createdConversationId) {
+      await runCleanupOnce();
+    }
   }
 }

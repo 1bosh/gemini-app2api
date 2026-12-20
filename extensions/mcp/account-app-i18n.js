@@ -264,9 +264,9 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': '视频与 GIF 生成（Veo）',
   }),
   featureVideoDesc: Object.freeze({
-    en: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio or animated GIFs (temporary chat; works even when History is off).',
-    'zh-HK': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 含音訊 MP4 影片或動態 GIF（暫時對話模式，即使關閉對話記錄亦可使用）。',
-    'zh-CN': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 带音频 MP4 视频或动态 GIF（临时对话模式，即使关闭对话记录也可使用）。',
+    en: 'Use Gemini App native Veo to generate 16:9 / 9:16 MP4 videos with audio or animated GIFs (non-temporary chat with automatic best-effort cleanup).',
+    'zh-HK': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 含音訊 MP4 影片或動態 GIF（非暫時對話，完成後自動嘗試清理）。',
+    'zh-CN': '使用 Gemini App 原生 Veo 生成 16:9 / 9:16 带音频 MP4 视频或动态 GIF（非临时对话，完成后自动尝试清理）。',
   }),
   featureSearchLabel: Object.freeze({
     en: 'Google Search',

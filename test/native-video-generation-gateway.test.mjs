@@ -38,7 +38,7 @@ test('Gateway POST /v1/videos/generations, POST /mcp gemini_generate_video, and 
     openTurn: (_token, opts) => {
       openCount++;
       assert.equal(opts.nativeToolMode, 'video_generation');
-      assert.equal(opts.temporaryChat, true);
+      assert.equal(opts.temporaryChat, false);
       return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'pending' })]);
     },
     pollVideoTurn: async () => decodeConversationTurnVideosDetailed(makeGetConversationTurnPayload({ mode: 'available' })),
@@ -67,7 +67,7 @@ test('Gateway POST /v1/videos/generations, POST /mcp gemini_generate_video, and 
   assert.equal(j1.data[0].duration_ms, 10033);
   assert.equal(Buffer.from(j1.data[0].b64_json, 'base64').equals(mp4), true);
   assert.equal(Buffer.from(j1.data[0].thumbnail_b64_json, 'base64').equals(TINY_PNG), true);
-  assert.equal(deletedConversations.length, 0);
+  assert.deepEqual(deletedConversations, ['c_veo_123']);
 
   openCount = 0;
   forceDownloadFail = true;

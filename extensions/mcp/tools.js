@@ -1750,6 +1750,7 @@ export function createMcpToolHandlers({
         pollTurn: pollVideoTurn,
         downloadVideo: downloadGeneratedVideo,
         downloadThumbnail: downloadGeneratedImage,
+        deleteConversation: effectiveDeleteConversation,
       });
 
     let result;

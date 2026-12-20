@@ -190,7 +190,7 @@ test('Veo request normalization, strict URL allowlists, thumbnail /gg/ opt-in, c
   );
 });
 
-test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: true, transient retry + auth refresh, and downloads MP4 + optional thumbnail', async () => {
+test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: false, cleans up via DeleteConversation, handles transient retry + auth refresh, and downloads MP4 + optional thumbnail', async () => {
   const mp4 = makeValidMp4Bytes();
   let processQueryCalls = 0;
   let pollCalls = 0;
@@ -207,7 +207,7 @@ test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: tru
       assert.equal(tok, 'tok-1');
       assert.equal(opts.nativeToolMode, 'video_generation');
       assert.equal(opts.videoAspectRatio, '9:16');
-      assert.equal(opts.temporaryChat, true);
+      assert.equal(opts.temporaryChat, false);
       return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'pending' })]);
     },
     pollTurn: async (tok, ids) => {
@@ -235,7 +235,8 @@ test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: tru
   assert.equal(result.videos[0].height, 720);
   assert.equal(result.videos[0].durationMs, 10033);
   assert.equal(result.videos[0].thumbnail.data.equals(TINY_PNG), true);
-  assert.deepEqual(deleteCalls, []);
+  assert.equal(result.conversationCleanedUp, true);
+  assert.deepEqual(deleteCalls, [{ tok: 'tok-2', convId: 'c_veo_123' }]);
 
   let dlAttempts = 0;
   const resNoThumb = await runNativeVideoGeneration('tok-a', normalized, {
@@ -254,19 +255,21 @@ test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: tru
   assert.equal(dlAttempts, 2);
   assert.equal(resNoThumb.videos[0].data.equals(mp4), true);
   assert.equal(resNoThumb.videos[0].thumbnail, undefined);
-  assert.deepEqual(deleteCalls, []);
+  assert.equal(resNoThumb.conversationCleanedUp, true);
+  assert.equal(deleteCalls.length, 2);
 
   for (const [errorType, expectedStatus, expectedCode] of [[5, 429, 'NATIVE_QUOTA_EXHAUSTED'], [2, 422, 'VIDEO_GENERATION_REJECTED']]) {
+    const beforeLen = deleteCalls.length;
     await assert.rejects(
       () => runNativeVideoGeneration('tok-1', normalizeVideoGenerationRequest({ prompt: 'Error test' }), {
         pollIntervalMs: 1,
         openTurn: () => makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'pending' })]),
         pollTurn: async () => decodeConversationTurnVideosDetailed(makeGetConversationTurnPayload({ mode: 'error', errorType, errorMessage: 'Upstream video error' })),
-        deleteConversation: async () => { deleteCalls.push('unexpected'); return { ok: true }; },
+        deleteConversation: async (tok, convId) => { deleteCalls.push({ tok, convId }); return { ok: true }; },
       }),
       (e) => e.status === expectedStatus && e.code === expectedCode && e.generationCommitted === true,
     );
-    assert.equal(deleteCalls.length, 0);
+    assert.equal(deleteCalls.length, beforeLen + 1);
   }
 });
 
@@ -291,7 +294,7 @@ test('Review P1 core regressions: foreign tool isolation, malformed display poll
     }),
     (e) => e.code === 'NATIVE_VIDEO_UNEXPECTED_TOOL' && !String(e.publicMessage || '').includes('Private inbox'),
   );
-  assert.deepEqual(deletedForeign, []);
+  assert.deepEqual(deletedForeign, ['c_foreign']);
 
   const malformedDisplayFrame = Buffer.concat([
     v(1, 1),
@@ -301,6 +304,7 @@ test('Review P1 core regressions: foreign tool isolation, malformed display poll
       v(9, 1),
     ]))),
   ]);
+  const deletedMalformed = [];
   const resMalDisplay = await runNativeVideoGeneration('tok-1', normalized, {
     pollIntervalMs: 1,
     openTurn: () => makeFakeTurn([malformedDisplayFrame]),
@@ -309,8 +313,10 @@ test('Review P1 core regressions: foreign tool isolation, malformed display poll
       return decodeConversationTurnVideosDetailed(makeGetConversationTurnPayload({ mode: 'available' }));
     },
     downloadVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'video.mp4' }),
+    deleteConversation: async (_tok, cid) => { deletedMalformed.push(cid); return { ok: true }; },
   });
   assert.equal(resMalDisplay.videos[0].data.equals(mp4), true);
+  assert.deepEqual(deletedMalformed, ['c_keep_cleanup']);
 
   const deletedConflict = [];
   await assert.rejects(
@@ -367,7 +373,7 @@ test('Review P2 core regressions: bounded HTTP/2 pollNativeVideoTurn, post-deadl
 
   const okPoll = await pollNativeVideoTurn('tok', pollIds, { origin: h2Origin, connect: connectPlain });
   assert.equal(okPoll.videos.length, 1);
-  assert.equal(readVarintPayload(findField(parse(lastPollRequestBytes), 8).payload), 1);
+  assert.equal(findField(parse(lastPollRequestBytes), 8), undefined);
   for (const [mName, code, extra] of [['two_frames', 'NATIVE_VIDEO_RESPONSE_INVALID', {}], ['rst_after_frame', 'NATIVE_UPSTREAM_UNAVAILABLE', {}], ['oversized', 'NATIVE_VIDEO_POLL_TOO_LARGE', { maxBytes: 1024 }]]) {
     serverMode = mName;
     await assert.rejects(() => pollNativeVideoTurn('tok', pollIds, { origin: h2Origin, connect: connectPlain, ...extra }), (e) => e.code === code && e.generationCommitted === true);
@@ -383,6 +389,7 @@ test('Review P2 core regressions: bounded HTTP/2 pollNativeVideoTurn, post-deadl
       openTurn: () => makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'pending' })]),
       pollTurn: async () => { pollAttempts++; throw Object.assign(new Error('401'), { status: 401, code: 'NATIVE_PERMISSION_OR_AUTH', generationCommitted: true }); },
       refreshAccessToken: async () => { fakeNow = 2500; return 'tok-2'; },
+      deleteConversation: async () => ({ ok: true }),
       deleteConversation: async () => ({ ok: true }),
     }),
     (e) => e.code === 'NATIVE_TURN_TIMEOUT' && e.generationCommitted === true,
@@ -531,9 +538,10 @@ test('Veo animated GIF generation core: wire codec, normalization, field-21/fiel
       assert.equal(token, 'tok-2');
       return { data: TINY_GIF, mimeType: 'image/gif', width: 640, height: 360 };
     },
+    deleteConversation: async () => ({ ok: true }),
   });
   assert.equal(capturedVideoFormat, 'gif');
-  assert.equal(capturedTempChat, true);
+  assert.equal(capturedTempChat, false);
   assert.equal(dlCalls, 2);
   assert.equal(gifRun.videos[0].format, 'gif');
   assert.equal(gifRun.videos[0].mimeType, 'image/gif');
