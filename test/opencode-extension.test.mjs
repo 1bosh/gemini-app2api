@@ -22,7 +22,7 @@ import {
 import { PROVIDER_ID, VIRTUAL_BASE_URL, OPENCODE_MODELS, buildOpenCodeV2Models, mergeOpenCodeConfig, filterOpenCodeModels } from '../extensions/opencode/models.js';
 import { MODEL_SPECS } from '../src/openai-contract.mjs';
 
-// Plus accounts keep helium, flash-lite, and auto (Neon and Carbon are excluded on Free and Plus).
+// Plus accounts keep helium and auto (Neon and Carbon are excluded on Free and Plus).
 const MODEL_IDS_FOR_PLUS = Object.keys(MODEL_SPECS).filter((id) => id !== 'gemini-neon' && id !== 'gemini-carbon');
 
 function makeFrame(text, { mode = 3, thinking = 2, attribution = 'Used 4 Neon High model', complete = true } = {}) {
@@ -83,7 +83,7 @@ test('OpenCode config hook registers gemini-app provider from MODEL_SPECS and pr
 });
 
 test('OpenCode registers gemini-carbon with Neon-equivalent metadata and lists it for Pro, Ultra, or unknown tiers (hidden on Free and Plus)', () => {
-  const expectedOrder = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto'];
+  const expectedOrder = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto'];
   assert.deepEqual(Object.keys(OPENCODE_MODELS), expectedOrder);
   const carbon = OPENCODE_MODELS['gemini-carbon'];
   assert.equal(carbon.id, 'gemini-carbon');

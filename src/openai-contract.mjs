@@ -16,17 +16,17 @@ import { toResponsesUsage } from './openai-usage.mjs';
 
 export const CANONICAL_BUILT = Symbol('canonicalBuilt');
 const fail = (code, status = 400, param = null) => { throw protocolError(code, status, param); };
-export const NATIVE_MODELS = Object.freeze(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto', 'gemini-flash-lite']);
+export const NATIVE_MODELS = Object.freeze(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto']);
 // Resolve retired IDs before routing, caching and verification. One published ID per wire mode.
-export const MODEL_ALIASES = Object.freeze({ 'gemini-argon': 'gemini-neon', 'gemini-hydrogen': 'gemini-helium', 'gemini-helium-low': 'gemini-auto' });
-// Native ModeCategory wire values: PRO=3 (Gemini 4 Neon), ULTRA=8 (Gemini 4 Carbon, eligible Google AI Pro / Ultra accounts), FAST=1 (Hydrogen/Helium), 6 is the legacy Flash Lite ID, currently also used for Auto.
-export const MODEL_MODES = Object.freeze({ 'gemini-neon': 3, 'gemini-carbon': 8, 'gemini-helium': 1, 'gemini-flash-lite': 6 });
+export const MODEL_ALIASES = Object.freeze({ 'gemini-argon': 'gemini-neon', 'gemini-hydrogen': 'gemini-helium', 'gemini-helium-low': 'gemini-auto', 'gemini-flash-lite': 'gemini-auto' });
+// Native ModeCategory wire values: PRO=3 (Gemini 4 Neon), ULTRA=8 (Gemini 4 Carbon, eligible Google AI Pro / Ultra accounts), FAST=1 (Hydrogen/Helium); 6 is the wire Auto mode.
+export const MODEL_MODES = Object.freeze({ 'gemini-neon': 3, 'gemini-carbon': 8, 'gemini-helium': 1 });
 // FAST (mode 1) has shipped under both identities during the Helium rollout.
 export const hasFastAttribution = value => typeof value === 'string' && /\b(?:hydrogen|helium)\b/i.test(value);
 // Robin `ClientGenerateRequest` field 31 (`isTemporaryChat = 1`) makes upstream resolve every turn
 // as Auto (mode category 6) and ignore the requested mode, so temporary chat is only valid for
 // Auto-equivalent requests (omitted/smart-selected mode or mode 6). Explicit modes must persist.
-const TEMPORARY_CHAT_MODES = Object.freeze([MODEL_MODES['gemini-flash-lite']]);
+const TEMPORARY_CHAT_MODES = Object.freeze([6]);
 export function temporaryChatForMode(modeCategory) {
   return modeCategory === null || modeCategory === undefined || TEMPORARY_CHAT_MODES.includes(modeCategory);
 }
@@ -101,7 +101,6 @@ export const MODEL_SPECS = Object.freeze({
   // Same advisory window as Neon (same app path); not measured with a needle test for Carbon.
   'gemini-carbon': Object.freeze({ name: 'Gemini Carbon', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
   'gemini-helium': Object.freeze({ name: 'Gemini Helium', contextWindow: 256000, maxTokens: 16384, reasoning: true, advertiseContextWindow: true }),
-  'gemini-flash-lite': Object.freeze({ name: 'Gemini Mode 6 (Auto-compatible)', contextWindow: 128000, maxTokens: 8192, reasoning: true, advertiseContextWindow: false }),
   'gemini-auto': Object.freeze({ name: 'Gemini Auto', contextWindow: 128000, maxTokens: 8192, reasoning: false, advertiseContextWindow: false }),
 });
 export function canonicalModel(model) {

@@ -34,5 +34,5 @@ try {
   const after = JSON.parse(JSON.stringify(store.data));
   after.keys[0].lastUsedAt = null;
   assert.deepEqual(after, JSON.parse(before), 'only normal lastUsedAt accounting may change');
-  console.log('PASS: authenticated context_window (neon=256000, carbon=256000, helium=256000), auto & flash-lite without context_window, auth/query checks, repeat stable, zero upstream, settings/accounts preserved');
+  console.log('PASS: authenticated context_window (neon=256000, carbon=256000, helium=256000), auto without context_window, auth/query checks, repeat stable, zero upstream, settings/accounts preserved');
 } finally { app.server.closeAllConnections?.(); await app.close(); fs.rmSync(directory, { recursive: true, force: true }); }

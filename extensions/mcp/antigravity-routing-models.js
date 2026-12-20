@@ -84,17 +84,6 @@ const NATIVE_MODEL_PROFILES = Object.freeze({
     supportsPdf: true,
     supportsVideo: true,
   }),
-  'gemini-flash-lite': Object.freeze({
-    displayName: 'Gemini Flash-Lite (App2API)',
-    description: 'Gemini App mode 6 lightweight temporary-chat route',
-    provider: 'google',
-    maxTokens: 128_000,
-    maxOutputTokens: MODEL_SPECS['gemini-flash-lite']?.maxTokens || 8_192,
-    supportsThinking: false,
-    supportsImages: true,
-    supportsPdf: true,
-    supportsVideo: true,
-  }),
 });
 
 function isLoopbackHost(hostname) {
@@ -306,8 +295,8 @@ export function buildAntigravityModelsConfig({
 
   const tiers = {
     pro: [pickFirst(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto', defaultModelId])],
-    flash: [pickFirst(['gemini-helium', 'gemini-auto', 'gemini-flash-lite', defaultModelId])],
-    flashLite: [pickFirst(['gemini-flash-lite', 'gemini-auto', 'gemini-helium', defaultModelId])],
+    flash: [pickFirst(['gemini-helium', 'gemini-auto', defaultModelId])],
+    flashLite: [pickFirst(['gemini-auto', 'gemini-helium', defaultModelId])],
   };
 
   return {

@@ -90,7 +90,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             type: 'string',
             enum: [...models],
             description:
-              'Model ID (omit to use default): gemini-neon (256k), gemini-carbon (Pro/Ultra, 256k), gemini-helium (fast, 256k), gemini-flash-lite (128k)' +
+              'Model ID (omit to use default): gemini-neon (256k), gemini-carbon (Pro/Ultra, 256k), gemini-helium (fast, 256k)' +
               (models.includes('gemini-auto') ? ', gemini-auto (Free/dynamic, 128k, ignores thinking_level).' : '.'),
           },
           thinking_level: {

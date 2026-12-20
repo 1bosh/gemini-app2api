@@ -33,15 +33,21 @@ const message = { role: 'user', content: 'Synthetic Auto / Helium Low alias requ
 const chat = body => ({ messages: [message], ...body });
 const responses = body => ({ input: 'Synthetic Auto / Helium Low alias request', ...body });
 
-test('gemini-helium-low is retired from published lists and aliased to first-class gemini-auto', () => {
-  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', HELIUM, AUTO, 'gemini-flash-lite']);
+test('gemini-helium-low and gemini-flash-lite are retired from published lists and aliased to first-class gemini-auto', () => {
+  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', HELIUM, AUTO]);
   assert.equal(MODEL_ALIASES[LOW], AUTO);
+  assert.equal(MODEL_ALIASES['gemini-flash-lite'], AUTO);
   assert.equal(canonicalModel(LOW), AUTO);
   assert.equal(canonicalModel('models/' + LOW), AUTO);
+  assert.equal(canonicalModel('gemini-flash-lite'), AUTO);
+  assert.equal(canonicalModel('models/gemini-flash-lite'), AUTO);
   assert.equal(Object.hasOwn(MODEL_SPECS, LOW), false);
+  assert.equal(Object.hasOwn(MODEL_SPECS, 'gemini-flash-lite'), false);
   assert.equal(Object.hasOwn(MODEL_MODES, LOW), false);
+  assert.equal(Object.hasOwn(MODEL_MODES, 'gemini-flash-lite'), false);
   assert.equal(Object.hasOwn(MODEL_MODES, AUTO), false);
   assert.equal(Object.hasOwn(MODEL_ATTRIBUTION, LOW), false);
+  assert.equal(Object.hasOwn(MODEL_ATTRIBUTION, 'gemini-flash-lite'), false);
   assert.equal(Object.hasOwn(MODEL_ATTRIBUTION, AUTO), false);
 
   const spec = MODEL_SPECS[AUTO];
@@ -73,7 +79,7 @@ test('gemini-helium-low is retired from published lists and aliased to first-cla
 test('gemini-helium-low and gemini-auto normalize to gemini-auto with null thinking_level and ignore caller thinking hints', () => {
   for (const api of ['chat', 'responses']) {
     const normalize = (body) => api === 'chat' ? normalizeChatRequest(chat(body)) : normalizeResponsesRequest(responses(body)).body;
-    for (const reqModel of [LOW, 'models/' + LOW, AUTO, 'models/' + AUTO]) {
+    for (const reqModel of [LOW, 'models/' + LOW, 'gemini-flash-lite', 'models/gemini-flash-lite', AUTO, 'models/' + AUTO]) {
       const bodies = [
         { model: reqModel },
         { model: reqModel, thinking_level: 0 },
@@ -197,14 +203,15 @@ test('gemini-auto and aliased gemini-helium-low recognize verified empty respons
   assert.equal(automaticRecoveryKind(toolErr, LOW), 'tool_protocol');
 });
 
-test('verifiedState continues to require mode 1 plus Helium attribution for gemini-helium and mode 6 for flash-lite', () => {
+test('verifiedState continues to require mode 1 plus Helium attribution for gemini-helium and accepts mode 6 without attribution for gemini-auto', () => {
   const ok = { model: HELIUM, resolvedModeCategory: 1, attribution: 'Used 4 Hydrogen High model' };
   assert.equal(verifiedState(HELIUM, ok).mode, 1);
   assert.equal(verifiedState(HELIUM, ok).attributionVerified, true);
   assert.equal(verifiedState(HELIUM, { ...ok, resolvedModeCategory: 3 }), null);
   assert.equal(verifiedState(HELIUM, { ...ok, attribution: 'Used 4 Neon High model' }), null);
   assert.equal(verifiedState(HELIUM, { ...ok, attribution: null }), null);
-  assert.equal(verifiedState('gemini-flash-lite', { model: 'gemini-flash-lite', resolvedModeCategory: 6 }).mode, 6);
+  assert.equal(verifiedState(AUTO, { model: AUTO, resolvedModeCategory: 6 }).mode, 6);
+  assert.equal(verifiedState('gemini-flash-lite', { model: 'gemini-flash-lite', resolvedModeCategory: 6 }), null);
   const legacy = { providerStates: { 'gemini-hydrogen': { state: 'verified', mode: 1, attributionVerified: true, checkedAt: Date.now() } } };
   assert.equal(modelStates(legacy)[HELIUM].state, 'verified');
 });

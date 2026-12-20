@@ -202,7 +202,7 @@ export async function verifyPiPackageStaging({
         '});',
         'assert.equal(providers.length, 1);',
         'assert.equal(providers[0].id, "gemini-app");',
-        'assert.equal(providers[0].models.length, 5);',
+        'assert.equal(providers[0].models.length, 4);',
         'assert.deepEqual(commands.map((c) => c.name), ["gemini-quota", "gemini-thoughts", "gemini-history", "gemini-clear-chats"]);',
         'assert.equal(typeof commands.find(c => c.name === "gemini-history").spec.handler, "function");',
         'assert.equal(typeof commands.find(c => c.name === "gemini-clear-chats").spec.handler, "function");',
@@ -297,7 +297,6 @@ export async function verifyPiPackageStaging({
         assert.match(cliResult.stdout, /gemini-neon/);
         assert.match(cliResult.stdout, /gemini-carbon/);
         assert.match(cliResult.stdout, /gemini-helium/);
-        assert.match(cliResult.stdout, /gemini-flash-lite/);
         assert.match(cliResult.stdout, /gemini-auto/);
         cliSmoke = 'passed';
       }

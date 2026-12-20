@@ -593,7 +593,7 @@ test('Gateway POST /mcp gemini_quota projects live routableModels from pool elig
     return (await res.json()).result;
   };
 
-  // 1. Pro account (nativeTier: 2): neon + carbon + helium + auto + flash-lite
+  // 1. Pro account (nativeTier: 2): neon + carbon + helium + auto
   f.store.data.accounts[0].subscription = {
     source: 'official',
     provider: 'google-robin',
@@ -610,26 +610,23 @@ test('Gateway POST /mcp gemini_quota projects live routableModels from pool elig
     'gemini-carbon',
     'gemini-helium',
     'gemini-auto',
-    'gemini-flash-lite',
   ]);
 
-  // 2. Plus account (nativeTier: 4): excludes neon & carbon, keeps helium/auto/flash-lite
+  // 2. Plus account (nativeTier: 4): excludes neon & carbon, keeps helium/auto
   f.store.data.accounts[0].subscription.nativeTier = 4;
   f.store.save();
   const plusRes = await callQuota();
   assert.deepEqual(plusRes.structuredContent.routableModels, [
     'gemini-helium',
     'gemini-auto',
-    'gemini-flash-lite',
   ]);
 
-  // 3. Free-only pool (nativeTier: 1): excludes neon/carbon/helium, keeps auto/flash-lite
+  // 3. Free-only pool (nativeTier: 1): excludes neon/carbon/helium, keeps auto
   f.store.data.accounts[0].subscription.nativeTier = 1;
   f.store.save();
   const freeRes = await callQuota();
   assert.deepEqual(freeRes.structuredContent.routableModels, [
     'gemini-auto',
-    'gemini-flash-lite',
   ]);
 
   // 4. Disabled/empty pool: routableModels is empty array (never pretends static models are live)

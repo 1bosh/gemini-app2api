@@ -98,17 +98,17 @@ test('Antigravity routing manager enforces strict URL policy, model eligibility 
   assert.throws(() => validateAntigravityGatewayUrl('http://100.64.0.10:18989'), { code: 'ANTIGRAVITY_HTTPS_REQUIRED' });
   assert.throws(() => validateAntigravityGatewayUrl('http://user:pass@127.0.0.1:49688'), { code: 'INVALID_GATEWAY_URL' });
 
-  // 2. Model catalog projection: canonicalizes legacy gemini-helium-low -> gemini-auto and deduplicates, empty fails closed
+  // 2. Model catalog projection: canonicalizes legacy gemini-helium-low and gemini-flash-lite -> gemini-auto and deduplicates, empty fails closed
   const paidModels = buildAntigravityModelsConfig({ routableModels: ['gemini-neon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite', 'gemini-auto'] });
   assert.equal(paidModels.defaultModelId, 'gemini-neon');
-  assert.deepEqual(paidModels.list.map((m) => m.modelId), ['gemini-neon', 'gemini-helium', 'gemini-auto', 'gemini-flash-lite']);
+  assert.deepEqual(paidModels.list.map((m) => m.modelId), ['gemini-neon', 'gemini-helium', 'gemini-auto']);
   const neonEntry = paidModels.list.find((m) => m.modelId === 'gemini-neon');
   assert.equal(neonEntry.maxTokens, 256_000); assert.equal(neonEntry.maxOutputTokens, 16_384);
   assert.equal(Object.hasOwn(neonEntry, 'supportsThoughtCirculation'), false);
 
   const freeModels = buildAntigravityModelsConfig({ routableModels: ['gemini-helium-low', 'gemini-flash-lite', 'gemini-auto'] });
   assert.equal(freeModels.defaultModelId, 'gemini-auto');
-  assert.deepEqual(freeModels.list.map((m) => m.modelId), ['gemini-auto', 'gemini-flash-lite']);
+  assert.deepEqual(freeModels.list.map((m) => m.modelId), ['gemini-auto']);
   assert.deepEqual(freeModels.tiers.pro, ['gemini-auto']);
   assert.throws(() => buildAntigravityModelsConfig({ routableModels: [] }), { code: 'NO_ROUTABLE_GATEWAY_MODELS' });
 

@@ -28,7 +28,6 @@ export function defaultPreferTierOrderForModel(model) {
   const canonical = canonicalModel(model);
   if (
     canonical === "gemini-helium" ||
-    canonical === "gemini-flash-lite" ||
     canonical === "gemini-auto"
   ) {
     return "lowest_first";

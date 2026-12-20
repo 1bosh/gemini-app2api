@@ -411,7 +411,7 @@ test('ask_gemini, gemini_search, and gemini_quota work in direct mode and free-t
 
 test('MCP ask_gemini offers gemini-carbon in the direct schema, sends native mode 8 on Ultra, and still routes Free to gemini-auto', async () => {
   const direct = MCP_TOOL_DEFINITIONS.find((x) => x.name === 'ask_gemini').inputSchema.properties.model.enum;
-  assert.deepEqual(direct, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(direct, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto']);
   // The handlers expose the same direct enum (the standalone extension is direct native HTTP/2 only).
   const handlerEnum = createMcpToolHandlers({ authManager: {} }).tools.find((x) => x.name === 'ask_gemini').inputSchema.properties.model.enum;
   assert.deepEqual(handlerEnum, direct);
@@ -1102,7 +1102,7 @@ test('MCP App account UI resource, non-blocking OAuth login/callback/cancel/logo
   assert.equal(completed.result.structuredContent.subscriptionTier, 'pro');
   assert.equal(completed.result.structuredContent.tierLabel, 'AI Pro');
   assert.match(completed.result.content[0].text, /alice\.test@example\.com/);
-  assert.deepEqual(completed.result.structuredContent.eligibleModels, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(completed.result.structuredContent.eligibleModels, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto']);
   assert.equal(completed.result.structuredContent.quotaRows.length, 1);
   assert.equal(completed.result.structuredContent.quotaRows[0].remainingPercent, 70);
   assert.equal(termsAccepted, 1);
@@ -1703,7 +1703,7 @@ test('MCP App post-login accept_terms requires explicit UI confirmation, persist
   assert.equal(st0.structuredContent.subscriptionTier, 'plus');
   assert.equal(st0.structuredContent.tierConfirmed, true);
   assert.equal(st0.structuredContent.termsAccepted, false);
-  assert.deepEqual(st0.structuredContent.eligibleModels, ['gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(st0.structuredContent.eligibleModels, ['gemini-helium', 'gemini-auto']);
   assert.equal(st0.structuredContent.eligibleModels.includes('gemini-neon'), false);
   assert.equal(st0.structuredContent.eligibleModels.includes('gemini-carbon'), false);
 

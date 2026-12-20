@@ -73,6 +73,9 @@ test('model normalization, alias resolution, and Free-tier filtering work determ
     assert.equal(normalizeGeminiAppModelId(alias), 'gemini-helium');
   }
   assert.equal(normalizeGeminiAppModelId('neon'), 'gemini-neon');
+  for (const alias of ['flash-lite', 'gemini-flash-lite', 'models/gemini-flash-lite', 'gemini-app/gemini-flash-lite']) {
+    assert.equal(normalizeGeminiAppModelId(alias), 'gemini-auto');
+  }
   assert.equal(normalizeGeminiAppModelId('unknown-model'), null);
 
   const resolved = resolveDynamicGeminiAppModel('gemini-argon');
@@ -82,8 +85,8 @@ test('model normalization, alias resolution, and Free-tier filtering work determ
   assert.equal(resolved.contextWindow, 256000);
 
   assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, 'free').map((x) => x.id), ['gemini-auto']);
-  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'pro' }).models.length, 5);
-  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'plus' }).models.length, 3);
+  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'pro' }).models.length, 4);
+  assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'plus' }).models.length, 2);
   assert.equal(buildOpenClawProviderConfig({ subscriptionTier: 'free' }).models.length, 1);
 });
 
@@ -91,7 +94,7 @@ test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and lis
   const manifestPath = path.resolve(import.meta.dirname, '..', 'extensions/openclaw/openclaw.plugin.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const catalog = manifest.modelCatalog.providers['gemini-app'].models;
-  assert.deepEqual(catalog.map((x) => x.id), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto']);
+  assert.deepEqual(catalog.map((x) => x.id), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto']);
   assert.deepEqual(catalog.find((x) => x.id === 'gemini-carbon'), {
     id: 'gemini-carbon',
     name: 'Gemini Carbon',
@@ -128,7 +131,7 @@ test('Gemini Carbon is cataloged with Neon-equivalent metadata, aliased, and lis
   assert.equal(resolved.contextWindow, 256000);
   assert.equal(resolved.maxTokens, 16384);
 
-  const carbonIds = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-flash-lite', 'gemini-auto'];
+  const carbonIds = ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto'];
   const plusIds = carbonIds.filter((id) => id !== 'gemini-neon' && id !== 'gemini-carbon');
   for (const tier of ['pro', 'ultra', 'ultra_neon', 'unknown', undefined]) {
     assert.deepEqual(filterOpenClawModels(OPENCLAW_MODELS, tier).map((x) => x.id), carbonIds, `tier ${tier} keeps Neon and Carbon`);
@@ -307,7 +310,7 @@ test('OAuth login supports local browser flow, remote VPS callback flow, scoped 
   assert.equal(localRes.profiles[0].credential.type, 'oauth');
   assert.equal(localRes.profiles[0].credential.access, 'tok_scoped_1');
   assert.equal(localRes.defaultModel, 'gemini-app/gemini-neon');
-  assert.equal(localRes.configPatch.models.providers['gemini-app'].models.length, 5);
+  assert.equal(localRes.configPatch.models.providers['gemini-app'].models.length, 4);
   // The end-of-login text follows the plan: Pro and Ultra mention Carbon, Plus does not.
   const loginNotes = (res) => res.notes[res.notes.length - 1];
   assert.equal(localRes.notes[0].includes('(AI Pro'), true);
@@ -335,7 +338,7 @@ test('OAuth login supports local browser flow, remote VPS callback flow, scoped 
   assert.equal(plusRes.defaultModel, 'gemini-app/gemini-helium');
   assert.equal(loginNotes(plusRes).includes('gemini-neon'), false);
   assert.equal(loginNotes(plusRes).includes('gemini-carbon'), false);
-  assert.equal(plusRes.configPatch.models.providers['gemini-app'].models.length, 3);
+  assert.equal(plusRes.configPatch.models.providers['gemini-app'].models.length, 2);
   const ultraProvider = buildGeminiAppOpenClawProvider({
     startLoopbackLogin: async () => ({
       authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=synthetic',
@@ -357,7 +360,7 @@ test('OAuth login supports local browser flow, remote VPS callback flow, scoped 
   });
   assert.equal(ultraRes.profiles[0].credential.subscriptionTier, 'ultra');
   assert.equal(loginNotes(ultraRes).includes('gemini-carbon (256k, Google AI Pro / Ultra)'), true);
-  assert.equal(ultraRes.configPatch.models.providers['gemini-app'].models.length, 5);
+  assert.equal(ultraRes.configPatch.models.providers['gemini-app'].models.length, 4);
 
   // Remote VPS flow (copy-paste localhost callback URL)
   const remoteRes = await provider.auth[0].run({

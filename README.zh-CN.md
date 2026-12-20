@@ -40,7 +40,7 @@
 **建议个人自建自用，并使用专用 Google 账户（勿用主力私人账户）。**
 
 - **本地网关与扩展：** 本地磁盘**零提示词／回复存储**。多轮对话续接仅在纯内存使用**前缀缓存**（网关默认闲置 `60m`／最长 `3h`），且只保存不透明续接句柄。
-- **Google 上游保留政策：** `gemini-auto`、`gemini-flash-lite`、搜索、生图、音乐与视频／GIF 均以零记录临时对话运行（`gemini-auto` 支持 `1014` 续接前缀缓存）。明确指定模型（**`gemini-neon`（默认）、`gemini-carbon`、`gemini-helium`**）及可选 **YouTube 视频分析**必须开启 **Gemini 历史记录**，并按 Google 上游政策保存在该账户的 Gemini 历史记录中（共用同一账户时 API 密钥**无法**隔离不同用户；`store: false` 或关闭前缀缓存也不会改变 Google 的保留设置）。
+- **Google 上游保留政策：** `gemini-auto`、搜索、生图、音乐与视频／GIF 均以零记录临时对话运行（`gemini-auto` 支持 `1014` 续接前缀缓存）。明确指定模型（**`gemini-neon`（默认）、`gemini-carbon`、`gemini-helium`**）及可选 **YouTube 视频分析**必须开启 **Gemini 历史记录**，并按 Google 上游政策保存在该账户的 Gemini 历史记录中（共用同一账户时 API 密钥**无法**隔离不同用户；`store: false` 或关闭前缀缓存也不会改变 Google 的保留设置）。
 - **请求触发自动删除（默认开启）：** 在新请求进入或回合结束时自动删除上游已淘汰／逐出、未命中缓存或失败／中断的明确指定模型对话——**零后台 Worker、定时器或守护进程**。可在后台 **设置** 开关，或通过 `GATEWAY_AUTO_DELETE_CONVERSATIONS=0`（网关）／`GEMINI_AUTO_DELETE_CONVERSATIONS=0`（扩展）停用。
 - **仅限人工操作的 Clear ALL 清除全部对话：** 可通过 **管理台 → 账户**、**MCP App 面板**（`gemini_account`）、`gemini-app conversations clear-all`、`mcp-gemini-app conversations clear-all` 或 Pi／OpenClaw 的 `/gemini-clear-chats` 手动永久清除账户上所有已保存的 Gemini 对话——绝不暴露给任何 LLM 可调用工具。
 
@@ -120,7 +120,7 @@ docker run -d --name gemini-app2api --init --restart unless-stopped \
 | **Base URL** | `http://127.0.0.1:18989/v1` *（或 Compose 内网 `http://gateway:18989/v1`／自定义 HTTPS 代理）* |
 | **MCP 端点** | `http://127.0.0.1:18989/mcp` *（Streamable HTTP；可在后台 **设置** 一键开关；stdio 桥接可用 `bin/gemini-gateway mcp`）* |
 | **API Key** | 在后台 **API 密钥** 中创建的客户端密钥 *（同时鉴权 `/v1/*` 与 `/mcp`）* |
-| **模型** | `gemini-neon` *（旗舰 Pro；`gemini-argon` 自动别名为此）*、`gemini-carbon` *（Gemini 4 Carbon；符合资格的 Google AI Pro / Ultra 账户）*、`gemini-helium` *（高速；旧称 `gemini-hydrogen` 别名为此）*、`gemini-auto` *（智能动态路由、零存储历史＋`1014` 前缀缓存；网关 `/v1/*` 与全扩展一等支持、Free 默认；旧 ID `gemini-helium-low` 静默别名为此）*、`gemini-flash-lite`（[参考型号对照](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)） |
+| **模型** | `gemini-neon` *（旗舰 Pro；`gemini-argon` 自动别名为此）*、`gemini-carbon` *（Gemini 4 Carbon；符合资格的 Google AI Pro / Ultra 账户）*、`gemini-helium` *（高速；旧称 `gemini-hydrogen` 别名为此）*、`gemini-auto` *（智能动态路由、零存储历史＋`1014` 前缀缓存；网关 `/v1/*` 与全扩展一等支持、Free 默认；旧 ID `gemini-helium-low` 与 `gemini-flash-lite` 静默别名为此）*（[参考型号对照](docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary)） |
 | **端点** | `GET /v1/models` · `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/images/generations` · `POST /v1/music/generations` · `POST /v1/videos/generations` · `POST /mcp`（[完整规格](docs/API_SUPPORT.md)） |
 
 ```sh
@@ -179,10 +179,9 @@ curl -fsS http://127.0.0.1:18989/v1/chat/completions \
 | **`gemini-neon`** | Gemini 4 Neon 旗舰 Pro 深度推理与开发（`gemini-argon` 自动别名为此） | `PRO` (`3`) | `512,000` |
 | **`gemini-carbon`** | Gemini 4 Carbon（Gemini 应用模式 8）；适用于符合资格的 Google AI Pro / Ultra 账户（排除 Free 及 Plus；实际权限视账户而定）。`512,000` 与 Neon 为同一建议值（走同一应用路径），尚未对 Carbon 做过大海捞针测试 | `ULTRA` (`8`) | `512,000` |
 | **`gemini-helium`** | FAST 快速模式（旧名称：`gemini-hydrogen`） | `FAST` (`1`) | `256,000` |
-| **`gemini-auto`** | 智能动态路由（网关 `/v1/*` 与所有扩展一等支持；Free 默认；旧 ID `gemini-helium-low` 静默别名为此）。以零记录临时对话运行并支持 `1014` 前缀缓存续接；支持 `native_search`；**无 thinking 控制**（纯对话不发送 thinking level）。 | `Auto` | `128,000` |
-| **`gemini-flash-lite`** | 模式 6 兼容名称，Google 可能使用 Auto | `6` | — |
+| **`gemini-auto`** | 智能动态路由（网关 `/v1/*` 与所有扩展一等支持；Free 默认；旧 ID `gemini-helium-low` 与 `gemini-flash-lite` 静默别名为此）。以零记录临时对话运行并支持 `1014` 前缀缓存续接；支持 `native_search`；**无 thinking 控制**（纯对话不发送 thinking level）。 | `Auto` | `128,000` |
 
-**Free 方案账户**在网关及所有扩展统一使用 `gemini-auto`（零存储历史、`1014` 前缀缓存、无 thinking 控制；旧 `gemini-helium-low` 会静默别名至 `gemini-auto`）。各扩展会自动将 Free 账户请求解析为 `gemini-auto`；网关账户池亦永不把 `gemini-neon`、`gemini-carbon` 或 `gemini-helium` 明确聊天请求路由到已确认 Free 账户（池中没有付费账户时返回 `400 MODEL_REQUIRES_PAID_PLAN`）。
+**Free 方案账户**在网关及所有扩展统一使用 `gemini-auto`（零存储历史、`1014` 前缀缓存、无 thinking 控制；旧 `gemini-helium-low` 与 `gemini-flash-lite` 会静默别名至 `gemini-auto`）。各扩展会自动将 Free 账户请求解析为 `gemini-auto`；网关账户池亦永不把 `gemini-neon`、`gemini-carbon` 或 `gemini-helium` 明确聊天请求路由到已确认 Free 账户（池中没有付费账户时返回 `400 MODEL_REQUIRES_PAID_PLAN`）。
 
 Gemini AI Pro 账户实测 `GetUsageInfo` 参考数据（`neon_pro_policy`，非官方 SLA 承诺）：
 

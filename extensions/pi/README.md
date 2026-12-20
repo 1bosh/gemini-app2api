@@ -29,10 +29,9 @@ Run `/login gemini-app` inside Pi. Complete OAuth in the browser. On SSH, paste 
 | `gemini-neon` | 256,000 / 16,384 | Pro; `gemini-argon` aliases here |
 | `gemini-carbon` | 256,000 / 16,384 | Eligible Pro / Ultra; context is Neon's advisory figure, not independently measured |
 | `gemini-helium` | 256,000 / 16,384 | FAST; `gemini-hydrogen` is the legacy name |
-| `gemini-flash-lite` | 128,000 / 8,192 | Mode 6, may resolve to Auto |
-| `gemini-auto` | 128,000 / 8,192 | Dynamic routing (Free-tier default; legacy `gemini-helium-low` aliases here) |
+| `gemini-auto` | 128,000 / 8,192 | Dynamic routing (Free-tier default; legacy `gemini-helium-low` and `gemini-flash-lite` alias here) |
 
-Free: Auto (`gemini-auto`). Plus: adds Helium and Flash Lite. Pro/Ultra: all listed, subject to actual entitlement. Tier is checked at login. All support text, tools and PNG/JPEG/static WebP/GIF input. Animated GIFs may use only the first frame. No APNG or animated WebP. Token usage is estimated locally, excluding images and tool schemas. Pi supports proactive compaction, `413` recovery and `/compact`.
+Free: Auto (`gemini-auto`). Plus: adds Helium. Pro/Ultra: all listed, subject to actual entitlement. Tier is checked at login. All support text, tools and PNG/JPEG/static WebP/GIF input. Animated GIFs may use only the first frame. No APNG or animated WebP. Token usage is estimated locally, excluding images and tool schemas. Pi supports proactive compaction, `413` recovery and `/compact`.
 
 ## Commands and options
 

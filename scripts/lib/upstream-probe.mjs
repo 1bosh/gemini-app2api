@@ -37,7 +37,7 @@ import { extractSafeUpstreamMessage } from "../../src/gateway/native-evidence.mj
 export const MODE_LABELS = Object.freeze({
   1: "FAST(1/Helium)",
   3: "PRO(3/Neon)",
-  6: "AUTO(6/FlashLite)",
+  6: "AUTO(6)",
   8: "ULTRA(8/Carbon)",
 });
 
@@ -461,12 +461,7 @@ export function buildModelSpec(modelId, overrides = {}) {
     );
   }
   const spec = MODEL_SPECS[canonical];
-  const defaultThinking =
-    spec?.fixedThinkingLevel !== undefined
-      ? spec.fixedThinkingLevel
-      : canonical === "gemini-flash-lite"
-        ? 0
-        : 2;
+  const defaultThinking = spec?.fixedThinkingLevel ?? 2;
   return {
     model: canonical,
     modeCategory,

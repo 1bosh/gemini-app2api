@@ -2314,7 +2314,7 @@ test("Admin /admin/api/prefix-cache inspect & manual clear: per-account isolatio
   assert.equal(afterSnap.entries, 0);
 });
 
-test("gemini-auto (and aliased gemini-helium-low) supports 1014 prefix cache seed -> hit, temporaryChat policyHash isolation, TTL defaults, and requests[] prefixCacheStatus/prefixCacheBypassReason metadata", async (t) => {
+test("gemini-auto (and aliased gemini-helium-low / gemini-flash-lite) supports 1014 prefix cache seed -> hit, temporaryChat policyHash isolation, TTL defaults, and requests[] prefixCacheStatus/prefixCacheBypassReason metadata", async (t) => {
   assert.equal(DEFAULT_CONTINUATION_IDLE_TTL_MS, 60 * 60 * 1000);
   assert.equal(DEFAULT_CONTINUATION_MAX_AGE_MS, 180 * 60 * 1000);
 
@@ -2337,7 +2337,12 @@ test("gemini-auto (and aliased gemini-helium-low) supports 1014 prefix cache see
       events: {
         async *[Symbol.asyncIterator]() {
           yield { type: "frame", bytes: contFrame("c_auto_1", `tok_auto_${idx}`) };
-          yield { type: "frame", bytes: responseFrame(`Auto reply #${idx}`, { convId: "c_auto_1", mode: 6, thinking: 1, attribution: null }) };
+          yield {
+            type: "frame",
+            bytes: responseFrame(`Auto reply #${idx}`, opts.modeCategory === 1
+              ? { convId: "c_auto_1", mode: 1, thinking: opts.thinkingLevel ?? 2, attribution: "Used 4 Hydrogen High model" }
+              : { convId: "c_auto_1", mode: 6, thinking: 1, attribution: null }),
+          };
           yield { type: "end", httpStatus: 200, grpcStatus: 0 };
         },
       },
@@ -2384,7 +2389,7 @@ test("gemini-auto (and aliased gemini-helium-low) supports 1014 prefix cache see
   assert.equal(f.app.overview().requests[0].prefixCacheStatus, "hit");
   assert.equal(f.app.overview().requests[0].prefixCacheBypassReason, undefined);
 
-  // Turn 3: switching to gemini-flash-lite (temporaryChat: true, mode 6) does NOT collide on policyHash (model differs -> miss, no delta)
+  // Turn 3: gemini-flash-lite alias also hits the same gemini-auto 1014 cursor (delta only)
   const r3 = await sendChat(f, {
     model: "gemini-flash-lite",
     messages: [
@@ -2397,8 +2402,29 @@ test("gemini-auto (and aliased gemini-helium-low) supports 1014 prefix cache see
     ],
   });
   assert.equal(r3.status, 200);
-  assert.equal(r3.headers.get("x-gemini-prefix-cache"), "miss");
-  assert.equal(calls[2].hasContinuation, false);
+  assert.equal(r3.headers.get("x-gemini-prefix-cache"), "hit");
+  const j3 = await r3.json();
+  assert.equal(j3.model, "gemini-auto");
+  assert.equal(calls[2].hasContinuation, true);
+  assert.equal(f.app.overview().requests[0].prefixCacheStatus, "hit");
+
+  // Turn 3b: switching to gemini-helium does NOT collide on policyHash (model differs -> miss, no delta)
+  const r3b = await sendChat(f, {
+    model: "gemini-helium",
+    messages: [
+      { role: "system", content: sys },
+      { role: "user", content: "Auto Q1" },
+      { role: "assistant", content: "Auto reply #1" },
+      { role: "user", content: "Auto Q2" },
+      { role: "assistant", content: "Auto reply #2" },
+      { role: "user", content: "Lite Q3" },
+      { role: "assistant", content: "Auto reply #3" },
+      { role: "user", content: "Helium Q4" },
+    ],
+  });
+  assert.equal(r3b.status, 200);
+  assert.equal(r3b.headers.get("x-gemini-prefix-cache"), "miss");
+  assert.equal(calls[3].hasContinuation, false);
   assert.equal(f.app.overview().requests[0].prefixCacheStatus, "miss");
 
   // Turn 4: bypass records prefixCacheStatus='bypass' and prefixCacheBypassReason

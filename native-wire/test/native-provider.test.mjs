@@ -36,10 +36,10 @@ function response() {
 }
 const rejects = (promise, code, status = 502) => assert.rejects(promise, error => error.code === code && error.status === status && !error.message.includes('fixture'));
 
-test('advertised models are exact modes 3/8/1/6 plus auto, selected model labels, gemini-argon & gemini-helium-low aliases, and unique result ids', async () => {
-  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto', 'gemini-flash-lite']);
+test('advertised models are exact modes 3/8/1 plus auto, selected model labels, legacy aliases, and unique result ids', async () => {
+  assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto']);
   const ids = new Set();
-  for (const [model, mode, level, frameMode] of [['gemini-neon', 3, 2, 3], ['gemini-carbon', 8, 2, 8], ['gemini-helium', 1, 2, 1], ['gemini-auto', null, null, 6], ['gemini-flash-lite', 6, 2, 6]]) {
+  for (const [model, mode, level, frameMode] of [['gemini-neon', 3, 2, 3], ['gemini-carbon', 8, 2, 8], ['gemini-helium', 1, 2, 1], ['gemini-auto', null, null, 6]]) {
     const { p, state } = fixture([event(frame('ok', { mode: frameMode, attribution: frameMode === 6 ? null : undefined })), end()]);
     const result = await p.runTurn('a', request({ model: 'models/' + model }));
     assert.equal(result.model, model); assert.equal(result.content, 'ok');
@@ -65,7 +65,7 @@ test('advertised models are exact modes 3/8/1/6 plus auto, selected model labels
     assert.equal(result.resolvedModeCategory, 3);
     assert.equal(result.attribution, 'Used 4 Neon High model');
   }
-  for (const aliasModel of ['gemini-helium-low', 'models/gemini-helium-low']) {
+  for (const aliasModel of ['gemini-helium-low', 'models/gemini-helium-low', 'gemini-flash-lite', 'models/gemini-flash-lite']) {
     const { p, state } = fixture([event(frame('ok', { mode: 6, attribution: null })), end()]);
     const result = await p.runTurn('a', request({ model: aliasModel }));
     assert.equal(result.model, 'gemini-auto');
@@ -82,13 +82,13 @@ test('advertised models are exact modes 3/8/1/6 plus auto, selected model labels
   }
 });
 
-test('temporaryChat tracks the requested mode: explicit modes persist, Auto and mode 6 stay temporary', async () => {
+test('temporaryChat tracks the requested mode: explicit modes persist, Auto stays temporary', async () => {
   // Upstream resolves field 31 isTemporaryChat=1 as Auto (mode 6) and ignores the requested mode.
-  for (const [model, mode] of [['gemini-neon', 3], ['gemini-carbon', 8], ['gemini-helium', 1], ['gemini-flash-lite', 6]]) {
+  for (const [model, mode] of [['gemini-neon', 3], ['gemini-carbon', 8], ['gemini-helium', 1]]) {
     const { p, state } = fixture([event(frame('ok', { mode })), end()]);
     await p.runTurn('a', request({ model }));
     assert.equal(state.options[0].modeCategory, mode);
-    assert.equal(state.options[0].temporaryChat, mode === 6, `${model} temporaryChat must be ${mode === 6}`);
+    assert.equal(state.options[0].temporaryChat, false, `${model} temporaryChat must be false`);
   }
   const auto = fixture([event(frame('ok', { mode: 6, attribution: null })), end()], { allowAutoModel: true });
   const result = await auto.p.runTurn('a', request({ model: 'gemini-auto' }));
@@ -481,7 +481,8 @@ test('gemini-helium ignores unresolved legacy thinking heartbeats while failing 
       event(frame('ok', { mode: 6, attribution: null, complete: true })),
       end(),
     ]);
-    const result = await p.runTurn('a', request({ model: 'gemini-flash-lite' }));
+    const result = await p.runTurn('a', request({ model: 'gemini-auto' }));
+    assert.equal(result.model, 'gemini-auto');
     assert.equal(result.content, 'ok');
     assert.equal(result.resolvedModeCategory, 6);
     assert.equal(result.attribution, undefined);
