@@ -110,7 +110,32 @@ export function buildGetConversationTurnRequest({
  *     - field 1: preview url, field 2: full-res download_url, field 8: file_attachment (12: mime_type),
  *       field 11: content_metadata (1: generated_animated_image URI), field 13: download/attachment metadata, field 14: image_size (1: w, 2: h)
  */
-export function decodeGeneratedVideosDetailed(fields) {
+const VIDEO_TOOL_IDS = new Set(['video_generation', 'veo', 'veo_tool', 'generate_video']);
+
+function hasVideoToolQuotaLimit(fields, { saved = false } = {}) {
+  const reportFieldNumber = saved ? 6 : 8;
+  for (const repField of fields) {
+    if (repField.number !== reportFieldNumber || repField.wire !== 2) continue;
+    const repParsed = parseMessageStrict(repField.payload);
+    if (repParsed.malformed) continue;
+    for (const inner of repParsed.fields) {
+      if (inner.number !== 2 || inner.wire !== 2) continue;
+      const innerParsed = parseMessageStrict(inner.payload);
+      if (innerParsed.malformed) continue;
+      const toolId = optionalString(innerParsed.fields, 1);
+      if (!toolId || !VIDEO_TOOL_IDS.has(toolId)) continue;
+      const toolStatus = optionalScalar(innerParsed.fields, 3);
+      if (toolStatus !== 4) continue;
+      const f4 = firstMessageFieldsStrict(innerParsed.fields, 4);
+      const f42 = firstMessageFieldsStrict(f4.fields, 2);
+      const f429 = firstMessageFieldsStrict(f42.fields, 9);
+      if (optionalScalar(f429.fields, 1) === 1) return true;
+    }
+  }
+  return false;
+}
+
+export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
   const videos = [];
   const gifs = [];
   const pending = [];
@@ -314,6 +339,14 @@ export function decodeGeneratedVideosDetailed(fields) {
     }
   }
 
+  if (errors.length === 0 && videos.length === 0 && gifs.length === 0 && pending.length === 0 && hasVideoToolQuotaLimit(fields, { saved })) {
+    errors.push({
+      errorType: 5,
+      errorName: 'OUT_OF_QUOTA',
+      userMessage: 'Google Gemini video generation quota is temporarily exhausted.',
+    });
+  }
+
   return { videos, gifs, pending, errors, malformed, sawVideoBlock, hasGeneratedVideoEvidence };
 }
 
@@ -354,7 +387,7 @@ export function decodeConversationTurnVideosDetailed(bytes) {
     unsafe = inspectNativeToolReports(respParsed.fields, 'video_generation', 256, { saved: true }).unexpected > 0;
   } catch { /* malformed tool metadata */ }
   if (unsafe) return { unexpectedTool: true, videos: [], gifs: [], pending: [], errors: [], text: '' };
-  const detailed = decodeGeneratedVideosDetailed(respParsed.fields);
+  const detailed = decodeGeneratedVideosDetailed(respParsed.fields, { saved: true });
   const attribution = optionalString(respParsed.fields, 17);
   const modelDisplayName = optionalString(respParsed.fields, 30);
   let text = '';

@@ -546,4 +546,13 @@ test('Veo animated GIF generation core: wire codec, normalization, field-21/fiel
   assert.equal(gifRun.videos[0].format, 'gif');
   assert.equal(gifRun.videos[0].mimeType, 'image/gif');
   assert.equal(gifRun.videos[0].filename, 'animated_image.gif');
+
+  // Structured ToolReport video_generation failure (status=4, f4.f2.f9.f1=1) classifies as 429 OUT_OF_QUOTA on both ProcessQuery (f8) and GetConversationTurn (f6)
+  const quotaToolInner = m(2, Buffer.concat([s(1, 'video_generation'), v(3, 4), m(4, m(2, m(9, v(1, 1))))]));
+  const p1Quota = decodeGeneratedVideosDetailed([ { number: 8, wire: 2, payload: quotaToolInner } ]);
+  assert.equal(p1Quota.errors.length, 1);
+  assert.equal(p1Quota.errors[0].errorName, 'OUT_OF_QUOTA');
+  const pollQuota = decodeConversationTurnVideosDetailed(m(1, m(4, m(6, quotaToolInner))));
+  assert.equal(pollQuota.errors.length, 1);
+  assert.equal(pollQuota.errors[0].errorName, 'OUT_OF_QUOTA');
 });
