@@ -88,7 +88,7 @@
     "test": "node scripts/run-offline-product.mjs --run",
     "test:current-contract": "node scripts/run-current-contract.mjs --run",
     "test:historical": "node scripts/run-historical-tests.mjs --run",
-    "test:admin": "node --test test/admin-v2-static.test.mjs",
+    "test:admin": "node --test test/admin-v2-static-core.test.mjs test/admin-v2-static-views.test.mjs",
     "test:product": "node scripts/run-offline-product.mjs --run",
     "test:browser": "playwright test --config test/browser/playwright.config.mjs",
     "build:pi-package": "node scripts/build-pi-package.mjs",
