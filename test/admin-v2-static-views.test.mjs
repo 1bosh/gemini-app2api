@@ -22,9 +22,11 @@ test('human-readable units never replace or round the original millisecond value
 });
 
 test('daily quota identity uses normalized labels only, never array order or paths', () => {
-  const { quotaRowIdentity } = fixture();
+  const { quotaRowIdentity, orderedQuotaRows } = fixture();
   const rows = [{ label: 'Weekly limit', sourcePath: 'getUsageInfo.3[0]' }, { label: 'Current usage', sourcePath: 'getUsageInfo.3[1]' }];
   assert.deepEqual(rows.map(quotaRowIdentity), ['weekly', 'current']);
+  assert.deepEqual(orderedQuotaRows(rows).map(r => r.label), ['Current usage', 'Weekly limit']);
+  assert.deepEqual(orderedQuotaRows([{ label: 'Extra bucket' }, ...rows]).map(r => r.label), ['Current usage', 'Weekly limit', 'Extra bucket']);
   assert.deepEqual(rows.reverse().map(quotaRowIdentity), ['current', 'weekly']);
   assert.equal(quotaRowIdentity({ label: ' CURRENT  USAGE ' }), 'current');
   assert.equal(quotaRowIdentity({ label: 'Unidentified', sourcePath: 'getUsageInfo.3[0]' }), null);

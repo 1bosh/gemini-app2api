@@ -797,9 +797,14 @@ const quotaPending = new Set();
 const quotaPercentLabel = (q, row) => q.source === 'official' && q.provider === 'google-robin' && row.percentMeaning === 'used' ? L('Used', '已用') : L('Provider percentage (meaning unspecified)', '供應商百分比（未指明含義）');
 const quotaTimestampLabel = (q, row) => q.source === 'official' && q.provider === 'google-robin' && row.timestampMeaning === 'window_refresh' ? L('Usage window refreshes: ', '用量視窗更新時間：') : L('Google quota time: ', 'Google 配額時間：');
 const isQuotaRefreshError = id => quotaRefreshErrors.has(id) && quotaRefreshErrors.get(id)?.code !== 'QUOTA_REFRESH_THROTTLED';
+function orderedQuotaRows(rows) {
+  if (!Array.isArray(rows) || rows.length <= 1) return Array.isArray(rows) ? [...rows] : [];
+  const rank = row => { const id = quotaRowIdentity(row); return id === 'current' ? 0 : id === 'weekly' ? 1 : 2; };
+  return rows.map((row, index) => ({ row, index, rank: rank(row) })).sort((a, b) => (a.rank - b.rank) || (a.index - b.index)).map(entry => entry.row);
+}
 function quotaView(account, detailed = false) {
   if (detailed) return accountQuotaView(account);
-  const q = account.quota || {}, rows = (q.usageRows || []).slice(0, 2), budgets = (q.budgets || []).slice(0, 1), known = q.source === 'official';
+  const q = account.quota || {}, rows = orderedQuotaRows(q.usageRows).slice(0, 2), budgets = (q.budgets || []).slice(0, 1), known = q.source === 'official';
   const failed = q.status === 'error' || isQuotaRefreshError(account.id);
   return el('div', { class: 'overview-quota', 'data-quota': account.id },
     el('div', { class: 'overview-quota-head' }, el('strong', {}, L('Usage', '用量')), failed && el('span', { class: 'help' }, L('Update failed', '更新失敗'))),
@@ -839,13 +844,14 @@ function bulkResultView(a) {
   return el('p', { class: 'help', 'data-bulk-account-result': a.id }, L('Last Refresh all: ', '上次全部更新：'), status, reason ? ` · ${reason}` : '', result.reason && !reason && /^[A-Z0-9_]{1,64}$/.test(result.reason) ? ` · ${result.reason}` : '');
 }
 function accountRawRowIdentities(a) {
-  return (a.quota?.usageRows || []).some(r => r.sourcePath)
-    ? fold(`quota-paths-${a.id}`, L('Raw row identities', '原始資料列識別'), definition((a.quota.usageRows || []).map(r => [r.label || t('unknown'), mono(r.sourcePath || L('Not supplied', '未提供'))])))
+  const rows = orderedQuotaRows(a.quota?.usageRows);
+  return rows.some(r => r.sourcePath)
+    ? fold(`quota-paths-${a.id}`, L('Raw row identities', '原始資料列識別'), definition(rows.map(r => [r.label || t('unknown'), mono(r.sourcePath || L('Not supplied', '未提供'))])))
     : null;
 }
 function accountQuotaView(a) {
   const q = a.quota || {}, known = q.source === 'official', pending = quotaPending.has(a.id);
-  const rows = (q.usageRows || []).slice(0, 32), budgets = (q.budgets || []).slice(0, 32), refills = (q.refills || []).slice(0, 32);
+  const rows = orderedQuotaRows(q.usageRows).slice(0, 32), budgets = (q.budgets || []).slice(0, 32), refills = (q.refills || []).slice(0, 32);
   const stamp = (label, value, attrs = {}) => el('span', { class: 'quota-time', ...attrs }, label, value ? el('time', { datetime: value, title: value }, date(value)) : '—');
   const blocked = quotaRefreshBlockReason(a), hasData = rows.length > 0 || budgets.length > 0 || refills.length > 0;
   const quotaErr = quotaRefreshErrors.get(a.id);

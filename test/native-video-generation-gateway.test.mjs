@@ -135,6 +135,18 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
       if (mode === 'field38_quota_failover_once' && openedTokens.length === 1) {
         return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'error', errorType: 5, errorMessage: 'Daily Veo limit reached' })]);
       }
+      if (mode === 'pending_then_quota_failover_once' && openedTokens.length === 1) {
+        // Real Google Veo wire pattern: early transient video_pending frame followed ~25ms later by ToolReport OUT_OF_QUOTA in the same ProcessQuery stream.
+        const quotaToolInner = m(2, Buffer.concat([m(1, Buffer.from('video_generation')), v(3, 4), m(4, m(2, m(9, v(1, 1))))]));
+        const pendingFrame = makeVideoProcessQueryFrame({ mode: 'pending', convId: 'c_pend_q', reqId: 'r_pend_q' });
+        const quotaFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([m(2, Buffer.concat([m(1, Buffer.from('c_pend_q')), m(2, Buffer.from('r_pend_q'))])), m(8, quotaToolInner), v(9, 1)])))]);
+        return makeFakeTurn([pendingFrame, quotaFrame]);
+      }
+      if (mode === 'available_then_quota_stays_committed' && openedTokens.length === 1) {
+        const availFrame = makeVideoProcessQueryFrame({ mode: 'available', convId: 'c_avail_q', reqId: 'r_avail_q' });
+        const quotaFrame = makeVideoProcessQueryFrame({ mode: 'error', errorType: 5, errorMessage: 'Late quota error', convId: 'c_avail_q', reqId: 'r_avail_q' });
+        return makeFakeTurn([availFrame, quotaFrame]);
+      }
       if (mode === 'malformed_then_quota' && openedTokens.length === 1) {
         const quotaToolInner = m(2, Buffer.concat([m(1, Buffer.from('video_generation')), v(3, 4), m(4, m(2, m(9, v(1, 1))))]));
         const badTreeFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([m(1, Buffer.from([0x2a, 0xff, 0xff])), m(2, Buffer.concat([m(1, Buffer.from('c_bad_q')), m(2, Buffer.from('r_bad_q'))])), v(9, 1)])))]);
@@ -165,11 +177,13 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
     assert.equal(openedTokens.length, 1);
   }
 
-  // Clean Phase-1 OUT_OF_QUOTA (ToolReport or field-38) fails over to next paid account;
-  // malformed earlier frame + OUT_OF_QUOTA stays committed (no replay)
+  // Clean Phase-1 OUT_OF_QUOTA (ToolReport, field-38, or transient video_pending -> OUT_OF_QUOTA) fails over to next paid account;
+  // malformed or completed-video earlier frame + OUT_OF_QUOTA stays committed (no replay)
   for (const [mName, expectStatus, expectAttempts] of [
     ['quota_failover_once', 200, 2],
     ['field38_quota_failover_once', 200, 2],
+    ['pending_then_quota_failover_once', 200, 2],
+    ['available_then_quota_stays_committed', 429, 1],
     ['malformed_then_quota', 429, 1],
   ]) {
     openedTokens.length = 0;
@@ -177,6 +191,7 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
     const r = await postJson('/v1/videos/generations', { prompt: `Failover check ${mName}` });
     assert.equal(r.status, expectStatus);
     assert.equal(openedTokens.length, expectAttempts);
+    if (expectStatus === 429) assert.equal(r.headers.get('x-should-retry'), 'false');
   }
 });
 

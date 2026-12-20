@@ -811,7 +811,7 @@ export async function startNativeVideoGeneration(
   let hadMalformedFrame = false;
   let committed = false;
   let sawTurnIds = false;
-  let sawVideoEvidence = false;
+  let sawTerminalVideoEvidence = false;
 
   const markCommitted = () => {
     if (committed) return;
@@ -874,9 +874,10 @@ export async function startNativeVideoGeneration(
         } catch { unexpectedToolSeen = true; }
         if (unexpectedToolSeen) markCommitted();
 
-        // 3. Best-effort attribution & model display metadata.
+        // 3. Best-effort attribution & model display metadata (skip display text decoding
+        //    so unrelated non-UTF-8 display chunks never poison video malformed state).
         try {
-          const decoded = decodeClientGenerateResponseFields(fields);
+          const decoded = decodeClientGenerateResponseFields(fields, { includeModels: false });
           if (decoded.attribution) attribution = decoded.attribution;
         } catch {
           hadMalformedFrame = true;
@@ -887,8 +888,10 @@ export async function startNativeVideoGeneration(
         // 4. Decode VideoGenerationBlock (field 38) / GIF ImageGenerationBlock (field 21) and update monotonic state.
         const detailed = decodeGeneratedVideosDetailed(fields);
         if (detailed.malformed) hadMalformedFrame = true;
+        if (detailed.hasTerminalVideoEvidence || detailed.malformed) {
+          sawTerminalVideoEvidence = true;
+        }
         if (detailed.hasCommittedVideoEvidence || detailed.malformed) {
-          sawVideoEvidence = true;
           markCommitted();
         }
         blockState = applyVideoBlockState(blockState, detailed, targetFormat);
@@ -936,10 +939,14 @@ export async function startNativeVideoGeneration(
   }
 
   if (blockState.kind === 'error') {
-    const isPreCommitQuotaRefusal = !hadMalformedFrame && !sawVideoEvidence && blockState.error?.errorName === 'OUT_OF_QUOTA';
-    if (!isPreCommitQuotaRefusal && sawTurnIds) markCommitted();
+    // Google often streams an early transient `video_pending` placeholder frame before
+    // enforcing daily Veo quota and terminating with `OUT_OF_QUOTA` in the same turn.
+    // As long as no completed video/GIF, malformed frame, or non-quota block arrived,
+    // an explicit `OUT_OF_QUOTA` refusal burned zero quota and may safely fail over.
+    const isUnburnedQuotaRefusal = !hadMalformedFrame && !sawTerminalVideoEvidence && blockState.error?.errorName === 'OUT_OF_QUOTA';
+    if (!isUnburnedQuotaRefusal && sawTurnIds) markCommitted();
     try {
-      throwVideoBlockError(blockState.error, { committed: !isPreCommitQuotaRefusal });
+      throwVideoBlockError(blockState.error, { committed: !isUnburnedQuotaRefusal });
     } catch (err) {
       if (cid && err && typeof err === 'object') err.conversationId = cid;
       throw err;
@@ -1177,7 +1184,7 @@ export async function runNativeVideoGeneration(
         if (blockState.kind === 'error') {
           const isUnburnedPollQuota =
             !polled.malformed &&
-            !polled.hasCommittedVideoEvidence &&
+            !polled.hasTerminalVideoEvidence &&
             blockState.error?.errorName === 'OUT_OF_QUOTA';
           throwVideoBlockError(blockState.error, { committed: !isUnburnedPollQuota });
         }
