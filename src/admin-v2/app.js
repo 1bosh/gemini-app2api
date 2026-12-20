@@ -275,6 +275,16 @@ function safeError(error) {
     INVALID_LOGIN_STATE: L('This callback URL does not match the current sign-in flow. Copy the redirect URL from the latest Google sign-in tab and try again.', '此回呼網址與目前的登入流程不符，請複製最新 Google 登入分頁的重新導向網址再試。', '此回调网址与当前的登录流程不符，请复制最新 Google 登录标签页的重定向网址再试。'),
     LOGIN_ALREADY_USED: L('This sign-in flow has already received a callback. Checking completion status now.', '此登入流程已收到回呼，正在確認完成狀態。', '此登录流程已收到回调，正在确认完成状态。'),
     LOGIN_DECLINED: L('Google sign-in was declined or cancelled in the authorization tab.', 'Google 登入已在授權分頁中被拒絕或取消。', 'Google 登录已在授权标签页中被拒绝或取消。'),
+    OAUTH_ACCESS_DENIED: L('Google rejected authorization for this account or OAuth client. Check account eligibility and Google policies.', 'Google 拒絕了此帳戶或 OAuth 用戶端的授權。請檢查帳戶資格及 Google 政策設定。', 'Google 拒绝了此账号或 OAuth 客户端的授权。请检查账号资格及 Google 政策设置。'),
+    OAUTH_INVALID_GRANT: L('The Google authorization code was rejected or expired. Start sign-in again.', 'Google 授權碼已被拒絕或已過期，請重新開始登入。', 'Google 授权码已被拒绝或已过期，请重新开始登录。'),
+    OAUTH_INVALID_CLIENT: L('The OAuth client configuration was rejected by Google.', 'OAuth 用戶端設定被 Google 拒絕。', 'OAuth 客户端配置被 Google 拒绝。'),
+    OAUTH_UNAUTHORIZED_CLIENT: L('This OAuth client is not authorized for the requested sign-in flow.', '此 OAuth 用戶端未獲授權執行此登入流程。', '此 OAuth 客户端未获授权执行此登录流程。'),
+    OAUTH_INVALID_SCOPE: L('Google rejected the requested OAuth scopes for this account.', 'Google 拒絕了此帳戶所請求的 OAuth 權限範圍。', 'Google 拒绝了此账号所请求的 OAuth 权限范围。'),
+    OAUTH_REJECTED: L('Google rejected the OAuth token exchange.', 'Google 拒絕了 OAuth 權杖交換。', 'Google 拒绝了 OAuth 令牌交换。'),
+    OAUTH_TIMEOUT: L('Google token exchange timed out. Check network or proxy settings (HTTPS_PROXY) and retry.', 'Google 權杖交換逾時，請檢查網路或代理設定（HTTPS_PROXY）後重試。', 'Google 令牌交换超时，请检查网络或代理设置（HTTPS_PROXY）后重试。'),
+    OAUTH_PROXY_ERROR: L('Google token exchange failed through the configured proxy. Check proxy settings and retry.', '經由代理伺服器進行 Google 權杖交換失敗，請檢查代理設定後重試。', '通过代理服务器进行 Google 令牌交换失败，请检查代理设置后重试。'),
+    OAUTH_NETWORK_ERROR: L('Could not reach Google to complete token exchange. Check network or proxy settings and retry.', '無法連線至 Google 完成權杖交換，請檢查網路或代理設定後重試。', '无法连接至 Google 完成令牌交换，请检查网络或代理设置后重试。'),
+    OAUTH_INVALID_RESPONSE: L('Google returned an invalid token response. Check network or proxy interception and retry.', 'Google 回傳了無效的權杖回應，請檢查網路或代理攔截設定後重試。', 'Google 返回了无效的令牌响应，请检查网络或代理拦截设置后重试。'),
     OAUTH_FLOW_EXPIRED: L('This sign-in flow has expired. Start Google sign-in again.', '此登入流程已到期，請重新開始 Google 登入。', '此登录流程已过期，请重新开始 Google 登录。'),
     OAUTH_FLOW_NOT_PENDING: L('This sign-in flow is no longer waiting for a callback. Checking latest status.', '此登入流程已不再等候回呼，正在確認最新狀態。', '此登录流程已不再等待回调，正在确认最新状态。'),
     ACCOUNT_LIMIT: L('Maximum of 64 accounts reached. Remove an unused account before adding a new one.', '已達 64 個帳戶上限，請先移除未使用的帳戶再新增。', '已达 64 个账号上限，请先移除未使用的账号再添加。'),
@@ -2806,7 +2816,14 @@ async function pollOAuth(attempt) {
       S.accountNotice = accepted ? L('Google sign-in and Gemini terms completed. Use Test to check a model.', 'Google 登入及 Gemini 條款處理已完成。可按 Test 檢查模型。') : L('Google sign-in completed. No terms acceptance was requested. Check the account terms status before use.', 'Google 登入已完成，今次未要求接受條款。使用前請查看帳戶條款狀態。');
       toast(accepted ? L('Sign-in and Gemini terms completed.', '登入及 Gemini 條款處理已完成。') : L('Google sign-in completed.', 'Google 登入已完成。')); await refresh(); if (S.route !== 'accounts') goto('accounts'); return;
     }
-    if (result.status === 'failed') { if (result.errorCode?.startsWith('TOS_')) await refresh(); oauthFailure(attempt, result.errorCode || 'OAUTH_FAILED', '', result.termsEvidence); return; }
+    if (result.status === 'failed') {
+      if (result.errorCode?.startsWith('TOS_')) await refresh();
+      const failedCode = result.errorCode || 'OAUTH_FAILED';
+      const upstream = Number.isSafeInteger(result.upstreamHttpStatus) && result.upstreamHttpStatus >= 100 && result.upstreamHttpStatus <= 599 ? result.upstreamHttpStatus : null;
+      const detail = !failedCode.startsWith('TOS_') && upstream !== null ? `${safeError({ code: failedCode })} · Google HTTP ${upstream}` : '';
+      oauthFailure(attempt, failedCode, detail, result.termsEvidence);
+      return;
+    }
     if (result.status === 'cancelled') { oauthFailure(attempt, 'OAUTH_CANCELLED'); return; }
     if (result.status !== 'pending') throw { code: 'INVALID_RESPONSE' };
     if (result.expiresAt) {

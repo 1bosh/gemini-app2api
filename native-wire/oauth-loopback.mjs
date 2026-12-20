@@ -55,7 +55,13 @@ function classifyTokenFetchError(err, callerSignal, boundedSignal) {
   });
 }
 
+const ALLOWED_OAUTH_ERRORS = new Set(['invalid_grant', 'invalid_client', 'unauthorized_client', 'invalid_scope', 'access_denied']);
+function boundedHttpStatus(status) {
+  return Number.isSafeInteger(status) && status >= 100 && status <= 599 ? status : null;
+}
+
 function loopbackTokenFailureResponse(error) {
+  const upstream = boundedHttpStatus(error?.upstreamHttpStatus);
   switch (error?.code) {
     case 'OAUTH_TIMEOUT':
       return {
@@ -75,13 +81,18 @@ function loopbackTokenFailureResponse(error) {
     case 'OAUTH_INVALID_RESPONSE':
       return {
         status: 502,
-        body: 'Google returned an invalid token response; no credentials were saved.',
+        body: `Google returned an invalid token response${upstream !== null ? ` (HTTP ${upstream})` : ''}; no credentials were saved.`,
       };
-    default:
+    default: {
+      const details = [];
+      if (ALLOWED_OAUTH_ERRORS.has(error?.code)) details.push(error.code);
+      if (upstream !== null) details.push(`HTTP ${upstream}`);
+      const suffix = details.length ? ` (${details.join(', ')})` : '';
       return {
         status: 400,
-        body: 'Token exchange was rejected; no credentials were saved.',
+        body: `Token exchange was rejected${suffix}; no credentials were saved.`,
       };
+    }
   }
 }
 
@@ -93,6 +104,7 @@ async function tokenRequest(body, config, { fetchImpl = fetchWithProxy, timeoutM
   } catch (err) {
     throw classifyTokenFetchError(err, signal, boundedSignal);
   }
+  const upstreamHttpStatus = boundedHttpStatus(response.status);
   let data;
   if (typeof response.text === 'function') {
     let rawText;
@@ -107,6 +119,7 @@ async function tokenRequest(body, config, { fetchImpl = fetchWithProxy, timeoutM
       throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
         code: 'OAUTH_INVALID_RESPONSE',
         httpStatus: 502,
+        ...(upstreamHttpStatus !== null ? { upstreamHttpStatus } : {}),
       });
     }
   } else {
@@ -119,6 +132,7 @@ async function tokenRequest(body, config, { fetchImpl = fetchWithProxy, timeoutM
       throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
         code: 'OAUTH_INVALID_RESPONSE',
         httpStatus: 502,
+        ...(upstreamHttpStatus !== null ? { upstreamHttpStatus } : {}),
       });
     }
   }
@@ -126,14 +140,22 @@ async function tokenRequest(body, config, { fetchImpl = fetchWithProxy, timeoutM
     throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
       code: 'OAUTH_INVALID_RESPONSE',
       httpStatus: 502,
+      ...(upstreamHttpStatus !== null ? { upstreamHttpStatus } : {}),
+    });
+  }
+  if (response.ok && typeof data.access_token !== 'string' && typeof data.error !== 'string') {
+    throw Object.assign(new Error(`OAuth token response invalid (HTTP ${response.status})`), {
+      code: 'OAUTH_INVALID_RESPONSE',
+      httpStatus: 502,
+      ...(upstreamHttpStatus !== null ? { upstreamHttpStatus } : {}),
     });
   }
   if (!response.ok || typeof data.access_token !== 'string') {
     // Never echo token endpoint bodies: they can contain credentials or account data.
-    const allowed = new Set(['invalid_grant','invalid_client','unauthorized_client','invalid_scope','access_denied']);
     const error = new Error(`OAuth exchange rejected (HTTP ${response.status})`);
-    error.code = allowed.has(data?.error) ? data.error : 'OAUTH_REJECTED';
+    error.code = ALLOWED_OAUTH_ERRORS.has(data?.error) ? data.error : 'OAUTH_REJECTED';
     error.httpStatus = 400;
+    if (upstreamHttpStatus !== null) error.upstreamHttpStatus = upstreamHttpStatus;
     throw error;
   }
   return { accessToken: data.access_token, refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : null,

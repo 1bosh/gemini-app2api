@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { parse } from '../native-wire/protobuf.mjs';
-import { decodeClientGenerateResponseFields, decodeContinuationResponse, inspectNativeToolReports } from '../native-wire/robin-current.mjs';
+import { decodeClientGenerateResponseFields, decodeContinuationResponse, inspectNativeToolReports, MAX_NATIVE_TOOL_STATUS_REPORTS } from '../native-wire/robin-current.mjs';
 import { ProtocolError, protocolError, compileToolPolicy, isCompiledToolPolicy, createToolCallSplitter, validateToolCompletion } from './tool-protocol.mjs';
 import { resolvePromptToolLimits } from './prompt-tool-schema.mjs';
 import { MODEL_ALIASES, MODEL_ATTRIBUTION, MODEL_MODES, MODEL_SPECS, NATIVE_MODELS, ATTRIBUTION_TESTS, PROMPT_MAX_BYTES, CANONICAL_BUILT, requiresAttribution, canonicalModel, normalizeChatRequest, normalizeResponsesRequest, buildCanonicalPrompt, writeChatResponse, writeResponsesResponse, temporaryChatForMode } from './openai-contract.mjs';
@@ -122,7 +122,7 @@ function decodeContinuationHandle(bytes) {
 function extractContinuationHandle(bytes) {
   return decodeContinuationHandle(bytes).handle;
 }
-function frameInfo(bytes, { includeThoughts = false, preferWrappedThought = false, nativeToolTurn = false } = {}) {
+function frameInfo(bytes, { includeThoughts = false, preferWrappedThought = false, nativeToolTurn = false, toolStatusRemaining = MAX_NATIVE_TOOL_STATUS_REPORTS } = {}) {
   if (!Buffer.isBuffer(bytes) || bytes.length > RESPONSE_LIMITS.frameBytes) fail('INVALID_NATIVE_RESPONSE');
   const wrapper = one(parse(bytes), 1003);
   if (!wrapper) return null; // Opaque continuation handles deliberately ignored.
@@ -138,13 +138,22 @@ function frameInfo(bytes, { includeThoughts = false, preferWrappedThought = fals
   }
   const info = decodeClientGenerateResponseFields(fields, { includeModels: false });
   if (info.hasToolOperations) fail('UNSUPPORTED_NATIVE_TOOL_EVENT');
-  // Search/YouTube inspect typed reports in their buffered wrapper. Ordinary
-  // turns permit no native invocations, including when using caller functions.
+  // Search/YouTube inspect typed reports in their buffered wrapper. Ordinary turns
+  // still request disableNativeTools (field 15=1) and isPersonalContextDisabled
+  // (field 39=1), but tolerate typed `google` grounding reports with no observed
+  // mutation or field-7 tool operations while rejecting all other native tools.
+  let toolStatusCount = 0;
+  let implicitGoogleReports = 0;
   if (!nativeToolTurn && fields.some(f => f.number === 6 || f.number === 8)) {
-    let unexpected = true;
-    try { unexpected = inspectNativeToolReports(fields).unexpected > 0; } catch {}
-    if (unexpected) fail('UNSUPPORTED_NATIVE_TOOL_REPORT');
+    let reports;
+    try { reports = inspectNativeToolReports(fields, 'google', toolStatusRemaining); }
+    catch { fail('UNSUPPORTED_NATIVE_TOOL_REPORT'); }
+    if (reports.unexpected > 0) fail('UNSUPPORTED_NATIVE_TOOL_REPORT');
+    toolStatusCount = reports.count;
+    implicitGoogleReports = reports.events.length;
   }
+  info.toolStatusCount = toolStatusCount;
+  info.implicitGoogleReports = implicitGoogleReports;
   for (const n of [9, 11]) {
     const flag = one(fields, n);
     if (flag && (flag.wire !== 0 || flag.payload.length !== 1 || flag.payload[0] > 1)) fail('INVALID_NATIVE_RESPONSE');
@@ -421,6 +430,7 @@ export class NativeDirectProvider {
     const attributionMatches = value => requiredAttribution === null || requiredAttribution(value);
     const attributionVerified = () => attributionMatches(observedAttribution);
     let snapshotId = null, revisionCount = 0, quotaObservation = null, quotaFrames = 0;
+    let toolStatusCount = 0, implicitGoogleReports = 0;
     let capturedContinuation = null, observed1003ConvId = null, observed1014ConvId = null, observedConversationId = null, convIdConflict = false, continuationHandleRejection = null;
     let continuationVerified = !continuationRequest;
     const recordObservedConversationId = (incomingId) => {
@@ -613,6 +623,8 @@ export class NativeDirectProvider {
       // The product injects its independent transport; historical research ledgers are untouched.
       const STALE_BLOB_CODES = new Set(['NATIVE_HTTP_REJECTED', 'NATIVE_INVALID_STATUS', 'NATIVE_PRECONDITION_REQUIRED', 'NATIVE_TURN_FAILED']);
       for (let blobAttempt = 0; ; blobAttempt++) {
+        toolStatusCount = 0;
+        implicitGoogleReports = 0;
         phase = 'open';
         let markOpenHeaders = null;
         try { markOpenHeaders = context.timing?.openStart?.() ?? null; } catch {}
@@ -812,7 +824,14 @@ export class NativeDirectProvider {
             }
             recordObservedConversationId(ext1014?.conversationId);
           }
-          const info = frameInfo(event.bytes, { includeThoughts, preferWrappedThought: thoughtWrapped12_1_1, nativeToolTurn: turn[INSPECTED_TOOL_REPORTS] === true });
+          const info = frameInfo(event.bytes, {
+            includeThoughts,
+            preferWrappedThought: thoughtWrapped12_1_1,
+            nativeToolTurn: turn[INSPECTED_TOOL_REPORTS] === true,
+            toolStatusRemaining: MAX_NATIVE_TOOL_STATUS_REPORTS - toolStatusCount,
+          });
+          if (info?.toolStatusCount) toolStatusCount += info.toolStatusCount;
+          if (info?.implicitGoogleReports) implicitGoogleReports += info.implicitGoogleReports;
           if (info?.thoughtWrapped) thoughtWrapped12_1_1 = true;
           if (captureContinuation && info?.conversationId) {
             if (continuationRequest) {
@@ -1218,13 +1237,14 @@ export class NativeDirectProvider {
         wireEnded: ended, modelCompleted: modelComplete, frameCount: frames, receivedBytes: received,
         observedMode, observedThinking, fallback: observedFallback, downgradeReason,
         nativeTextBytes: Buffer.byteLength(rawText), ...outputShape,
+        ...(implicitGoogleReports > 0 ? { implicitGoogleReports } : {}),
         nativeResponseRevisions: revisionCount, nativeResponseIdentityVerified: snapshotId !== null });
       phase = 'output';
       if (!incremental && includeThoughts && reasoningContent && context.incrementalOutput === true) {
         await deliver({ reasoning_content: reasoningContent, response: { ...identity, thinkingLevel: observedThinking } });
       }
       if (!incremental) await deliverNonIncremental(items, content, calls, { includeMeta: context.incrementalOutput === true || calls.length > 0 });
-      note('provider_success');
+      note('provider_success', implicitGoogleReports > 0 ? { implicitGoogleReports } : undefined);
       return result;
     } catch (error) {
       const toolRejected = error?.code === 'UNSUPPORTED_NATIVE_TOOL_REPORT' || error?.code === 'UNSUPPORTED_NATIVE_TOOL_EVENT';
@@ -1264,7 +1284,7 @@ export class NativeDirectProvider {
       }
       const safe = safeFailure(error);
       if (!modeVerified) safe.unverifiedOutput = true;
-      note('provider_failure', { code: safe.code });
+      note('provider_failure', { code: safe.code, ...(implicitGoogleReports > 0 ? { implicitGoogleReports } : {}) });
       let transport = {};
       try { transport = turn?.getSafeStatus?.() ?? {}; } catch {}
       const committedOnFailure = committedOutput();
@@ -1295,6 +1315,7 @@ export class NativeDirectProvider {
         ...(responseLimitReason ? { nativeResponseLimitReason: responseLimitReason } : {}),
         ...(outputFailureReason ? { outputFailureReason, outputFailureSource: 'exact_text_signature', outputToolCalls: 0 } : {}),
         ...(emptyResponseReason ? { emptyResponseReason } : {}),
+        ...(implicitGoogleReports > 0 ? { implicitGoogleReports } : {}),
       });
       if (incremental && modeVerified && (publishedContent.length || publishedCalls)) safe.partialResult = { ...identity, content: publishedContent, calls: liveCalls.slice(0, publishedCalls),
         thinkingLevel: observedThinking, resolvedModeCategory: observedMode, ...(observedAttribution !== null ? { attribution: observedAttribution } : {}), nativeEvidence: safe.nativeEvidence };
