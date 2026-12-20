@@ -258,7 +258,7 @@ test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: fal
   assert.equal(resNoThumb.conversationCleanedUp, true);
   assert.equal(deleteCalls.length, 2);
 
-  for (const [errorType, expectedStatus, expectedCode] of [[5, 429, 'NATIVE_QUOTA_EXHAUSTED'], [2, 422, 'VIDEO_GENERATION_REJECTED']]) {
+  for (const [errorType, expectedStatus, expectedCode, expectedCommitted] of [[5, 429, 'NATIVE_QUOTA_EXHAUSTED', false], [2, 422, 'VIDEO_GENERATION_REJECTED', true]]) {
     const beforeLen = deleteCalls.length;
     await assert.rejects(
       () => runNativeVideoGeneration('tok-1', normalizeVideoGenerationRequest({ prompt: 'Error test' }), {
@@ -267,7 +267,7 @@ test('runNativeVideoGeneration polls GetConversationTurn with temporaryChat: fal
         pollTurn: async () => decodeConversationTurnVideosDetailed(makeGetConversationTurnPayload({ mode: 'error', errorType, errorMessage: 'Upstream video error' })),
         deleteConversation: async (tok, convId) => { deleteCalls.push({ tok, convId }); return { ok: true }; },
       }),
-      (e) => e.status === expectedStatus && e.code === expectedCode && e.generationCommitted === true,
+      (e) => e.status === expectedStatus && e.code === expectedCode && e.generationCommitted === expectedCommitted,
     );
     assert.equal(deleteCalls.length, beforeLen + 1);
   }

@@ -707,7 +707,7 @@ function sleepAbortable(ms, signal) {
 function throwVideoBlockError(videoErr, { committed = true } = {}) {
   const errName = videoErr?.errorName || 'UNSPECIFIED';
   const cleaned = videoErr?.userMessage ? sanitizeUpstreamMessage(videoErr.userMessage) : '';
-  const extra = committed ? { generationCommitted: true } : {};
+  const extra = { generationCommitted: Boolean(committed) };
   if (errName === 'OUT_OF_QUOTA') {
     reject(
       'NATIVE_QUOTA_EXHAUSTED',
@@ -1175,7 +1175,11 @@ export async function runNativeVideoGeneration(
 
         blockState = applyVideoBlockState(blockState, polled, targetFormat);
         if (blockState.kind === 'error') {
-          throwVideoBlockError(blockState.error);
+          const isUnburnedPollQuota =
+            !polled.malformed &&
+            !polled.hasCommittedVideoEvidence &&
+            blockState.error?.errorName === 'OUT_OF_QUOTA';
+          throwVideoBlockError(blockState.error, { committed: !isUnburnedPollQuota });
         }
         if (blockState.kind === 'available') {
           break;
@@ -1352,6 +1356,9 @@ export async function runNativeVideoGeneration(
       ],
     };
   } catch (err) {
+    if (err?.code === 'NATIVE_QUOTA_EXHAUSTED' && err?.generationCommitted === false) {
+      throw err;
+    }
     throw ensureCommittedError(err);
   } finally {
     if (createdConversationId) {

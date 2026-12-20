@@ -1209,6 +1209,11 @@ export function createGateway({
         async (acc, { skipImageUpscale = false }) => {
           accountId = acc;
           providerAttempts++;
+          let attemptCommitted = false;
+          const onAttemptCommitted = () => {
+            attemptCommitted = true;
+            onGenerationCommitted();
+          };
           const attemptDiagnostics = createMediaDiagnostics();
           lastDiagnostics = attemptDiagnostics;
           attemptDiagnostics.setPhase("auth");
@@ -1223,11 +1228,15 @@ export function createGateway({
               accessToken,
               signal: controller.signal,
               deadlineAt,
-              onGenerationCommitted,
+              onGenerationCommitted: onAttemptCommitted,
               diagnostics: attemptDiagnostics,
             });
           } catch (attemptErr) {
-            if (generationCommitted && attemptErr && typeof attemptErr === "object") {
+            if (attemptErr?.code === "NATIVE_QUOTA_EXHAUSTED" && attemptErr?.generationCommitted === false) {
+              generationCommitted = false;
+              attemptCommitted = false;
+            } else if ((attemptCommitted || generationCommitted) && attemptErr && typeof attemptErr === "object") {
+              generationCommitted = true;
               attemptErr.generationCommitted = true;
             }
             if (attemptErr && typeof attemptErr === "object" && !attemptErr.mediaDiagnostics) {
