@@ -149,6 +149,35 @@ test('MCP App UI supports Direct <-> Gateway switching, Save & Test, masked key,
   assert.equal(root.querySelector('[data-role="agy-top-restart-callout"]'), null, 'expected top restart callout to dismiss');
   assert.ok(root.querySelector('[data-role="agy-restart-stepper"]'), 'expected restart stepper to remain visible after dismiss');
 
+  // Already-restarted enabled state hides restart banners and renders Disable & Restore as primary button
+  pushState({
+    ...buildMockState(),
+    connectionMode: 'gateway',
+    antigravityRouting: {
+      supported: true,
+      enabled: true,
+      managedByPlugin: true,
+      externallyModified: false,
+      unmanagedConflict: false,
+      configCorrupt: false,
+      canEnable: true,
+      urlEligible: true,
+      hasGatewayApiKey: true,
+      gatewayModeActive: true,
+      configuredUrl: 'http://127.0.0.1:49688',
+      defaultModelId: 'gemini-neon',
+      modelIds: ['gemini-neon', 'gemini-helium'],
+      restartRequired: false,
+      restartKind: null,
+      overrides: { hasAdminSettings: false, envVars: [], hasHigherPrecedenceOverride: false },
+    },
+  });
+  assert.equal(root.querySelector('[data-role="agy-top-restart-callout"]'), null, 'no top restart callout when restartRequired is false');
+  assert.equal(root.querySelector('[data-role="agy-restart-stepper"]'), null, 'no in-card restart stepper when restartRequired is false');
+  const primaryDisableBtn = root.querySelector('[data-role="antigravity-disable-btn"]');
+  assert.ok(primaryDisableBtn, 'Disable & Restore must render when enabled');
+  assert.equal(primaryDisableBtn.className, 'primary', 'Disable & Restore must use primary button style');
+
   // Direct mode with active managed routing still exposes Disable & Restore
   pushState({
     ...buildMockState(),

@@ -218,11 +218,28 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
   assert.equal(unconfirmed.isError, true); assert.match(unconfirmed.content[0].text, /ANTIGRAVITY_CONFIRMATION_REQUIRED/);
 
   // 3. Confirmed enable probes live Gateway routableModels and writes config.json
+  const initialPoll = await handlers.callTool('gemini_account_ui_action', { action: 'poll' }, app);
+  assert.equal(initialPoll.structuredContent.antigravityRouting.restartRequired, false);
+  assert.equal(initialPoll.structuredContent.antigravityRouting.restartKind, null);
+
   const enabled = await handlers.callTool('gemini_account_ui_action', { action: 'enable_antigravity_routing', confirmed: true }, app);
   assert.equal(enabled.isError, undefined); assert.equal(enabled.structuredContent.antigravityRouting.supported, true);
   assert.equal(enabled.structuredContent.antigravityRouting.enabled, true); assert.equal(enabled.structuredContent.antigravityRouting.managedByPlugin, true);
+  assert.equal(enabled.structuredContent.antigravityRouting.restartRequired, true);
+  assert.equal(enabled.structuredContent.antigravityRouting.restartKind, 'enabled');
   assert.deepEqual(enabled.structuredContent.antigravityRouting.modelIds, ['gemini-neon', 'gemini-helium', 'gemini-auto']);
   assert.equal(JSON.stringify(enabled).includes(gwSecret), false);
+
+  // Fresh MCP server boot (simulating Antigravity restart) sees restartRequired === false
+  const restartedHandlers = makeHandlers(t, routingMgr, settingsStore);
+  const restartedPoll = await restartedHandlers.callTool('gemini_account_ui_action', { action: 'poll' }, app);
+  assert.equal(restartedPoll.structuredContent.antigravityRouting.enabled, true);
+  assert.equal(restartedPoll.structuredContent.antigravityRouting.restartRequired, false);
+  assert.equal(restartedPoll.structuredContent.antigravityRouting.restartKind, null);
+  // Sync with unchanged config stays restartRequired === false
+  const syncedNoop = await restartedHandlers.callTool('gemini_account_ui_action', { action: 'enable_antigravity_routing', confirmed: true }, app);
+  assert.equal(syncedNoop.isError, undefined);
+  assert.equal(syncedNoop.structuredContent.antigravityRouting.restartRequired, false);
 
   const lockedSwitch = await handlers.callTool('gemini_account_ui_action', { action: 'set_connection_mode', connection_mode: 'direct' }, app);
   assert.equal(lockedSwitch.isError, true);
@@ -240,6 +257,11 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
   const disabled = await handlers.callTool('gemini_account_ui_action', { action: 'disable_antigravity_routing', force: false }, app);
   assert.equal(disabled.isError, undefined); assert.equal(disabled.structuredContent.antigravityRouting.enabled, false);
   assert.equal(disabled.structuredContent.antigravityRouting.managedByPlugin, false);
+  // Reverting back to boot state clears restartRequired; restarted server (which booted enabled) requires restart
+  assert.equal(disabled.structuredContent.antigravityRouting.restartRequired, false);
+  const restartedAfterDisable = await restartedHandlers.callTool('gemini_account_ui_action', { action: 'poll' }, app);
+  assert.equal(restartedAfterDisable.structuredContent.antigravityRouting.restartRequired, true);
+  assert.equal(restartedAfterDisable.structuredContent.antigravityRouting.restartKind, 'disabled');
   const restoredCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   assert.equal(Object.hasOwn(restoredCfg, 'gateway'), false); assert.equal(Object.hasOwn(restoredCfg, 'models'), false);
   assert.deepEqual(restoredCfg.plugins, { demo: true });

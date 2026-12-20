@@ -35,6 +35,34 @@ export function createAntigravityUiActions({
   directBridgeSupervisor = null,
 }) {
   let lastDirectBridgeProbe = null;
+  let lastUiRestartKind = null;
+
+  function captureRoutingBootSnapshot() {
+    try {
+      const st = routingManager.getStatus();
+      return {
+        configCorrupt: Boolean(st.configCorrupt),
+        enabled: Boolean(st.enabled),
+        managedFingerprint: st.managedFingerprint || null,
+        configuredUrl: st.configuredUrl || null,
+        defaultModelId: st.defaultModelId || null,
+        modelIdsKey: Array.isArray(st.modelIds) ? st.modelIds.join('\n') : '',
+      };
+    } catch {
+      return {
+        configCorrupt: false,
+        enabled: false,
+        managedFingerprint: null,
+        configuredUrl: null,
+        defaultModelId: null,
+        modelIdsKey: '',
+      };
+    }
+  }
+
+  // Captured once when this MCP server process boots (i.e. when Antigravity starts),
+  // so the UI only asks the user to restart when config.json actually differs from boot.
+  const bootRoutingStatus = captureRoutingBootSnapshot();
 
   function readBridgeCfgSafely() {
     try {
@@ -194,6 +222,28 @@ export function createAntigravityUiActions({
       ? baseEligible
       : Boolean(baseEligible && directBridge.running && directBridge.signedIn && directBridge.routableModels.length > 0);
     const canEnable = Boolean(canEnableGateway || canEnableDirect);
+    const currentModelIdsKey = Array.isArray(status.modelIds) ? status.modelIds.join('\n') : '';
+    const changedSinceBoot = Boolean(
+      !status.configCorrupt && (
+        bootRoutingStatus.configCorrupt ||
+        Boolean(status.enabled) !== bootRoutingStatus.enabled ||
+        (status.managedFingerprint || null) !== bootRoutingStatus.managedFingerprint ||
+        (status.configuredUrl || null) !== bootRoutingStatus.configuredUrl ||
+        (status.defaultModelId || null) !== bootRoutingStatus.defaultModelId ||
+        currentModelIdsKey !== bootRoutingStatus.modelIdsKey
+      ),
+    );
+    const restartRequired = changedSinceBoot;
+    const restartKind = restartRequired
+      ? (
+          lastUiRestartKind && ((lastUiRestartKind === 'disabled') === !status.enabled)
+            ? lastUiRestartKind
+            : (status.enabled ? (bootRoutingStatus.enabled ? 'synced' : 'enabled') : 'disabled')
+        )
+      : null;
+    if (!restartRequired) {
+      lastUiRestartKind = null;
+    }
     return {
       supported: true,
       ...status,
@@ -207,6 +257,8 @@ export function createAntigravityUiActions({
       directModeActive,
       directBridge,
       directBridgeTargetActive,
+      restartRequired,
+      restartKind,
     };
   }
 
@@ -420,6 +472,7 @@ export function createAntigravityUiActions({
           structuredContent,
         };
       }
+      const wasAlreadyEnabled = Boolean(routingManager.getStatus().enabled);
       let enabledRes;
       try {
         enabledRes = routingManager.enable({
@@ -445,15 +498,19 @@ export function createAntigravityUiActions({
           structuredContent,
         };
       }
+      lastUiRestartKind = wasAlreadyEnabled ? 'synced' : 'enabled';
+      const agySnap = antigravityRoutingSnapshot(settingsState);
       const modelCount = enabledRes.status.modelIds.length;
       const defaultId = enabledRes.status.defaultModelId || 'auto';
-      const notice = `Antigravity model routing configured for Local Direct Bridge (${modelCount} model(s), default: ${defaultId}). Restart Antigravity to apply.`;
+      const notice = agySnap.restartRequired
+        ? `Antigravity model routing configured for Local Direct Bridge (${modelCount} model(s), default: ${defaultId}). Restart Antigravity to apply.`
+        : `Antigravity model routing is already up to date for Local Direct Bridge (${modelCount} model(s), default: ${defaultId}).`;
       const structuredContent = buildAccountStructuredState({
         notice,
         noticeKind: 'ok',
         includeLoginUrl: true,
       });
-      structuredContent.antigravityRouting = antigravityRoutingSnapshot(settingsState);
+      structuredContent.antigravityRouting = agySnap;
       return {
         content: [{ type: 'text', text: notice }],
         structuredContent,
@@ -537,6 +594,7 @@ export function createAntigravityUiActions({
         structuredContent,
       };
     }
+    const wasAlreadyEnabled = Boolean(routingManager.getStatus().enabled);
     let enabledRes;
     try {
       enabledRes = routingManager.enable({
@@ -573,16 +631,20 @@ export function createAntigravityUiActions({
       } catch {}
     }
     lastDirectBridgeProbe = null;
+    lastUiRestartKind = wasAlreadyEnabled ? 'synced' : 'enabled';
+    const agySnap = antigravityRoutingSnapshot();
     const modelCount = enabledRes.status.modelIds.length;
     const defaultId = enabledRes.status.defaultModelId || 'auto';
-    const notice = `Antigravity model routing configured (${modelCount} model(s), default: ${defaultId}). Restart Antigravity to apply.`;
+    const notice = agySnap.restartRequired
+      ? `Antigravity model routing configured (${modelCount} model(s), default: ${defaultId}). Restart Antigravity to apply.`
+      : `Antigravity model routing is already up to date (${modelCount} model(s), default: ${defaultId}).`;
     const structuredContent = buildAccountStructuredState({
       gatewayProbe: probe,
       notice,
       noticeKind: 'ok',
       includeLoginUrl: true,
     });
-    structuredContent.antigravityRouting = antigravityRoutingSnapshot();
+    structuredContent.antigravityRouting = agySnap;
     return {
       content: [{ type: 'text', text: notice }],
       structuredContent,
@@ -651,15 +713,21 @@ export function createAntigravityUiActions({
       }
       lastDirectBridgeProbe = null;
     }
+    if (!disabledRes.alreadyDisabled) {
+      lastUiRestartKind = 'disabled';
+    }
+    const agySnap = antigravityRoutingSnapshot();
     const notice = disabledRes.alreadyDisabled
       ? 'Antigravity Gateway routing is already disabled.'
-      : 'Antigravity Gateway routing disabled and previous config restored. Restart Antigravity to apply.';
+      : (agySnap.restartRequired
+          ? 'Antigravity Gateway routing disabled and previous config restored. Restart Antigravity to apply.'
+          : 'Antigravity Gateway routing disabled and previous config restored.');
     const structuredContent = buildAccountStructuredState({
       notice,
       noticeKind: disabledRes.alreadyDisabled ? 'info' : 'ok',
       includeLoginUrl: true,
     });
-    structuredContent.antigravityRouting = antigravityRoutingSnapshot();
+    structuredContent.antigravityRouting = agySnap;
     return {
       content: [{ type: 'text', text: notice }],
       structuredContent,
