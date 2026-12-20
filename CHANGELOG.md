@@ -8,7 +8,7 @@ Release notes for Gemini App2API.
 
 > **Model Catalog Simplification**: Retired `gemini-helium-low` and `gemini-flash-lite` from published model lists across Gateway, Admin, CLI, MCP, Pi, OpenClaw, and OpenCode — both remain accepted as transparent compatibility aliases resolving to `gemini-auto` (`temporaryChat: true`, zero Gemini History residue, 1014 Prefix Cache enabled).
 
-- **One-Click Official Antigravity Model Routing & In-Process Direct OAuth Bridge (#53)** (`extensions/mcp/{antigravity-routing,direct-bridge-config,direct-bridge,direct-bridge-supervisor,tools-antigravity,tools,account-app,account-app-i18n,cli}.js`, `extensions/antigravity/plugin.json`, `docs/ARCHITECTURE.md`):
+- **One-Click Official Antigravity Model Routing & In-Process Direct OAuth Bridge (#53 — thanks `@manymore13`)** (`extensions/mcp/{antigravity-routing,direct-bridge-config,direct-bridge,direct-bridge-supervisor,tools-antigravity,tools,account-app,account-app-i18n,cli}.js`, `extensions/antigravity/plugin.json`, `docs/ARCHITECTURE.md`):
   - Added official `~/.gemini/config/config.json` OpenAI-compatible routing with atomic write + read-back verification, ownership/drift tracking, inline confirmation, safe 1-click **Disable & Restore** (primary button), and offline CLI recovery (`npx -y mcp-gemini-app antigravity-routing status|enable|disable [--force]`).
   - Added a lightweight loopback Direct OAuth OpenAI bridge (`mcp-gemini-app proxy`, auto-started in-process by the MCP server with leader/follower handoff, 2-step HMAC `/health?nonce` probe, and `authStoreId` credential isolation) so Direct OAuth users can route all Antigravity conversations without deploying a standalone Gateway.
   - Added **smart restart detection** comparing live `config.json` against the MCP server boot snapshot so `RESTART REQUIRED` callouts only appear when a restart is genuinely needed and automatically clear once Antigravity restarts.
@@ -20,7 +20,7 @@ Release notes for Gemini App2API.
 - **`gemini-auto` Promotion, 60m/3h Prefix Cache TTL & Historical Media 1014 Reuse** (`src/openai-contract.mjs`, `src/gateway/{continuation-cache,continuation-turn,app}.mjs`, `extensions/*`):
   - Promoted `gemini-auto` with 1014 Prefix Cache support, increased Prefix Cache TTL to `60m` idle / `3h` total, and enabled 1014 prefix cache hits on follow-up turns after historical user/tool media turns without re-uploading media bytes.
   - Retired `gemini-helium-low` and `gemini-flash-lite` as published models (kept as aliases to `gemini-auto`).
-- **OAuth Token-Exchange Proxy & Timeout Hardening (#52)** (`native-wire/oauth-loopback.mjs`, `extensions/mcp/auth.js`, `src/gateway/accounts.mjs`):
+- **OAuth Token-Exchange Proxy & Timeout Hardening (#52 — thanks `@Gruu6y`)** (`native-wire/oauth-loopback.mjs`, `extensions/mcp/auth.js`, `src/gateway/accounts.mjs`):
   - Properly classified OAuth token-exchange transport errors, body-read timeouts, and non-object JSON responses with actionable diagnostics.
   - Fixed `NO_PROXY` IPv6 matching and extended MCP OAuth callback wait timeout for slower interactive browser logins.
 - **Test Architecture & Hygiene**:
