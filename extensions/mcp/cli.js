@@ -10,6 +10,7 @@ import { createMcpAuthManager } from './auth.js';
 import { createAntigravityRoutingManager } from './antigravity-routing.js';
 import {
   DEFAULT_DIRECT_BRIDGE_PORT,
+  computeAuthStoreId,
   ensureDirectBridgeConfig,
   probeDirectBridge as defaultProbeDirectBridge,
   readDirectBridgeConfig,
@@ -132,7 +133,18 @@ export async function runMcpCli(
         stderr.write('Local Direct Bridge is not running. Start it first with `npx -y mcp-gemini-app proxy`.\n');
         return 1;
       }
-      const probe = await probeBridge(cfg);
+      const auth = authManager ?? createMcpAuthManager({ env });
+      const expectedAuthStoreId = computeAuthStoreId(auth?.authPath || null);
+      if (cfg.authStoreId && expectedAuthStoreId && cfg.authStoreId !== expectedAuthStoreId) {
+        stderr.write(
+          '[DIRECT_BRIDGE_CREDENTIAL_MISMATCH] Local Direct Bridge belongs to a different OAuth credential file (GEMINI_MCP_AUTH_PATH).\n',
+        );
+        return 1;
+      }
+      const probe = await probeBridge({
+        ...cfg,
+        authStoreId: cfg.authStoreId ?? null,
+      });
       if (!probe?.running) {
         if (probe?.portConflict) {
           stderr.write(
@@ -292,7 +304,10 @@ export async function runMcpCli(
         );
         return 1;
       }
-      const res = await probeBridge(cfg);
+      const res = await probeBridge({
+        ...cfg,
+        authStoreId: cfg.authStoreId ?? null,
+      });
       const statusPayload = {
         running: Boolean(res?.running),
         configured: true,
@@ -306,15 +321,27 @@ export async function runMcpCli(
       return statusPayload.running ? 0 : 1;
     }
 
-    let cfg;
+    const auth = authManager ?? createMcpAuthManager({ env });
+    const authStoreId = computeAuthStoreId(auth?.authPath || null);
+    let baseCfg;
     try {
-      cfg = ensureDirectBridgeConfig(bridgeConfigPath, { port });
+      baseCfg = ensureDirectBridgeConfig(bridgeConfigPath, { authStoreId });
     } catch (err) {
       const prefix = err?.code ? `[${err.code}] ` : '';
       stderr.write(`${prefix}${err?.message || String(err)}\n`);
       return 1;
     }
-    const auth = authManager ?? createMcpAuthManager({ env });
+    if (baseCfg.authStoreId && authStoreId && baseCfg.authStoreId !== authStoreId) {
+      stderr.write(
+        '[DIRECT_BRIDGE_CREDENTIAL_MISMATCH] Local Direct Bridge belongs to a different OAuth credential file (GEMINI_MCP_AUTH_PATH).\n',
+      );
+      return 1;
+    }
+    const requestedPort = port;
+    let cfg =
+      requestedPort !== undefined && requestedPort !== baseCfg.port
+        ? { ...baseCfg, port: requestedPort }
+        : baseCfg;
     const bridge = createBridge({
       authManager: auth,
       config: cfg,
@@ -326,7 +353,10 @@ export async function runMcpCli(
       startInfo = await bridge.start();
     } catch (err) {
       if (err?.code === 'EADDRINUSE') {
-        const probe = await probeBridge(cfg);
+        const probe = await probeBridge({
+          ...cfg,
+          authStoreId: cfg.authStoreId || authStoreId,
+        });
         if (probe?.running) {
           stdout.write(`Local Direct Bridge is already running on http://127.0.0.1:${cfg.port}\n`);
           return 0;
@@ -337,6 +367,16 @@ export async function runMcpCli(
       const prefix = err?.code ? `[${err.code}] ` : '';
       stderr.write(`${prefix}${err?.message || String(err)}\n`);
       return 1;
+    }
+    if (requestedPort !== undefined && requestedPort !== baseCfg.port) {
+      try {
+        cfg = ensureDirectBridgeConfig(bridgeConfigPath, { port: requestedPort, authStoreId });
+      } catch (err) {
+        await bridge.stop().catch(() => {});
+        const prefix = err?.code ? `[${err.code}] ` : '';
+        stderr.write(`${prefix}${err?.message || String(err)}\n`);
+        return 1;
+      }
     }
     const listeningPort = startInfo?.port ?? cfg.port;
     stdout.write(`mcp-gemini-app Direct Bridge listening on http://127.0.0.1:${listeningPort}\n`);
@@ -661,12 +701,20 @@ export async function runMcpCli(
       : createMcpFeatureSettingsStore({ profile, youtubeDefault: enableYoutube, env });
     const routingManager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
     const bridgeConfigPath = directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env });
+    const bridgeHooks = {
+      isBusy: () => false,
+      onTurnStart: () => {},
+      onTurnEnd: () => {},
+    };
     const supervisor = directBridgeSupervisor ?? createDirectBridgeSupervisor({
       authManager: auth,
       routingManager,
       configPath: bridgeConfigPath,
       env,
       version: MCP_SERVER_VERSION,
+      isBusy: () => bridgeHooks.isBusy(),
+      onTurnStart: () => bridgeHooks.onTurnStart(),
+      onTurnEnd: () => bridgeHooks.onTurnEnd(),
     });
     const handlers = toolHandlers ?? createMcpToolHandlers({
       authManager: auth,
@@ -675,6 +723,7 @@ export async function runMcpCli(
       antigravityRoutingManager: routingManager,
       directBridgeConfigPath: bridgeConfigPath,
       directBridgeSupervisor: supervisor,
+      directBridgeHooks: bridgeHooks,
       env,
     });
     const server = createMcpServer({ toolHandlers: handlers });

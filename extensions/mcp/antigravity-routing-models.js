@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { MODEL_SPECS, NATIVE_MODELS, canonicalModel } from '../../src/openai-contract.mjs';
+import { MODEL_ALIASES, MODEL_SPECS, NATIVE_MODELS } from '../../src/openai-contract.mjs';
 import { DEFAULT_MCP_HOME_DIRNAME } from './auth.js';
 import {
   SAFE_GATEWAY_MODEL_RE,
@@ -258,11 +258,15 @@ export function buildAntigravityModelsConfig({
       'NO_ROUTABLE_GATEWAY_MODELS',
     );
   }
+  const canonicalizeLegacyAlias = (modelId) => (
+    Object.hasOwn(MODEL_ALIASES, modelId) ? MODEL_ALIASES[modelId] : modelId
+  );
+
   const seen = new Set();
   const candidateIds = [];
   for (const item of Array.isArray(rawSource) ? rawSource : []) {
     const trimmed = typeof item === 'string' ? item.trim() : '';
-    const id = trimmed ? canonicalModel(trimmed) : '';
+    const id = trimmed ? canonicalizeLegacyAlias(trimmed) : '';
     if (!id || !SAFE_GATEWAY_MODEL_RE.test(id) || seen.has(id)) continue;
     seen.add(id);
     candidateIds.push(id);
@@ -284,8 +288,12 @@ export function buildAntigravityModelsConfig({
   const idSet = new Set(ordered);
   const pickFirst = (prefs) => prefs.find((id) => id && idSet.has(id)) || ordered[0];
 
+  const rawPreferred = typeof preferredDefaultModel === 'string' ? preferredDefaultModel.trim() : '';
+  const canonicalPreferred = rawPreferred && rawPreferred !== 'auto'
+    ? canonicalizeLegacyAlias(rawPreferred)
+    : null;
   const defaultModelId = pickFirst([
-    typeof preferredDefaultModel === 'string' && preferredDefaultModel !== 'auto' ? preferredDefaultModel.trim() : null,
+    canonicalPreferred,
     'gemini-neon',
     'gemini-helium',
     'gemini-carbon',

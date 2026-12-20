@@ -15,9 +15,10 @@ import {
 import { createDirectOpenAiBridge } from '../extensions/mcp/direct-bridge.js';
 import { createDirectBridgeSupervisor } from '../extensions/mcp/direct-bridge-supervisor.js';
 import { runMcpCli } from '../extensions/mcp/cli.js';
-import { createAntigravityRoutingManager } from '../extensions/mcp/antigravity-routing.js';
+import { createAntigravityRoutingManager, buildAntigravityModelsConfig } from '../extensions/mcp/antigravity-routing.js';
 import {
   CONNECTION_MODE_DIRECT,
+  CONNECTION_MODE_GATEWAY,
   createMcpFeatureSettingsStore,
 } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers } from '../extensions/mcp/tools.js';
@@ -122,6 +123,8 @@ function makeMockAuthManager({
   accountEmail = 'sentinel-user@example.invalid',
   accessToken = 'sentinel-access-token-001',
   accountEpoch = 1,
+  authPath = undefined,
+  onStatus = null,
   onGetValidCredential = null,
 } = {}) {
   const state = {
@@ -136,12 +139,15 @@ function makeMockAuthManager({
   return {
     state,
     credentialCalls,
+    ...(authPath ? { authPath } : {}),
     status() {
+      if (onStatus) onStatus(state);
       return {
         signedIn: state.signedIn,
         subscriptionTier: state.tier,
         subscriptionRpc: state.subscriptionRpc,
         accountEmail: state.signedIn ? state.accountEmail : null,
+        accountEpoch: state.accountEpoch,
       };
     },
     async getValidCredential(opts = {}) {
@@ -254,8 +260,10 @@ test('direct-bridge-config: atomic 0600 creation, port updates, symlink/corrupt 
   assert.throws(() => readDirectBridgeConfig(corruptPath), { code: 'DIRECT_BRIDGE_CONFIG_CORRUPT' });
   assert.throws(() => ensureDirectBridgeConfig(corruptPath), { code: 'DIRECT_BRIDGE_CONFIG_CORRUPT' });
 
-  // probeDirectBridge treats unrelated HTTP server returning 200 on /health as portConflict: true
+  // probeDirectBridge treats unrelated HTTP server returning 200 on /health as portConflict: true (zero Bearer leak)
+  const foreignAuthHeaders = [];
   const foreignServer = http.createServer((req, res) => {
+    foreignAuthHeaders.push(req.headers.authorization);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, service: 'unrelated-service', status: 'healthy' }));
   });
@@ -270,6 +278,7 @@ test('direct-bridge-config: atomic 0600 creation, port updates, symlink/corrupt 
   });
   assert.equal(probeForeign.running, false);
   assert.equal(probeForeign.portConflict, true);
+  assert.deepEqual(foreignAuthHeaders, [undefined]);
   assert.equal(JSON.stringify(probeForeign).includes(created.apiKey), false);
 
   // probeDirectBridge against a real bridge returns running: true without leaking apiKey
@@ -349,12 +358,12 @@ test('direct-bridge HTTP security: Origin, Host, Bearer auth, /health privacy, a
   assert.equal(wrongAuthRes.status, 401);
   assert.equal(wrongAuthRes.json?.error?.code, 'AUTHENTICATION_REQUIRED');
 
-  // 4. GET /health returns expected sanitized fields without email, OAuth token, or apiKey
+  // 4. GET /health returns expected sanitized fields without bridgeId, email, OAuth token, or apiKey
   const healthRes = await rawHttpRequest({ port, reqPath: '/health', headers: authHeader });
   assert.equal(healthRes.status, 200);
   assert.equal(healthRes.json.ok, true);
   assert.equal(healthRes.json.service, DIRECT_BRIDGE_SERVICE_ID);
-  assert.equal(healthRes.json.bridgeId, config.bridgeId);
+  assert.equal(Object.hasOwn(healthRes.json, 'bridgeId'), false);
   assert.equal(healthRes.json.signedIn, true);
   assert.equal(healthRes.json.subscriptionTier, 'pro');
   assert.deepEqual(healthRes.json.routableModels, [
@@ -363,9 +372,25 @@ test('direct-bridge HTTP security: Origin, Host, Bearer auth, /health privacy, a
     'gemini-helium',
     'gemini-auto',
   ]);
+  assert.equal(healthRes.text.includes(config.bridgeId), false);
   assert.equal(healthRes.text.includes(config.apiKey), false);
   assert.equal(healthRes.text.includes('private-email@example.invalid'), false);
   assert.equal(healthRes.text.includes('secret-oauth-access-token'), false);
+
+  // 4b. Unauthenticated GET /health?nonce=<hex> returns HMAC proof without identity/tier/model fields
+  const nonce = '0123456789abcdef0123456789abcdef';
+  const challengeRes = await rawHttpRequest({
+    port,
+    reqPath: `/health?nonce=${nonce}`,
+  });
+  assert.equal(challengeRes.status, 200);
+  assert.equal(challengeRes.json.ok, true);
+  assert.equal(challengeRes.json.service, DIRECT_BRIDGE_SERVICE_ID);
+  assert.match(challengeRes.json.proof, /^[0-9a-f]{64}$/);
+  assert.equal(Object.hasOwn(challengeRes.json, 'bridgeId'), false);
+  assert.equal(Object.hasOwn(challengeRes.json, 'signedIn'), false);
+  assert.equal(Object.hasOwn(challengeRes.json, 'subscriptionTier'), false);
+  assert.equal(Object.hasOwn(challengeRes.json, 'routableModels'), false);
 
   // 5. GET /v1/models returns exact tier-filtered models for free, plus, pro
   authManager.state.tier = 'free';
@@ -1147,4 +1172,345 @@ test('One-click Direct Mode enable, auto-start on next boot, disable & stop, and
   assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, false);
 
   await supBoot.dispose();
+});
+
+test('Regression P1-1..P1-4 & P2-8: zero-leak probe, credential isolation, leader reconcile, Direct->Gateway stop, Direct CAS, and default alias', async (t) => {
+  const tmpDir = makeTempDir(t, 'mcp-bridge-p1-regressions-');
+
+  // P1-1: Zero-leak probe on foreign HTTP server
+  const receivedAuthHeaders = [];
+  const foreignSrv = http.createServer((req, res) => {
+    receivedAuthHeaders.push(req.headers.authorization);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, service: 'foreign-http-service' }));
+  });
+  await new Promise((resolve) => foreignSrv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => foreignSrv.close(resolve)));
+  const foreignPort = foreignSrv.address().port;
+
+  const foreignProbe = await probeDirectBridge({
+    port: foreignPort,
+    apiKey: 'gab_zero_leak_probe_key_0001',
+    bridgeId: '0123456789abcdef0123456789abcdef',
+  });
+  assert.equal(foreignProbe.running, false);
+  assert.equal(foreignProbe.portConflict, true);
+  assert.deepEqual(receivedAuthHeaders, [undefined]);
+
+  // P1-2: Credential-store isolation (same direct-bridge.json, different authManager.authPath)
+  const bridgeConfigPath = path.join(tmpDir, 'direct-bridge.json');
+  const agyConfigPath = path.join(tmpDir, 'config.json');
+  const agyStatePath = path.join(tmpDir, 'routing-state.json');
+  const adminSettingsPath = path.join(tmpDir, 'no-admin.json');
+  const initialAgyConfig = { plugins: { enabled: ['agy-gemini-app'] }, userSettings: { theme: 'dark' } };
+  fs.writeFileSync(agyConfigPath, JSON.stringify(initialAgyConfig, null, 2), 'utf8');
+
+  const routingManager = createAntigravityRoutingManager({
+    configPath: agyConfigPath,
+    statePath: agyStatePath,
+    adminSettingsPath,
+    env: {},
+  });
+  const settingsStore = createMcpFeatureSettingsStore({
+    settingsPath: path.join(tmpDir, 'settings.json'),
+    profile: 'antigravity',
+  });
+  settingsStore.setConnectionMode(CONNECTION_MODE_DIRECT);
+
+  const freePort = await allocateEphemeralPort();
+  ensureDirectBridgeConfig(bridgeConfigPath, { port: freePort });
+
+  const authA = makeMockAuthManager({
+    signedIn: true,
+    tier: 'pro',
+    accountEpoch: 1,
+    authPath: path.join(tmpDir, 'auth-a.json'),
+  });
+  const authB = makeMockAuthManager({
+    signedIn: true,
+    tier: 'pro',
+    accountEpoch: 2,
+    authPath: path.join(tmpDir, 'auth-b.json'),
+  });
+  const offlineCreateBridge = (opts) =>
+    createDirectOpenAiBridge({
+      ...opts,
+      openTurn: makeMockOpenTurn(() => successTurn()),
+    });
+
+  const supLeader = createDirectBridgeSupervisor({
+    authManager: authA,
+    routingManager,
+    configPath: bridgeConfigPath,
+    followerPollMs: 60,
+    createBridge: offlineCreateBridge,
+  });
+  t.after(() => supLeader.dispose());
+
+  const supMismatch = createDirectBridgeSupervisor({
+    authManager: authB,
+    routingManager,
+    configPath: bridgeConfigPath,
+    followerPollMs: 60,
+    createBridge: offlineCreateBridge,
+  });
+  t.after(() => supMismatch.dispose());
+
+  const handlers = createMcpToolHandlers({
+    authManager: authA,
+    featureSettings: settingsStore,
+    antigravityRoutingManager: routingManager,
+    directBridgeConfigPath: bridgeConfigPath,
+    directBridgeSupervisor: supLeader,
+    env: {},
+  });
+  t.after(() => handlers.dispose());
+  const appCtx = { clientSupportsMcpApps: true };
+
+  // Enable Direct routing so supLeader starts as leader with autoStartInMcp: true & authStoreId bound to auth-a.json
+  const directEnableRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'enable_antigravity_routing', confirmed: true },
+    appCtx,
+  );
+  assert.equal(directEnableRes.isError, undefined);
+  assert.equal(supLeader.getState().mode, 'leader');
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, true);
+
+  await assert.rejects(() => supMismatch.ensureStarted(), { code: 'DIRECT_BRIDGE_CREDENTIAL_MISMATCH' });
+
+  // P1-3 (Part 1): Offline CLI `antigravity-routing disable` causes running supLeader to reconcile & close port
+  let cliOut = '';
+  let cliErr = '';
+  const cliExit = await runMcpCli(['antigravity-routing', 'disable'], {
+    env: {},
+    stdout: { write: (s) => { cliOut += s; } },
+    stderr: { write: (s) => { cliErr += s; } },
+    directBridgeConfigPath: bridgeConfigPath,
+    antigravityRoutingManager: routingManager,
+  });
+  assert.equal(cliExit, 0);
+  assert.equal(cliErr, '');
+  assert.match(cliOut, /disabled and config restored/i);
+
+  const leaderStopped = await waitForCondition(() => supLeader.getState().mode === 'stopped', {
+    timeoutMs: 1500,
+    intervalMs: 25,
+  });
+  assert.equal(leaderStopped, true, 'leader supervisor should reconcile disabled state and stop without dispose()');
+  assert.equal(supLeader.getState().mode, 'stopped');
+  assert.equal(supLeader.getState().running, false);
+
+  const probeAfterReconcile = await probeDirectBridge(readDirectBridgeConfig(bridgeConfigPath));
+  assert.equal(probeAfterReconcile.running, false);
+  assert.equal(probeAfterReconcile.portConflict, false);
+
+  // P1-3 (Part 2): Switching from Direct routing to Gateway routing stops Direct Bridge & clears autoStartInMcp
+  const reEnableDirectRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'enable_antigravity_routing', confirmed: true },
+    appCtx,
+  );
+  assert.equal(reEnableDirectRes.isError, undefined);
+  assert.equal(supLeader.getState().mode, 'leader');
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, true);
+
+  const mockGatewayServer = http.createServer((req, res) => {
+    if (req.url?.endsWith('/v1/models')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'gemini-neon' }, { id: 'gemini-auto' }] }));
+      return;
+    }
+    if (req.url?.endsWith('/mcp')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'mcp-1',
+        result: {
+          content: [{ type: 'text', text: 'Ready' }],
+          structuredContent: {
+            version: '1.18.0',
+            ready: true,
+            eligibleAccounts: 1,
+            totalAccounts: 1,
+            verifiedAccounts: 1,
+            snapshotCount: 0,
+            tiers: [],
+            routableModels: ['gemini-neon', 'gemini-auto'],
+          },
+        },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockGatewayServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => mockGatewayServer.close(resolve)));
+  const mockGatewayUrl = `http://127.0.0.1:${mockGatewayServer.address().port}`;
+
+  settingsStore.setGatewayConfig({
+    url: mockGatewayUrl,
+    apiKey: 'gw-test-secret-001',
+    mode: CONNECTION_MODE_GATEWAY,
+  });
+
+  const gwEnableRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'enable_antigravity_routing', confirmed: true },
+    appCtx,
+  );
+  assert.equal(gwEnableRes.isError, undefined, gwEnableRes.content?.[0]?.text);
+  assert.equal(gwEnableRes.structuredContent.antigravityRouting.enabled, true);
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, false);
+  assert.equal(supLeader.getState().mode, 'stopped');
+  assert.equal(supLeader.getState().running, false);
+
+  // P1-4: Direct CAS rejects mismatched expected_connection_mode or expected_account_epoch and leaves config.json untouched
+  settingsStore.setConnectionMode(CONNECTION_MODE_DIRECT);
+  const configBeforeCas = fs.readFileSync(agyConfigPath, 'utf8');
+
+  const badModeCas = await handlers.callTool(
+    'gemini_account_ui_action',
+    {
+      action: 'enable_antigravity_routing',
+      confirmed: true,
+      expected_connection_mode: CONNECTION_MODE_GATEWAY,
+    },
+    appCtx,
+  );
+  assert.equal(badModeCas.isError, true);
+  assert.match(badModeCas.content[0].text, /ANTIGRAVITY_STATE_CHANGED/);
+  assert.equal(fs.readFileSync(agyConfigPath, 'utf8'), configBeforeCas);
+
+  const badEpochCas = await handlers.callTool(
+    'gemini_account_ui_action',
+    {
+      action: 'enable_antigravity_routing',
+      confirmed: true,
+      expected_connection_mode: CONNECTION_MODE_DIRECT,
+      expected_account_epoch: 999,
+    },
+    appCtx,
+  );
+  assert.equal(badEpochCas.isError, true);
+  assert.match(badEpochCas.content[0].text, /ANTIGRAVITY_STATE_CHANGED/);
+  assert.equal(fs.readFileSync(agyConfigPath, 'utf8'), configBeforeCas);
+
+  // P2-8: Legacy alias 'gemini-flash-lite' in preferredDefaultModel canonicalizes to 'gemini-auto'
+  const modelsCfg = buildAntigravityModelsConfig({
+    routableModels: ['gemini-neon', 'gemini-auto'],
+    preferredDefaultModel: 'gemini-flash-lite',
+  });
+  assert.equal(modelsCfg.defaultModelId, 'gemini-auto');
+});
+
+test('Regression P1 #1, #2 & #4: Plus-tier rejection, CONVERSATIONS_BUSY 409, sync status() 500 safety, and 504 NATIVE_TURN_TIMEOUT', async (t) => {
+  let throwOnStatus = false;
+  let busy = false;
+  const authManager = makeMockAuthManager({
+    signedIn: true,
+    tier: 'plus',
+    onStatus: () => {
+      if (throwOnStatus) throw new Error('synthetic status failure');
+    },
+  });
+  const config = {
+    version: 1,
+    bridgeId: 'bridge-p1-guards-0123456789abcdef',
+    port: 0,
+    apiKey: 'gab_test_p1_guards_key_0001',
+  };
+  const openTurn = makeMockOpenTurn(() => {
+    let cancelResolve;
+    const cancelled = new Promise((resolve) => {
+      cancelResolve = resolve;
+    });
+    return {
+      events: {
+        async *[Symbol.asyncIterator]() {
+          await cancelled;
+        },
+      },
+      cancel() {
+        cancelResolve?.();
+      },
+    };
+  });
+
+  const bridge = createDirectOpenAiBridge({
+    authManager,
+    config,
+    requestTimeoutMs: 60,
+    isBusy: () => busy,
+    openTurn,
+  });
+  const { port } = await bridge.start();
+  t.after(() => bridge.stop());
+
+  const authHeader = { Authorization: `Bearer ${config.apiKey}` };
+
+  // 1. Confirmed plus account requesting paid-only model fails closed with HTTP 400 MODEL_REQUIRES_PAID_PLAN
+  const plusRejectRes = await rawHttpRequest({
+    port,
+    method: 'POST',
+    reqPath: '/v1/chat/completions',
+    headers: authHeader,
+    body: {
+      model: 'gemini-neon',
+      messages: [{ role: 'user', content: 'Test plus rejection' }],
+    },
+  });
+  assert.equal(plusRejectRes.status, 400);
+  assert.equal(plusRejectRes.json?.error?.code, 'MODEL_REQUIRES_PAID_PLAN');
+
+  // 2. isBusy() === true rejects POST /v1/chat/completions with HTTP 409 CONVERSATIONS_BUSY
+  busy = true;
+  const busyRes = await rawHttpRequest({
+    port,
+    method: 'POST',
+    reqPath: '/v1/chat/completions',
+    headers: authHeader,
+    body: {
+      model: 'gemini-auto',
+      messages: [{ role: 'user', content: 'Test busy rejection' }],
+    },
+  });
+  assert.equal(busyRes.status, 409);
+  assert.equal(busyRes.json?.error?.code, 'CONVERSATIONS_BUSY');
+  busy = false;
+
+  // 3. authManager.status() throwing synchronously on GET /health returns HTTP 500 without crashing server
+  throwOnStatus = true;
+  const errHealthRes = await rawHttpRequest({
+    port,
+    reqPath: '/health',
+    headers: authHeader,
+  });
+  assert.equal(errHealthRes.status, 500);
+  assert.equal(errHealthRes.json?.error?.code, 'INTERNAL_ERROR');
+
+  throwOnStatus = false;
+  const okHealthRes = await rawHttpRequest({
+    port,
+    reqPath: '/health',
+    headers: authHeader,
+  });
+  assert.equal(okHealthRes.status, 200);
+  assert.equal(okHealthRes.json?.ok, true);
+
+  // 4. requestTimeoutMs expiring on an unfinished turn returns HTTP 504 NATIVE_TURN_TIMEOUT (not 499)
+  authManager.state.tier = 'pro';
+  const timeoutRes = await rawHttpRequest({
+    port,
+    method: 'POST',
+    reqPath: '/v1/chat/completions',
+    headers: authHeader,
+    body: {
+      model: 'gemini-neon',
+      messages: [{ role: 'user', content: 'Hang forever until deadline' }],
+    },
+  });
+  assert.equal(timeoutRes.status, 504);
+  assert.equal(timeoutRes.json?.error?.code, 'NATIVE_TURN_TIMEOUT');
 });

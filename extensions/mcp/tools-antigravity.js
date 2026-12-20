@@ -7,9 +7,12 @@ import {
 } from './antigravity-routing.js';
 import {
   DEFAULT_DIRECT_BRIDGE_PORT,
+  computeAuthStoreId,
+  isDirectBridgeRoutingTarget,
   probeDirectBridge as defaultProbeDirectBridge,
   readDirectBridgeConfig as defaultReadDirectBridgeConfig,
   resolveDirectBridgeConfigPath,
+  setDirectBridgeAutoStart,
 } from './direct-bridge-config.js';
 
 export function createAntigravityUiActions({
@@ -32,6 +35,14 @@ export function createAntigravityUiActions({
   directBridgeSupervisor = null,
 }) {
   let lastDirectBridgeProbe = null;
+
+  function readBridgeCfgSafely() {
+    try {
+      return readDirectBridgeConfig(directBridgeConfigPath);
+    } catch {
+      return null;
+    }
+  }
 
   async function refreshDirectBridgeState({ signal } = {}) {
     let cfg = null;
@@ -62,7 +73,13 @@ export function createAntigravityUiActions({
       };
       return { cfg: null, probe: lastDirectBridgeProbe };
     }
-    const res = await probeDirectBridge({ ...cfg, timeoutMs: 1200, signal });
+    const expectedAuthStoreId = computeAuthStoreId(authManager?.authPath || null);
+    const res = await probeDirectBridge({
+      ...cfg,
+      authStoreId: expectedAuthStoreId,
+      timeoutMs: 1200,
+      signal,
+    });
     lastDirectBridgeProbe = {
       configured: true,
       running: Boolean(res?.running),
@@ -128,14 +145,33 @@ export function createAntigravityUiActions({
           routableModels: [],
           error: null,
         };
-    const directBridge = {
-      ...baseBridge,
-      inProcessSupported,
-      mode: supState?.mode || (baseBridge.running ? 'external' : 'stopped'),
-      running: Boolean(baseBridge.running || supState?.running),
-      port: supState?.port || baseBridge.port,
-      url: supState?.url || baseBridge.url,
-    };
+    let directBridge;
+    if (supState) {
+      const mode = supState.mode;
+      const portConflict = Boolean(mode === 'conflict' || (!supState.running && baseBridge.portConflict));
+      const running = mode === 'conflict'
+        ? false
+        : Boolean(supState.running || (mode === 'stopped' && baseBridge.running && !baseBridge.portConflict));
+      const port = supState.port || baseBridge.port;
+      const url = supState.url || (running ? baseBridge.url : null);
+      directBridge = {
+        ...baseBridge,
+        inProcessSupported,
+        mode,
+        portConflict,
+        running,
+        port,
+        url,
+      };
+    } else {
+      directBridge = {
+        ...baseBridge,
+        inProcessSupported,
+        mode: baseBridge.running ? 'external' : 'stopped',
+      };
+    }
+    const bridgeCfg = readBridgeCfgSafely() || (Number.isInteger(directBridge.port) ? { port: directBridge.port } : null);
+    const directBridgeTargetActive = isDirectBridgeRoutingTarget(status, bridgeCfg);
     const routingConfigHealthy =
       !status.configCorrupt &&
       !status.unmanagedConflict &&
@@ -170,11 +206,7 @@ export function createAntigravityUiActions({
       gatewayModeActive,
       directModeActive,
       directBridge,
-      directBridgeTargetActive: Boolean(
-        status.enabled &&
-        directBridge.url &&
-        status.configuredUrl === directBridge.url,
-      ),
+      directBridgeTargetActive,
     };
   }
 
@@ -230,17 +262,64 @@ export function createAntigravityUiActions({
         { code },
       );
     }
+    if (
+      args?.expected_connection_mode !== undefined &&
+      args.expected_connection_mode !== settingsState.connectionMode
+    ) {
+      const msg = '[ANTIGRAVITY_STATE_CHANGED] Connection mode changed since confirmation. Review Antigravity routing and try again.';
+      const structuredContent = buildAccountStructuredState({
+        errorMessage: msg,
+        includeLoginUrl: true,
+      });
+      structuredContent.antigravityRouting = antigravityRoutingSnapshot(settingsState);
+      return {
+        isError: true,
+        content: [{ type: 'text', text: msg }],
+        structuredContent,
+      };
+    }
     if (settingsState.connectionMode !== CONNECTION_MODE_GATEWAY) {
-      if (!authManager?.status?.()?.signedIn) {
+      const initialAuthStatus = authManager?.status?.() || null;
+      if (
+        typeof args?.expected_account_epoch === 'number' &&
+        Number.isSafeInteger(initialAuthStatus?.accountEpoch) &&
+        args.expected_account_epoch !== initialAuthStatus.accountEpoch
+      ) {
+        const msg = '[ANTIGRAVITY_STATE_CHANGED] Active Google account changed since confirmation. Review Antigravity routing and try again.';
+        const structuredContent = buildAccountStructuredState({
+          errorMessage: msg,
+          includeLoginUrl: true,
+        });
+        structuredContent.antigravityRouting = antigravityRoutingSnapshot(settingsState);
+        return {
+          isError: true,
+          content: [{ type: 'text', text: msg }],
+          structuredContent,
+        };
+      }
+      if (!initialAuthStatus?.signedIn) {
         throw Object.assign(
           new Error(`Sign in to Google Gemini first (run \`${loginCommand}\` or sign in via the Gemini App panel) before enabling Antigravity routing.`),
           { code: 'MCP_AUTH_REQUIRED', status: 401 },
         );
       }
+      const initialAccountEpoch = Number.isSafeInteger(initialAuthStatus?.accountEpoch)
+        ? initialAuthStatus.accountEpoch
+        : null;
+      const wasDirectTargetBefore = isDirectBridgeRoutingTarget(
+        routingManager.getStatus(),
+        readBridgeCfgSafely(),
+      );
+      const rollbackDirectBridge = async () => {
+        if (directBridgeSupervisor && !wasDirectTargetBefore) {
+          await directBridgeSupervisor.disableAndStop().catch(() => {});
+        }
+      };
       if (directBridgeSupervisor) {
         try {
           await directBridgeSupervisor.ensureStarted({ persistAutoStart: true });
         } catch (err) {
+          await rollbackDirectBridge();
           const msg = err?.code ? `[${err.code}] ${err.message}` : (err?.message || 'Failed to start Local Direct Bridge.');
           const structuredContent = buildAccountStructuredState({
             errorMessage: msg,
@@ -256,15 +335,37 @@ export function createAntigravityUiActions({
       }
       const { cfg } = await refreshDirectBridgeState({ signal });
       if (signal?.aborted) {
-        if (directBridgeSupervisor && !routingManager.getStatus().enabled) {
-          await directBridgeSupervisor.disableAndStop().catch(() => {});
-        }
+        await rollbackDirectBridge();
         throw Object.assign(new Error('Request aborted.'), { code: 'ABORT_ERR', name: 'AbortError' });
       }
+      const latestSettings = settingsStore.readState();
+      const latestAuthStatus = authManager?.status?.() || null;
+      const latestAccountEpoch = Number.isSafeInteger(latestAuthStatus?.accountEpoch)
+        ? latestAuthStatus.accountEpoch
+        : null;
+      const modeChanged =
+        latestSettings.corrupt || latestSettings.connectionMode === CONNECTION_MODE_GATEWAY;
+      const accountChanged =
+        !latestAuthStatus?.signedIn ||
+        (initialAccountEpoch !== null && latestAccountEpoch !== initialAccountEpoch);
+      if (modeChanged || accountChanged) {
+        await rollbackDirectBridge();
+        const msg = modeChanged
+          ? '[ANTIGRAVITY_STATE_CHANGED] Connection mode changed while preparing Local Direct Bridge. Review Antigravity routing and try again.'
+          : '[ANTIGRAVITY_STATE_CHANGED] Active Google account changed while preparing Local Direct Bridge. Review Antigravity routing and try again.';
+        const structuredContent = buildAccountStructuredState({
+          errorMessage: msg,
+          includeLoginUrl: true,
+        });
+        structuredContent.antigravityRouting = antigravityRoutingSnapshot(latestSettings);
+        return {
+          isError: true,
+          content: [{ type: 'text', text: msg }],
+          structuredContent,
+        };
+      }
       if (!cfg || !lastDirectBridgeProbe?.running) {
-        if (directBridgeSupervisor && !routingManager.getStatus().enabled) {
-          await directBridgeSupervisor.disableAndStop().catch(() => {});
-        }
+        await rollbackDirectBridge();
         if (lastDirectBridgeProbe?.portConflict) {
           const text = `[DIRECT_BRIDGE_PORT_CONFLICT] Port ${lastDirectBridgeProbe.port} is already in use by another process. Start the local bridge on another port with \`npx -y mcp-gemini-app proxy --port <n>\`.`;
           const structuredContent = buildAccountStructuredState({
@@ -292,9 +393,7 @@ export function createAntigravityUiActions({
         };
       }
       if (!lastDirectBridgeProbe.signedIn) {
-        if (directBridgeSupervisor && !routingManager.getStatus().enabled) {
-          await directBridgeSupervisor.disableAndStop().catch(() => {});
-        }
+        await rollbackDirectBridge();
         const text = `[MCP_AUTH_REQUIRED] Local Direct Bridge is not signed in. Sign in first with \`${loginCommand}\`.`;
         const structuredContent = buildAccountStructuredState({
           errorMessage: text,
@@ -308,9 +407,7 @@ export function createAntigravityUiActions({
         };
       }
       if (!lastDirectBridgeProbe.routableModels.length) {
-        if (directBridgeSupervisor && !routingManager.getStatus().enabled) {
-          await directBridgeSupervisor.disableAndStop().catch(() => {});
-        }
+        await rollbackDirectBridge();
         const text = '[NO_ROUTABLE_GATEWAY_MODELS] Local Direct Bridge reports zero routable models available right now.';
         const structuredContent = buildAccountStructuredState({
           errorMessage: text,
@@ -335,9 +432,7 @@ export function createAntigravityUiActions({
             typeof args?.expected_ownership_state === 'string' ? args.expected_ownership_state : undefined,
         });
       } catch (err) {
-        if (directBridgeSupervisor && !routingManager.getStatus().enabled) {
-          await directBridgeSupervisor.disableAndStop().catch(() => {});
-        }
+        await rollbackDirectBridge();
         const msg = err?.code ? `[${err.code}] ${err.message}` : (err?.message || 'Failed to update Antigravity config.json.');
         const structuredContent = buildAccountStructuredState({
           errorMessage: msg,
@@ -470,6 +565,14 @@ export function createAntigravityUiActions({
         structuredContent,
       };
     }
+    if (directBridgeSupervisor) {
+      await directBridgeSupervisor.disableAndStop().catch(() => {});
+    } else {
+      try {
+        setDirectBridgeAutoStart(directBridgeConfigPath, false);
+      } catch {}
+    }
+    lastDirectBridgeProbe = null;
     const modelCount = enabledRes.status.modelIds.length;
     const defaultId = enabledRes.status.defaultModelId || 'auto';
     const notice = `Antigravity model routing configured (${modelCount} model(s), default: ${defaultId}). Restart Antigravity to apply.`;
@@ -511,13 +614,7 @@ export function createAntigravityUiActions({
       };
     }
     const beforeStatus = routingManager.getStatus();
-    const bridgeCfg = (() => {
-      try {
-        return readDirectBridgeConfig(directBridgeConfigPath);
-      } catch {
-        return null;
-      }
-    })();
+    const bridgeCfg = readBridgeCfgSafely();
     const wasDirectBridge = Boolean(bridgeCfg && beforeStatus.configuredUrl === `http://127.0.0.1:${bridgeCfg.port}`);
     let disabledRes;
     try {
@@ -539,12 +636,18 @@ export function createAntigravityUiActions({
         structuredContent,
       };
     }
-    if (
-      !disabledRes.alreadyDisabled &&
-      (wasDirectBridge || settingsStore.readState().connectionMode !== CONNECTION_MODE_GATEWAY)
-    ) {
+    const latestBridgeCfg = readBridgeCfgSafely();
+    const isDirectContext = wasDirectBridge || settingsStore.readState().connectionMode !== CONNECTION_MODE_GATEWAY;
+    const bridgeStillActiveOrAutoStart = Boolean(
+      directBridgeSupervisor?.getState?.()?.running || latestBridgeCfg?.autoStartInMcp === true,
+    );
+    if (isDirectContext && (!disabledRes.alreadyDisabled || bridgeStillActiveOrAutoStart)) {
       if (directBridgeSupervisor) {
         await directBridgeSupervisor.disableAndStop().catch(() => {});
+      } else {
+        try {
+          setDirectBridgeAutoStart(directBridgeConfigPath, false);
+        } catch {}
       }
       lastDirectBridgeProbe = null;
     }

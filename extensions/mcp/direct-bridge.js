@@ -28,7 +28,10 @@ import {
 import { createResponseDelivery } from '../../src/gateway/response-delivery.mjs';
 import { isModelExcludedForTier } from '../../src/gateway/subscription.mjs';
 import { fault } from '../../src/gateway/oauth-client-defaults.mjs';
-import { DIRECT_BRIDGE_SERVICE_ID } from './direct-bridge-config.js';
+import {
+  DIRECT_BRIDGE_SERVICE_ID,
+  computeDirectBridgeHealthProof,
+} from './direct-bridge-config.js';
 
 const KNOWN_TIERS = new Set(['plus', 'pro', 'ultra', 'ultra_neon']);
 const AUTH_RETRY_CODES = new Set([
@@ -116,32 +119,134 @@ function toOpenAiError(err) {
   return { status, body: { error: { message, type, param, code } } };
 }
 
-async function readJsonBody(req, maxBodyBytes) {
-  const contentLength = Number(req.headers['content-length']);
-  if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
-    req.resume();
-    throw Object.assign(new Error('Request body exceeds maximum size'), { code: 'PAYLOAD_TOO_LARGE', status: 413 });
-  }
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > maxBodyBytes) {
-      req.resume();
-      throw Object.assign(new Error('Request body exceeds maximum size'), { code: 'PAYLOAD_TOO_LARGE', status: 413 });
+function readJsonBody(req, maxBodyBytes, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const reason = signal.reason instanceof Error ? signal.reason : fault('REQUEST_CANCELLED', 499);
+      req.on('error', () => {});
+      try { req.destroy(reason); } catch {}
+      reject(reason);
+      return;
     }
-    chunks.push(chunk);
+    const contentLength = Number(req.headers['content-length']);
+    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+      req.resume();
+      reject(Object.assign(new Error('Request body exceeds maximum size'), { code: 'PAYLOAD_TOO_LARGE', status: 413 }));
+      return;
+    }
+
+    let settled = false;
+    const chunks = [];
+    let total = 0;
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onStreamAborted);
+    };
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      const reason = signal.reason instanceof Error ? signal.reason : fault('REQUEST_CANCELLED', 499);
+      finishReject(reason);
+      req.on('error', () => {});
+      try { req.destroy(reason); } catch {}
+    };
+
+    const onData = (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBodyBytes) {
+        cleanup();
+        req.resume();
+        settled = true;
+        reject(Object.assign(new Error('Request body exceeds maximum size'), { code: 'PAYLOAD_TOO_LARGE', status: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      let parsed;
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+      } catch {
+        reject(Object.assign(new Error('Invalid JSON request body'), { code: 'INVALID_JSON', status: 400 }));
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        reject(Object.assign(new Error('Request body must be a JSON object'), { code: 'INVALID_JSON', status: 400 }));
+        return;
+      }
+      resolve(parsed);
+    };
+
+    const onError = (err) => {
+      finishReject(signal?.aborted && signal.reason instanceof Error ? signal.reason : err);
+    };
+
+    const onStreamAborted = () => {
+      finishReject(signal?.aborted && signal.reason instanceof Error ? signal.reason : fault('REQUEST_CANCELLED', 499));
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onStreamAborted);
+  });
+}
+
+function resolveEffectiveModel(requestedModel, confirmedTier) {
+  if (confirmedTier === 'free') return freeTierEffectiveModel(requestedModel);
+  if (isModelExcludedForTier(requestedModel, confirmedTier)) {
+    throw fault('MODEL_REQUIRES_PAID_PLAN', 400);
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw Object.assign(new Error('Invalid JSON request body'), { code: 'INVALID_JSON', status: 400 });
+  return requestedModel;
+}
+
+function applyEffectiveModelForCred(canonical, requestedModel, cred) {
+  const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
+  const effectiveModel =
+    !canonical.native_search && !canonical.native_youtube
+      ? resolveEffectiveModel(requestedModel, confirmedTier)
+      : requestedModel;
+  canonical.model = effectiveModel;
+  if (ignoresThinkingInput(canonical.model, { nativeTool: Boolean(canonical.native_search || canonical.native_youtube) })) {
+    canonical.thinking_level = null;
+    delete canonical.reasoning_effort;
+    if (canonical.reasoning) {
+      const { effort: _e, ...restR } = canonical.reasoning;
+      if (Object.keys(restR).length) canonical.reasoning = restR;
+      else delete canonical.reasoning;
+    }
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw Object.assign(new Error('Request body must be a JSON object'), { code: 'INVALID_JSON', status: 400 });
+  return effectiveModel;
+}
+
+function normalizeAbortError(reason) {
+  const code = reason?.code;
+  if (code === 'REQUEST_DEADLINE' || code === 'NATIVE_TURN_TIMEOUT') {
+    return fault('NATIVE_TURN_TIMEOUT', 504);
   }
-  return parsed;
+  if (code === 'SERVER_SHUTDOWN') {
+    return fault('SERVER_SHUTDOWN', 503);
+  }
+  if (code === 'CLIENT_DISCONNECTED' || code === 'REQUEST_CANCELLED') {
+    return fault('REQUEST_CANCELLED', 499);
+  }
+  return null;
 }
 
 export function createDirectOpenAiBridge({
@@ -156,6 +261,9 @@ export function createDirectOpenAiBridge({
   openTurn = defaultOpenDirectTurn,
   uploadImages,
   deleteConversation,
+  isBusy = null,
+  onTurnStart = null,
+  onTurnEnd = null,
 } = {}) {
   let actualPort = null;
   let closing = false;
@@ -211,21 +319,44 @@ export function createDirectOpenAiBridge({
   };
 
   async function handleTurn(req, res, route) {
+    if (closing) {
+      return sendOpenAiError(res, 503, 'SERVER_SHUTDOWN', 'Bridge is shutting down', 'server_error');
+    }
+    if (typeof isBusy === 'function' && isBusy()) {
+      return sendOpenAiError(
+        res,
+        409,
+        'CONVERSATIONS_BUSY',
+        'Cannot start turn while conversation cleanup is in progress',
+        'invalid_request_error',
+      );
+    }
     if (activeTurns >= maxConcurrent) {
       return sendOpenAiError(res, 429, 'GATEWAY_BUSY', 'Bridge is busy; too many concurrent turns', 'rate_limit_error');
     }
     activeTurns++;
+    let turnStarted = false;
+    if (typeof onTurnStart === 'function') {
+      try {
+        onTurnStart();
+        turnStarted = true;
+      } catch (err) {
+        activeTurns--;
+        const mapped = toOpenAiError(err);
+        return sendJson(res, mapped.status, mapped.body);
+      }
+    }
     let resolveInFlight;
     const inFlightPromise = new Promise((r) => { resolveInFlight = r; });
     inFlightTasks.add(inFlightPromise);
 
     const controller = new AbortController();
     inflightControllers.add(controller);
-    const timeoutTimer = setTimeout(() => controller.abort(fault('NATIVE_TURN_TIMEOUT', 504)), requestTimeoutMs + 1000);
+    const timeoutTimer = setTimeout(() => controller.abort(fault('REQUEST_DEADLINE', 504)), requestTimeoutMs + 1000);
     timeoutTimer.unref?.();
 
     const disconnect = () => {
-      if (!res.writableEnded) controller.abort(fault('REQUEST_CANCELLED', 499));
+      if (!res.writableEnded) controller.abort(fault('CLIENT_DISCONNECTED', 499));
     };
     req.once('aborted', disconnect);
     res.once('close', disconnect);
@@ -236,7 +367,7 @@ export function createDirectOpenAiBridge({
     const observedTurnConversations = [];
 
     try {
-      const body = await readJsonBody(req, maxBodyBytes);
+      const body = await readJsonBody(req, maxBodyBytes, controller.signal);
       const canonical =
         route === 'responses'
           ? normalizeResponsesRequest(body, { includePrompts: false }).body
@@ -270,21 +401,8 @@ export function createDirectOpenAiBridge({
         lastAccountEpoch = cred.accountEpoch;
       }
 
-      const confirmedTier = cred.subscriptionRpc === 'GetUserStatus' ? cred.subscriptionTier : 'unknown';
-      const effectiveModel =
-        !canonical.native_search && !canonical.native_youtube && confirmedTier === 'free'
-          ? freeTierEffectiveModel(canonical.model)
-          : canonical.model;
-      if (effectiveModel !== canonical.model) canonical.model = effectiveModel;
-      if (ignoresThinkingInput(canonical.model, { nativeTool: Boolean(canonical.native_search || canonical.native_youtube) })) {
-        canonical.thinking_level = null;
-        delete canonical.reasoning_effort;
-        if (canonical.reasoning) {
-          const { effort: _e, ...restR } = canonical.reasoning;
-          if (Object.keys(restR).length) canonical.reasoning = restR;
-          else delete canonical.reasoning;
-        }
-      }
+      const requestedModel = canonical.model;
+      applyEffectiveModelForCred(canonical, requestedModel, cred);
 
       const accountId = accountIdForCred(cred);
       const outputStreaming = body.stream === true;
@@ -386,16 +504,28 @@ export function createDirectOpenAiBridge({
             signal: controller.signal,
             ...(cred.accountEpoch !== undefined ? { expectedAccountEpoch: cred.accountEpoch } : {}),
           });
+          applyEffectiveModelForCred(canonical, requestedModel, cred);
           result = await runAttemptWithAccess(cred.access);
         } else {
           throw err;
         }
       }
 
-      if (controller.signal.aborted) throw fault('REQUEST_CANCELLED', 499);
+      if (controller.signal.aborted) {
+        throw normalizeAbortError(controller.signal.reason) ?? fault('REQUEST_CANCELLED', 499);
+      }
       await delivery.complete(result);
       continuationTurn.commit(result, { incomplete: false });
     } catch (err) {
+      const abortErr = controller.signal.aborted ? normalizeAbortError(controller.signal.reason) : null;
+      if (abortErr) {
+        if (err?.nativeEvidence !== undefined) abortErr.nativeEvidence = err.nativeEvidence;
+        if (err?.partialResult !== undefined) abortErr.partialResult = err.partialResult;
+        err = abortErr;
+      }
+      if (err?.code === 'SERVER_SHUTDOWN' && !res.headersSent) {
+        res.setHeader('Retry-After', '2');
+      }
       if (delivery) {
         try {
           if (await delivery.interrupt(err)) return;
@@ -403,10 +533,17 @@ export function createDirectOpenAiBridge({
           err = interruptErr;
         }
       }
+      if (res.headersSent) {
+        if (!res.writableEnded && !res.destroyed) res.end();
+        return;
+      }
       const mapped = toOpenAiError(err);
       sendJson(res, mapped.status, mapped.body);
     } finally {
       activeTurns--;
+      if (turnStarted) {
+        try { onTurnEnd?.(); } catch {}
+      }
       continuationTurn?.dispose();
       for (const item of observedTurnConversations) {
         if (
@@ -430,72 +567,105 @@ export function createDirectOpenAiBridge({
   }
 
   const server = http.createServer((req, res) => {
-    if (Object.hasOwn(req.headers, 'origin')) {
-      return sendOpenAiError(
-        res,
-        403,
-        'ORIGIN_NOT_ALLOWED',
-        'Browser origins are not allowed on local bridge',
-        'permission_error',
-      );
-    }
-    const expectedPort = actualPort ?? config.port;
-    if (!isAllowedHost(req, expectedPort)) {
-      return sendOpenAiError(res, 403, 'INVALID_HOST', 'Invalid Host header', 'permission_error');
-    }
-    if (!hasValidBearerAuth(req, config.apiKey)) {
-      return sendOpenAiError(res, 401, 'AUTHENTICATION_REQUIRED', 'Authentication required', 'authentication_error');
-    }
-
-    let pathname = '/';
     try {
-      pathname = new URL(req.url || '/', `http://127.0.0.1:${expectedPort}`).pathname;
+      if (closing) {
+        return sendOpenAiError(res, 503, 'SERVER_SHUTDOWN', 'Bridge is shutting down', 'server_error');
+      }
+      if (Object.hasOwn(req.headers, 'origin')) {
+        return sendOpenAiError(
+          res,
+          403,
+          'ORIGIN_NOT_ALLOWED',
+          'Browser origins are not allowed on local bridge',
+          'permission_error',
+        );
+      }
+      const expectedPort = actualPort ?? config.port;
+      if (!isAllowedHost(req, expectedPort)) {
+        return sendOpenAiError(res, 403, 'INVALID_HOST', 'Invalid Host header', 'permission_error');
+      }
+
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        return sendOpenAiError(res, 400, 'INVALID_REQUEST', 'Invalid request URL', 'invalid_request_error');
+      }
+      const { pathname } = parsedUrl;
+
+      const hasAuthHeader = typeof req.headers.authorization === 'string' && req.headers.authorization.trim().length > 0;
+      if (pathname === '/health' && req.method === 'GET' && !hasAuthHeader) {
+        const nonce = parsedUrl.searchParams.get('nonce');
+        if (typeof nonce === 'string' && /^[0-9a-f]{16,64}$/.test(nonce)) {
+          return sendJson(res, 200, {
+            ok: true,
+            service: DIRECT_BRIDGE_SERVICE_ID,
+            proof: computeDirectBridgeHealthProof({
+              apiKey: config.apiKey,
+              bridgeId: config.bridgeId,
+              authStoreId: config.authStoreId || null,
+              nonce,
+            }),
+          });
+        }
+      }
+
+      if (!hasValidBearerAuth(req, config.apiKey)) {
+        return sendOpenAiError(res, 401, 'AUTHENTICATION_REQUIRED', 'Authentication required', 'authentication_error');
+      }
+
+      if (pathname === '/health' && req.method === 'GET') {
+        const st = authManager.status();
+        const confirmedTier = st.subscriptionRpc === 'GetUserStatus' ? st.subscriptionTier || 'unknown' : 'unknown';
+        const routableModels = resolveDirectBridgeModels(confirmedTier);
+        return sendJson(res, 200, {
+          ok: true,
+          service: DIRECT_BRIDGE_SERVICE_ID,
+          version: version || null,
+          signedIn: Boolean(st.signedIn),
+          subscriptionTier: confirmedTier,
+          routableModels,
+        });
+      }
+
+      if (pathname === '/v1/models' && req.method === 'GET') {
+        const st = authManager.status();
+        const confirmedTier = st.subscriptionRpc === 'GetUserStatus' ? st.subscriptionTier || 'unknown' : 'unknown';
+        const routableModels = resolveDirectBridgeModels(confirmedTier);
+        return sendJson(res, 200, {
+          object: 'list',
+          data: routableModels.map((id) => ({
+            id,
+            object: 'model',
+            created: 0,
+            owned_by: 'gemini-app2api',
+            ...(MODEL_SPECS[id]?.advertiseContextWindow ? { context_window: MODEL_SPECS[id].contextWindow } : {}),
+          })),
+        });
+      }
+
+      if (pathname === '/v1/chat/completions' && req.method === 'POST') {
+        void handleTurn(req, res, 'chat').catch(() => {
+          sendOpenAiError(res, 500, 'INTERNAL_ERROR', 'Internal server error', 'server_error');
+        });
+        return;
+      }
+
+      if (pathname === '/v1/responses' && req.method === 'POST') {
+        void handleTurn(req, res, 'responses').catch(() => {
+          sendOpenAiError(res, 500, 'INTERNAL_ERROR', 'Internal server error', 'server_error');
+        });
+        return;
+      }
+
+      return sendOpenAiError(res, 404, 'NOT_FOUND', 'Not found', 'invalid_request_error');
     } catch {
-      return sendOpenAiError(res, 400, 'INVALID_REQUEST', 'Invalid request URL', 'invalid_request_error');
+      if (res.headersSent) {
+        if (!res.writableEnded && !res.destroyed) res.end();
+        return;
+      }
+      sendOpenAiError(res, 500, 'INTERNAL_ERROR', 'Internal server error', 'server_error');
     }
-
-    if (pathname === '/health' && req.method === 'GET') {
-      const st = authManager.status();
-      const confirmedTier = st.subscriptionRpc === 'GetUserStatus' ? st.subscriptionTier || 'unknown' : 'unknown';
-      const routableModels = resolveDirectBridgeModels(confirmedTier);
-      return sendJson(res, 200, {
-        ok: true,
-        service: DIRECT_BRIDGE_SERVICE_ID,
-        version: version || null,
-        bridgeId: config.bridgeId,
-        signedIn: Boolean(st.signedIn),
-        subscriptionTier: confirmedTier,
-        routableModels,
-      });
-    }
-
-    if (pathname === '/v1/models' && req.method === 'GET') {
-      const st = authManager.status();
-      const confirmedTier = st.subscriptionRpc === 'GetUserStatus' ? st.subscriptionTier || 'unknown' : 'unknown';
-      const routableModels = resolveDirectBridgeModels(confirmedTier);
-      return sendJson(res, 200, {
-        object: 'list',
-        data: routableModels.map((id) => ({
-          id,
-          object: 'model',
-          created: 0,
-          owned_by: 'gemini-app2api',
-          ...(MODEL_SPECS[id]?.advertiseContextWindow ? { context_window: MODEL_SPECS[id].contextWindow } : {}),
-        })),
-      });
-    }
-
-    if (pathname === '/v1/chat/completions' && req.method === 'POST') {
-      void handleTurn(req, res, 'chat');
-      return;
-    }
-
-    if (pathname === '/v1/responses' && req.method === 'POST') {
-      void handleTurn(req, res, 'responses');
-      return;
-    }
-
-    return sendOpenAiError(res, 404, 'NOT_FOUND', 'Not found', 'invalid_request_error');
   });
 
   function getInfo() {

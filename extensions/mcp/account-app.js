@@ -1267,6 +1267,8 @@ ${ACCOUNT_APP_CSS}
     return Boolean(
       snap &&
       state.antigravityRouting &&
+      snap.connectionMode === state.connectionMode &&
+      (state.connectionMode === 'gateway' || snap.accountEpoch === state.accountEpoch) &&
       snap.serverInstanceId === state.serverInstanceId &&
       snap.gatewayFingerprint === (state.antigravityRouting.gatewayFingerprint || null) &&
       snap.managedFingerprint === (state.antigravityRouting.managedFingerprint || null) &&
@@ -1333,6 +1335,8 @@ ${ACCOUNT_APP_CSS}
     if (!antigravitySnapshotMatchesCurrent(snap) || snap.kind !== 'enable') {
       state.confirmAntigravityAction = {
         kind: 'enable',
+        connectionMode: state.connectionMode,
+        accountEpoch: state.accountEpoch,
         serverInstanceId: state.serverInstanceId,
         gatewayFingerprint: agy?.gatewayFingerprint || null,
         managedFingerprint: agy?.managedFingerprint || null,
@@ -1353,10 +1357,14 @@ ${ACCOUNT_APP_CSS}
         {
           action: 'enable_antigravity_routing',
           confirmed: true,
-          expected_server_instance_id: snap.serverInstanceId,
-          expected_gateway_fingerprint: snap.gatewayFingerprint,
-          expected_managed_fingerprint: snap.managedFingerprint,
-          expected_ownership_state: snap.ownershipState,
+          expected_connection_mode: snap.connectionMode,
+          ...(snap.connectionMode !== 'gateway' && typeof snap.accountEpoch === 'number'
+            ? { expected_account_epoch: snap.accountEpoch }
+            : {}),
+          ...(snap.serverInstanceId ? { expected_server_instance_id: snap.serverInstanceId } : {}),
+          ...(snap.gatewayFingerprint ? { expected_gateway_fingerprint: snap.gatewayFingerprint } : {}),
+          ...(snap.managedFingerprint ? { expected_managed_fingerprint: snap.managedFingerprint } : {}),
+          ...(snap.ownershipState ? { expected_ownership_state: snap.ownershipState } : {}),
         },
         { timeoutMs: ANTIGRAVITY_RPC_TIMEOUT_MS },
       );
@@ -1405,6 +1413,8 @@ ${ACCOUNT_APP_CSS}
       if (!antigravitySnapshotMatchesCurrent(snap) || snap.kind !== 'force_disable') {
         state.confirmAntigravityAction = {
           kind: 'force_disable',
+          connectionMode: state.connectionMode,
+          accountEpoch: state.accountEpoch,
           serverInstanceId: state.serverInstanceId,
           gatewayFingerprint: agy?.gatewayFingerprint || null,
           managedFingerprint: agy?.managedFingerprint || null,
@@ -1421,9 +1431,9 @@ ${ACCOUNT_APP_CSS}
         action: 'disable_antigravity_routing',
         force: true,
         confirmed: true,
-        expected_server_instance_id: snap.serverInstanceId,
-        expected_managed_fingerprint: snap.managedFingerprint,
-        expected_ownership_state: snap.ownershipState,
+        ...(snap.serverInstanceId ? { expected_server_instance_id: snap.serverInstanceId } : {}),
+        ...(snap.managedFingerprint ? { expected_managed_fingerprint: snap.managedFingerprint } : {}),
+        ...(snap.ownershipState ? { expected_ownership_state: snap.ownershipState } : {}),
       });
       applyDisableRestartState(res);
       return;
@@ -1432,6 +1442,9 @@ ${ACCOUNT_APP_CSS}
     const res = await callTool('gemini_account_ui_action', {
       action: 'disable_antigravity_routing',
       force: false,
+      ...(state.serverInstanceId ? { expected_server_instance_id: state.serverInstanceId } : {}),
+      ...(agy?.managedFingerprint ? { expected_managed_fingerprint: agy.managedFingerprint } : {}),
+      ...(agy?.ownershipState ? { expected_ownership_state: agy.ownershipState } : {}),
     });
     applyDisableRestartState(res);
   }
@@ -1559,7 +1572,7 @@ ${ACCOUNT_APP_CSS}
               ),
               el('div', { class: 'agy-stepper-title' }, restartCardTitle),
               el('div', { class: 'agy-stepper-note' }, t('agyRoutingRestartHint')),
-              (agy.enabled && !agy.configCorrupt && (agy.directBridgeTargetActive || !isGateway))
+              (agy.enabled && !agy.configCorrupt && agy.directBridgeTargetActive === true)
                 ? el('div', { class: 'agy-stepper-note' }, t(inProcessBridge ? 'agyRoutingBridgeAutoManagedNote' : 'agyRoutingBridgeKeepRunningNote'))
                 : null,
             ),

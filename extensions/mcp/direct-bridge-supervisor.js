@@ -1,5 +1,7 @@
 import { createDirectOpenAiBridge } from './direct-bridge.js';
 import {
+  computeAuthStoreId,
+  isDirectBridgeRoutingTarget,
   resolveDirectBridgeConfigPath,
   readDirectBridgeConfig,
   ensureDirectBridgeConfig,
@@ -13,7 +15,8 @@ function codedError(code, message) {
 
 /**
  * In-process lifecycle supervisor for the MCP Direct OpenAI Bridge.
- * Manages single-flight startup, leader/follower coordination across MCP instances,
+ * Manages serialized single-flight lifecycle transitions, credential-store binding,
+ * leader/follower coordination and desired-state reconciliation across MCP instances,
  * seamless follower takeover on leader exit, and clean shutdown without child processes.
  */
 export function createDirectBridgeSupervisor({
@@ -23,6 +26,9 @@ export function createDirectBridgeSupervisor({
   env = process.env,
   version,
   followerPollMs = 3000,
+  isBusy,
+  onTurnStart,
+  onTurnEnd,
   createBridge = createDirectOpenAiBridge,
   probeBridge = probeDirectBridge,
   ensureConfig = ensureDirectBridgeConfig,
@@ -30,61 +36,50 @@ export function createDirectBridgeSupervisor({
   setAutoStart = setDirectBridgeAutoStart,
 } = {}) {
   const resolvedConfigPath = configPath ?? resolveDirectBridgeConfigPath({ env });
+  const getExpectedAuthStoreId = () => computeAuthStoreId(authManager?.authPath || null);
 
   let mode = 'stopped';
   let bridge = null;
   let activeConfig = null;
-  let followerTimer = null;
-  let inFlightStart = null;
+  let watcherTimer = null;
+  let tickInFlight = false;
   let disposed = false;
-  let epoch = 0;
+  let disposePromise = null;
 
-  function clearFollowerTimer() {
-    if (followerTimer !== null) {
-      clearInterval(followerTimer);
-      followerTimer = null;
+  let queue = Promise.resolve();
+  const runExclusive = (fn) => {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => {});
+    return next;
+  };
+
+  function hasAuthStoreMismatch(cfg, expectedAuthStoreId = getExpectedAuthStoreId()) {
+    return Boolean(cfg?.authStoreId && expectedAuthStoreId && cfg.authStoreId !== expectedAuthStoreId);
+  }
+
+  function assertAuthStoreMatch(cfg, expectedAuthStoreId = getExpectedAuthStoreId()) {
+    if (hasAuthStoreMismatch(cfg, expectedAuthStoreId)) {
+      throw codedError(
+        'DIRECT_BRIDGE_CREDENTIAL_MISMATCH',
+        'Local Direct Bridge belongs to a different OAuth credential file (GEMINI_MCP_AUTH_PATH).',
+      );
     }
   }
 
-  function startFollowerWatcher() {
-    clearFollowerTimer();
-    if (disposed || mode !== 'follower') return;
-    followerTimer = setInterval(async () => {
-      if (disposed || mode !== 'follower' || inFlightStart) return;
-      try {
-        let cfg = null;
-        try {
-          cfg = readConfig(resolvedConfigPath);
-        } catch {
-          cfg = null;
-        }
-        if (!cfg || cfg.autoStartInMcp !== true) {
-          clearFollowerTimer();
-          mode = 'stopped';
-          activeConfig = null;
-          return;
-        }
-        if (routingManager && !routingManager.getStatus().enabled) {
-          clearFollowerTimer();
-          mode = 'stopped';
-          activeConfig = null;
-          return;
-        }
-        const probe = await probeBridge({
-          port: cfg.port,
-          apiKey: cfg.apiKey,
-          bridgeId: cfg.bridgeId,
-          timeoutMs: 800,
-        });
-        if (disposed || mode !== 'follower' || inFlightStart) return;
-        if (!probe.running && !probe.portConflict) {
-          ensureStarted({ persistAutoStart: false }).catch(() => {});
-        }
-      } catch {
-        // Ignore transient follower watcher errors.
-      }
-    }, followerPollMs);
-    followerTimer.unref?.();
+  function isDesiredRunning(cfg) {
+    if (!cfg || cfg.autoStartInMcp !== true) return false;
+    if (hasAuthStoreMismatch(cfg)) return false;
+    if (routingManager && !isDirectBridgeRoutingTarget(routingManager.getStatus(), cfg)) {
+      return false;
+    }
+    return true;
+  }
+
+  function clearWatcher() {
+    if (watcherTimer !== null) {
+      clearInterval(watcherTimer);
+      watcherTimer = null;
+    }
   }
 
   async function stopActiveBridge() {
@@ -94,31 +89,56 @@ export function createDirectBridgeSupervisor({
     await oldBridge.stop().catch(() => {});
   }
 
-  async function ensureStarted({ persistAutoStart = false } = {}) {
+  function startWatcher() {
+    clearWatcher();
+    if (disposed || (mode !== 'leader' && mode !== 'follower')) return;
+    watcherTimer = setInterval(() => {
+      if (disposed || tickInFlight || (mode !== 'leader' && mode !== 'follower')) return;
+      tickInFlight = true;
+      reconcileDesiredState()
+        .catch(() => {})
+        .finally(() => {
+          tickInFlight = false;
+        });
+    }, followerPollMs);
+    watcherTimer.unref?.();
+  }
+
+  async function ensureStartedImpl({ persistAutoStart = false } = {}) {
     if (disposed) {
       throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
     }
-    if (inFlightStart) return inFlightStart;
 
-    const startEpoch = epoch;
-    const run = (async () => {
-      const cfg = ensureConfig(resolvedConfigPath, persistAutoStart ? { autoStartInMcp: true } : {});
+    const expectedAuthStoreId = getExpectedAuthStoreId();
+    const cfg = ensureConfig(resolvedConfigPath, { authStoreId: expectedAuthStoreId });
+    if (disposed) {
+      throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
+    }
+    assertAuthStoreMatch(cfg, expectedAuthStoreId);
+
+    const probeAuthStoreId = expectedAuthStoreId || cfg.authStoreId || null;
+
+    if (
+      mode === 'leader' &&
+      bridge &&
+      activeConfig?.port === cfg.port &&
+      activeConfig?.bridgeId === cfg.bridgeId
+    ) {
+      const probe = await probeBridge({
+        port: cfg.port,
+        apiKey: cfg.apiKey,
+        bridgeId: cfg.bridgeId,
+        authStoreId: probeAuthStoreId,
+        timeoutMs: 1200,
+      });
       if (disposed) {
         throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
       }
-
-      if (
-        mode === 'leader' &&
-        bridge &&
-        activeConfig?.port === cfg.port &&
-        activeConfig?.bridgeId === cfg.bridgeId
-      ) {
-        const probe = await probeBridge({
-          port: cfg.port,
-          apiKey: cfg.apiKey,
-          bridgeId: cfg.bridgeId,
-          timeoutMs: 1200,
-        });
+      if (probe.running) {
+        if (persistAutoStart) {
+          setAutoStart(resolvedConfigPath, true);
+        }
+        startWatcher();
         return {
           mode: 'leader',
           running: true,
@@ -129,111 +149,193 @@ export function createDirectBridgeSupervisor({
           portConflict: false,
         };
       }
+    }
 
-      if (bridge) {
-        await stopActiveBridge();
+    if (bridge) {
+      await stopActiveBridge();
+      mode = 'stopped';
+      activeConfig = null;
+      clearWatcher();
+      if (disposed) {
+        throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
+      }
+    }
+
+    const candidate = createBridge({
+      authManager,
+      config: cfg,
+      env,
+      version,
+      ...(isBusy !== undefined ? { isBusy } : {}),
+      ...(onTurnStart !== undefined ? { onTurnStart } : {}),
+      ...(onTurnEnd !== undefined ? { onTurnEnd } : {}),
+    });
+
+    try {
+      const info = await candidate.start();
+      if (disposed) {
+        await candidate.stop().catch(() => {});
+        throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
       }
 
-      const candidate = createBridge({ authManager, config: cfg, env, version });
-      try {
-        const info = await candidate.start();
-        if (disposed || epoch !== startEpoch) {
-          await candidate.stop().catch(() => {});
-          if (disposed) {
-            throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
-          }
-          return {
-            mode: 'stopped',
-            running: false,
-            port: null,
-            url: null,
-            portConflict: false,
-          };
-        }
-
-        clearFollowerTimer();
-        bridge = candidate;
-        mode = 'leader';
-        activeConfig = {
-          port: info.port,
-          url: info.url,
-          bridgeId: cfg.bridgeId,
-        };
-
-        const probe = await probeBridge({
-          port: info.port,
-          apiKey: cfg.apiKey,
-          bridgeId: cfg.bridgeId,
-          timeoutMs: 1200,
-        });
-        return {
-          mode: 'leader',
-          running: true,
-          port: info.port,
-          url: info.url,
-          signedIn: probe.signedIn,
-          routableModels: probe.routableModels,
-          portConflict: false,
-        };
-      } catch (err) {
-        if (err?.code === 'EADDRINUSE') {
-          const probe = await probeBridge({
-            port: cfg.port,
-            apiKey: cfg.apiKey,
-            bridgeId: cfg.bridgeId,
-            timeoutMs: 1200,
-          });
-          if (disposed) {
-            throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
-          }
-          if (epoch !== startEpoch) {
-            return {
-              mode: 'stopped',
-              running: false,
-              port: null,
-              url: null,
-              portConflict: false,
-            };
-          }
-          if (probe.running) {
-            mode = 'follower';
-            activeConfig = {
-              port: cfg.port,
-              url: probe.url,
-              bridgeId: cfg.bridgeId,
-            };
-            startFollowerWatcher();
-            return {
-              mode: 'follower',
-              running: true,
-              port: cfg.port,
-              url: probe.url,
-              signedIn: probe.signedIn,
-              routableModels: probe.routableModels,
-              portConflict: false,
-            };
-          }
-          clearFollowerTimer();
+      const probe = await probeBridge({
+        port: info.port,
+        apiKey: cfg.apiKey,
+        bridgeId: cfg.bridgeId,
+        authStoreId: probeAuthStoreId,
+        timeoutMs: 1200,
+      });
+      if (disposed) {
+        await candidate.stop().catch(() => {});
+        throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
+      }
+      if (!probe.running) {
+        await candidate.stop().catch(() => {});
+        if (probe.portConflict) {
+          clearWatcher();
           activeConfig = null;
           mode = 'conflict';
           throw codedError(
             'DIRECT_BRIDGE_PORT_CONFLICT',
-            `Direct Bridge port ${cfg.port} is occupied by another process.`,
+            `Direct Bridge port ${info.port} is occupied by another process.`,
           );
         }
-        throw err;
+        throw codedError(
+          'DIRECT_BRIDGE_PROBE_FAILED',
+          `Direct Bridge failed health verification on port ${info.port}.`,
+        );
       }
-    })();
 
-    inFlightStart = run;
-    try {
-      return await run;
-    } finally {
-      if (inFlightStart === run) inFlightStart = null;
+      if (persistAutoStart) {
+        try {
+          setAutoStart(resolvedConfigPath, true);
+        } catch (persistErr) {
+          await candidate.stop().catch(() => {});
+          throw persistErr;
+        }
+      }
+
+      bridge = candidate;
+      mode = 'leader';
+      activeConfig = {
+        port: info.port,
+        url: info.url,
+        bridgeId: cfg.bridgeId,
+      };
+      startWatcher();
+
+      return {
+        mode: 'leader',
+        running: true,
+        port: info.port,
+        url: info.url,
+        signedIn: probe.signedIn,
+        routableModels: probe.routableModels,
+        portConflict: false,
+      };
+    } catch (err) {
+      if (err?.code === 'EADDRINUSE') {
+        const probe = await probeBridge({
+          port: cfg.port,
+          apiKey: cfg.apiKey,
+          bridgeId: cfg.bridgeId,
+          authStoreId: probeAuthStoreId,
+          timeoutMs: 1200,
+        });
+        if (disposed) {
+          throw codedError('DIRECT_BRIDGE_DISPOSED', 'Direct Bridge supervisor has been disposed.');
+        }
+        if (probe.running) {
+          if (persistAutoStart) {
+            setAutoStart(resolvedConfigPath, true);
+          }
+          mode = 'follower';
+          activeConfig = {
+            port: cfg.port,
+            url: probe.url,
+            bridgeId: cfg.bridgeId,
+          };
+          startWatcher();
+          return {
+            mode: 'follower',
+            running: true,
+            port: cfg.port,
+            url: probe.url,
+            signedIn: probe.signedIn,
+            routableModels: probe.routableModels,
+            portConflict: false,
+          };
+        }
+        clearWatcher();
+        activeConfig = null;
+        mode = 'conflict';
+        throw codedError(
+          'DIRECT_BRIDGE_PORT_CONFLICT',
+          `Direct Bridge port ${cfg.port} is occupied by another process.`,
+        );
+      }
+      throw err;
     }
   }
 
-  async function autoStartIfEnabled() {
+  async function reconcileDesiredStateImpl() {
+    if (disposed || (mode !== 'leader' && mode !== 'follower')) {
+      clearWatcher();
+      return getState();
+    }
+
+    let cfg = null;
+    try {
+      cfg = readConfig(resolvedConfigPath);
+    } catch {
+      cfg = null;
+    }
+
+    if (!isDesiredRunning(cfg)) {
+      clearWatcher();
+      await stopActiveBridge();
+      mode = 'stopped';
+      activeConfig = null;
+      return getState();
+    }
+
+    if (mode === 'leader') {
+      if (activeConfig?.port !== cfg.port || activeConfig?.bridgeId !== cfg.bridgeId) {
+        await ensureStartedImpl({ persistAutoStart: false }).catch(() => {});
+      }
+      return getState();
+    }
+
+    const probe = await probeBridge({
+      port: cfg.port,
+      apiKey: cfg.apiKey,
+      bridgeId: cfg.bridgeId,
+      authStoreId: getExpectedAuthStoreId() || cfg.authStoreId || null,
+      timeoutMs: 1200,
+    });
+    if (disposed) {
+      clearWatcher();
+      return getState();
+    }
+    if (mode !== 'follower') {
+      return getState();
+    }
+    if (probe.portConflict === true) {
+      clearWatcher();
+      mode = 'conflict';
+      activeConfig = null;
+      return getState();
+    }
+    if (!probe.running) {
+      await ensureStartedImpl({ persistAutoStart: false }).catch(() => {});
+    }
+    return getState();
+  }
+
+  async function autoStartIfEnabledImpl() {
+    if (disposed) {
+      return { started: false, reason: 'disposed' };
+    }
     let cfg;
     try {
       cfg = readConfig(resolvedConfigPath);
@@ -243,48 +345,63 @@ export function createDirectBridgeSupervisor({
     if (!cfg || cfg.autoStartInMcp !== true) {
       return { started: false, reason: 'disabled' };
     }
-    if (routingManager) {
-      const st = routingManager.getStatus();
-      if (!st.enabled || !st.managedByPlugin) {
-        return { started: false, reason: 'routing_disabled' };
-      }
+    if (hasAuthStoreMismatch(cfg)) {
+      return { started: false, reason: 'credential_mismatch' };
     }
-    const res = await ensureStarted({ persistAutoStart: false });
+    if (!isDesiredRunning(cfg)) {
+      return { started: false, reason: 'routing_disabled' };
+    }
+    const res = await ensureStartedImpl({ persistAutoStart: false });
     return { started: true, ...res };
   }
 
-  async function disableAndStop() {
-    epoch += 1;
-    clearFollowerTimer();
+  async function disableAndStopImpl() {
+    clearWatcher();
     try {
       setAutoStart(resolvedConfigPath, false);
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
+    } catch {
+      // Never skip stopping the active HTTP listener on persistence error.
+    } finally {
+      await stopActiveBridge();
+      mode = 'stopped';
+      activeConfig = null;
     }
-    if (inFlightStart) {
-      await inFlightStart.catch(() => {});
-    }
-    await stopActiveBridge();
-    mode = 'stopped';
-    activeConfig = null;
   }
 
-  async function dispose() {
+  function ensureStarted(options) {
+    return runExclusive(() => ensureStartedImpl(options));
+  }
+
+  function autoStartIfEnabled() {
+    return runExclusive(() => autoStartIfEnabledImpl());
+  }
+
+  function disableAndStop() {
+    return runExclusive(() => disableAndStopImpl());
+  }
+
+  function reconcileDesiredState() {
+    return runExclusive(() => reconcileDesiredStateImpl());
+  }
+
+  function dispose() {
+    if (disposePromise) return disposePromise;
     disposed = true;
-    epoch += 1;
-    clearFollowerTimer();
-    if (inFlightStart) {
-      await inFlightStart.catch(() => {});
-    }
-    await stopActiveBridge();
-    mode = 'stopped';
-    activeConfig = null;
+    clearWatcher();
+    disposePromise = runExclusive(async () => {
+      clearWatcher();
+      await stopActiveBridge();
+      mode = 'stopped';
+      activeConfig = null;
+    });
+    return disposePromise;
   }
 
   function getState() {
     return {
       mode,
       running: mode === 'leader' || mode === 'follower',
+      portConflict: mode === 'conflict',
       port: activeConfig?.port ?? null,
       url: activeConfig?.url ?? null,
       inProcessSupported: true,
@@ -295,6 +412,7 @@ export function createDirectBridgeSupervisor({
     ensureStarted,
     autoStartIfEnabled,
     disableAndStop,
+    reconcileDesiredState,
     dispose,
     getState,
   };

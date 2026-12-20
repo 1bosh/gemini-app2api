@@ -236,6 +236,10 @@ function buildStandaloneToolDefinitions({ includeYoutube = false, gatewayMode = 
           force: { type: 'boolean' },
           expected_account_epoch: { type: 'integer', minimum: 0 },
           expected_server_instance_id: { type: 'string' },
+          expected_connection_mode: {
+            type: 'string',
+            enum: ALLOWED_CONNECTION_MODES,
+          },
           expected_gateway_fingerprint: { type: 'string' },
           expected_managed_fingerprint: { type: 'string' },
           expected_ownership_state: { type: 'string' },
@@ -401,6 +405,7 @@ export function createMcpToolHandlers({
   probeDirectBridge = defaultProbeDirectBridge,
   readDirectBridgeConfig = defaultReadDirectBridgeConfig,
   directBridgeSupervisor = null,
+  directBridgeHooks = null,
   env = process.env,
 } = {}) {
   const youtubeEnabled = enableYoutube === true;
@@ -420,6 +425,15 @@ export function createMcpToolHandlers({
   let conversationsSnapshot = null; // { accountEpoch, checked, count, truncated, checkedAt, lastClear }
   let conversationsBusy = false;
   let activeDirectTurns = 0;
+  if (directBridgeHooks && typeof directBridgeHooks === 'object') {
+    directBridgeHooks.isBusy = () => conversationsBusy;
+    directBridgeHooks.onTurnStart = () => {
+      activeDirectTurns += 1;
+    };
+    directBridgeHooks.onTurnEnd = () => {
+      activeDirectTurns = Math.max(0, activeDirectTurns - 1);
+    };
+  }
   const autoDeleteConversations = parseOptOutBooleanEnv(env?.GEMINI_AUTO_DELETE_CONVERSATIONS);
   const effectiveDeleteConversation =
     deleteConversation ??
