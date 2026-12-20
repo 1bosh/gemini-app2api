@@ -13,6 +13,7 @@ import {
   resolveDirectBridgeConfigPath,
 } from '../extensions/mcp/direct-bridge-config.js';
 import { createDirectOpenAiBridge } from '../extensions/mcp/direct-bridge.js';
+import { createDirectBridgeSupervisor } from '../extensions/mcp/direct-bridge-supervisor.js';
 import { runMcpCli } from '../extensions/mcp/cli.js';
 import { createAntigravityRoutingManager } from '../extensions/mcp/antigravity-routing.js';
 import {
@@ -869,4 +870,281 @@ test('MCP App tool handlers (tools-antigravity.js) and UI HTML (account-app.js) 
   assert.equal(html.includes('agy-bridge-check-btn'), true);
   assert.equal(html.includes('npx -y mcp-gemini-app proxy'), true);
   assert.equal(html.includes('child_process'), false);
+});
+
+async function allocateEphemeralPort() {
+  const srv = http.createServer();
+  await new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = srv.address();
+  await new Promise((resolve) => srv.close(resolve));
+  return port;
+}
+
+async function waitForCondition(fn, { timeoutMs = 1500, intervalMs = 25 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await fn()) return true;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return Boolean(await fn());
+}
+
+test('createDirectBridgeSupervisor: leader -> follower -> seamless takeover and port conflict fail-closed', async (t) => {
+  const tmpDir = makeTempDir(t, 'mcp-bridge-sup-');
+  const configPath = path.join(tmpDir, 'direct-bridge.json');
+  const agyConfigPath = path.join(tmpDir, 'config.json');
+  const agyStatePath = path.join(tmpDir, 'routing-state.json');
+  const adminSettingsPath = path.join(tmpDir, 'no-admin.json');
+  fs.writeFileSync(agyConfigPath, JSON.stringify({ plugins: { enabled: ['agy-gemini-app'] } }, null, 2), 'utf8');
+
+  const routingManager = createAntigravityRoutingManager({
+    configPath: agyConfigPath,
+    statePath: agyStatePath,
+    adminSettingsPath,
+    env: {},
+  });
+  const authManager = makeMockAuthManager({ signedIn: true, tier: 'pro' });
+  const offlineCreateBridge = (opts) =>
+    createDirectOpenAiBridge({
+      ...opts,
+      openTurn: makeMockOpenTurn(() => successTurn()),
+    });
+
+  // 1. Leader -> Follower -> Seamless Takeover
+  const freePort = await allocateEphemeralPort();
+  const preCfg = ensureDirectBridgeConfig(configPath, { port: freePort });
+
+  const sup1 = createDirectBridgeSupervisor({
+    authManager,
+    routingManager,
+    configPath,
+    followerPollMs: 60,
+    createBridge: offlineCreateBridge,
+  });
+  t.after(() => sup1.dispose());
+
+  const start1 = await sup1.ensureStarted({ persistAutoStart: true });
+  assert.equal(start1.mode, 'leader');
+  const state1 = sup1.getState();
+  assert.equal(state1.mode, 'leader');
+  assert.equal(state1.running, true);
+  assert.equal(state1.port, freePort);
+  assert.equal(readDirectBridgeConfig(configPath).autoStartInMcp, true);
+  const state1Json = JSON.stringify(state1);
+  assert.equal(state1Json.includes(preCfg.apiKey), false);
+  assert.equal(state1Json.includes(preCfg.bridgeId), false);
+
+  // Enable Antigravity routing so follower watcher stays active while monitoring leader
+  routingManager.enable({
+    url: `http://127.0.0.1:${freePort}`,
+    apiKey: preCfg.apiKey,
+    routableModels: ['gemini-auto'],
+  });
+
+  const sup2 = createDirectBridgeSupervisor({
+    authManager,
+    routingManager,
+    configPath,
+    followerPollMs: 60,
+    createBridge: offlineCreateBridge,
+  });
+  t.after(() => sup2.dispose());
+
+  const start2 = await sup2.ensureStarted({ persistAutoStart: false });
+  assert.equal(start2.mode, 'follower');
+  assert.equal(sup2.getState().mode, 'follower');
+  assert.equal(sup2.getState().running, true);
+
+  // Simulate Window 1 closing while keeping autoStartInMcp: true
+  await sup1.dispose();
+  assert.equal(sup1.getState().mode, 'stopped');
+  assert.equal(readDirectBridgeConfig(configPath).autoStartInMcp, true);
+
+  const promoted = await waitForCondition(() => sup2.getState().mode === 'leader', {
+    timeoutMs: 1500,
+    intervalMs: 25,
+  });
+  assert.equal(promoted, true, 'follower supervisor should take over as leader after previous leader disposes');
+  assert.equal(sup2.getState().mode, 'leader');
+  assert.equal(sup2.getState().running, true);
+
+  const probeAfterTakeover = await probeDirectBridge(readDirectBridgeConfig(configPath));
+  assert.equal(probeAfterTakeover.running, true);
+  await sup2.dispose();
+
+  // 2. Port Conflict Fail-Closed
+  const dummyServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, service: 'unrelated-process' }));
+  });
+  await new Promise((resolve) => dummyServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => dummyServer.close(resolve)));
+  const dummyPort = dummyServer.address().port;
+
+  const conflictConfigPath = path.join(tmpDir, 'conflict-bridge.json');
+  ensureDirectBridgeConfig(conflictConfigPath, { port: dummyPort });
+
+  const supConflict = createDirectBridgeSupervisor({
+    authManager,
+    routingManager,
+    configPath: conflictConfigPath,
+    followerPollMs: 60,
+    createBridge: offlineCreateBridge,
+  });
+  t.after(() => supConflict.dispose());
+
+  await assert.rejects(() => supConflict.ensureStarted(), { code: 'DIRECT_BRIDGE_PORT_CONFLICT' });
+  assert.equal(supConflict.getState().mode, 'conflict');
+  assert.equal(supConflict.getState().running, false);
+});
+
+test('One-click Direct Mode enable, auto-start on next boot, disable & stop, and offline CLI disable', async (t) => {
+  const tmpDir = makeTempDir(t, 'mcp-bridge-oneclick-');
+  const bridgeConfigPath = path.join(tmpDir, 'direct-bridge.json');
+  const agyConfigPath = path.join(tmpDir, 'config.json');
+  const agyStatePath = path.join(tmpDir, 'routing-state.json');
+  const adminSettingsPath = path.join(tmpDir, 'no-admin.json');
+  const initialAgyConfig = { plugins: { enabled: ['agy-gemini-app'] }, userSettings: { theme: 'dark' } };
+  fs.writeFileSync(agyConfigPath, JSON.stringify(initialAgyConfig, null, 2), 'utf8');
+
+  const settingsStore = createMcpFeatureSettingsStore({
+    settingsPath: path.join(tmpDir, 'settings.json'),
+    profile: 'antigravity',
+  });
+  settingsStore.setConnectionMode(CONNECTION_MODE_DIRECT);
+
+  const routingManager = createAntigravityRoutingManager({
+    configPath: agyConfigPath,
+    statePath: agyStatePath,
+    adminSettingsPath,
+    env: {},
+  });
+  const authManager = makeMockAuthManager({ signedIn: true, tier: 'pro' });
+  const freePort = await allocateEphemeralPort();
+  const preCfg = ensureDirectBridgeConfig(bridgeConfigPath, { port: freePort });
+
+  const offlineCreateBridge = (opts) =>
+    createDirectOpenAiBridge({
+      ...opts,
+      openTurn: makeMockOpenTurn(() => successTurn()),
+    });
+
+  const supA = createDirectBridgeSupervisor({
+    authManager,
+    routingManager,
+    configPath: bridgeConfigPath,
+    createBridge: offlineCreateBridge,
+  });
+
+  const handlers = createMcpToolHandlers({
+    authManager,
+    featureSettings: settingsStore,
+    antigravityRoutingManager: routingManager,
+    directBridgeConfigPath: bridgeConfigPath,
+    directBridgeSupervisor: supA,
+    env: {},
+  });
+  t.after(() => handlers.dispose());
+
+  const appCtx = { clientSupportsMcpApps: true };
+
+  // 1. poll before bridge is running -> canEnable === true and inProcessSupported === true
+  const pollRes = await handlers.callTool('gemini_account_ui_action', { action: 'poll' }, appCtx);
+  assert.equal(pollRes.isError, undefined);
+  assert.equal(pollRes.structuredContent.antigravityRouting.canEnable, true);
+  assert.equal(pollRes.structuredContent.antigravityRouting.directBridge.inProcessSupported, true);
+  assert.equal(pollRes.structuredContent.antigravityRouting.directBridge.running, false);
+
+  // 2. enable_antigravity_routing starts bridge automatically, persists autoStartInMcp, writes config.json, leaks zero secrets
+  const enableRes = await handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'enable_antigravity_routing', confirmed: true },
+    appCtx,
+  );
+  assert.equal(enableRes.isError, undefined);
+  assert.equal(enableRes.structuredContent.antigravityRouting.enabled, true);
+  assert.equal(enableRes.structuredContent.antigravityRouting.directBridgeTargetActive, true);
+  assert.equal(supA.getState().mode, 'leader');
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, true);
+
+  const writtenAgyCfg = JSON.parse(fs.readFileSync(agyConfigPath, 'utf8'));
+  assert.equal(writtenAgyCfg.gateway.enabled, true);
+  assert.equal(writtenAgyCfg.gateway.url, `http://127.0.0.1:${freePort}`);
+  assert.equal(writtenAgyCfg.gateway.apiKey, preCfg.apiKey);
+
+  const enableJson = JSON.stringify(enableRes);
+  assert.equal(enableJson.includes(preCfg.apiKey), false);
+  assert.equal(enableJson.includes(preCfg.bridgeId), false);
+
+  // 3. Dispose supA (Antigravity closing) and create fresh supBoot -> autoStartIfEnabled starts leader
+  await supA.dispose();
+  assert.equal(supA.getState().mode, 'stopped');
+
+  const supBoot = createDirectBridgeSupervisor({
+    authManager,
+    routingManager,
+    configPath: bridgeConfigPath,
+    createBridge: offlineCreateBridge,
+  });
+  const handlersBoot = createMcpToolHandlers({
+    authManager,
+    featureSettings: settingsStore,
+    antigravityRoutingManager: routingManager,
+    directBridgeConfigPath: bridgeConfigPath,
+    directBridgeSupervisor: supBoot,
+    env: {},
+  });
+  t.after(() => handlersBoot.dispose());
+
+  const bootRes = await supBoot.autoStartIfEnabled();
+  assert.equal(bootRes.started, true);
+  assert.equal(bootRes.mode, 'leader');
+  assert.equal(supBoot.getState().mode, 'leader');
+  assert.equal(supBoot.getState().running, true);
+
+  // 4. disable_antigravity_routing via handlers restores config.json, sets autoStartInMcp: false, stops bridge
+  const disableRes = await handlersBoot.callTool(
+    'gemini_account_ui_action',
+    { action: 'disable_antigravity_routing', force: false },
+    appCtx,
+  );
+  assert.equal(disableRes.isError, undefined);
+  assert.equal(disableRes.structuredContent.antigravityRouting.enabled, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(agyConfigPath, 'utf8')), initialAgyConfig);
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, false);
+  assert.equal(supBoot.getState().mode, 'stopped');
+  assert.equal(supBoot.getState().running, false);
+
+  const afterDisableBoot = await supBoot.autoStartIfEnabled();
+  assert.equal(afterDisableBoot.started, false);
+
+  // 5. Re-enable via handlers, then run offline CLI `antigravity-routing disable`
+  const reEnableRes = await handlersBoot.callTool(
+    'gemini_account_ui_action',
+    { action: 'enable_antigravity_routing', confirmed: true },
+    appCtx,
+  );
+  assert.equal(reEnableRes.isError, undefined);
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, true);
+  assert.equal(supBoot.getState().mode, 'leader');
+
+  let cliOut = '';
+  let cliErr = '';
+  const cliExit = await runMcpCli(['antigravity-routing', 'disable'], {
+    env: {},
+    stdout: { write: (s) => { cliOut += s; } },
+    stderr: { write: (s) => { cliErr += s; } },
+    directBridgeConfigPath: bridgeConfigPath,
+    antigravityRoutingManager: routingManager,
+  });
+  assert.equal(cliExit, 0);
+  assert.equal(cliErr, '');
+  assert.match(cliOut, /disabled and config restored/i);
+  assert.deepEqual(JSON.parse(fs.readFileSync(agyConfigPath, 'utf8')), initialAgyConfig);
+  assert.equal(readDirectBridgeConfig(bridgeConfigPath).autoStartInMcp, false);
+
+  await supBoot.dispose();
 });

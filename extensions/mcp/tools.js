@@ -400,6 +400,7 @@ export function createMcpToolHandlers({
   directBridgeConfigPath,
   probeDirectBridge = defaultProbeDirectBridge,
   readDirectBridgeConfig = defaultReadDirectBridgeConfig,
+  directBridgeSupervisor = null,
   env = process.env,
 } = {}) {
   const youtubeEnabled = enableYoutube === true;
@@ -2882,6 +2883,7 @@ export function createMcpToolHandlers({
     directBridgeConfigPath: directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env }),
     probeDirectBridge,
     readDirectBridgeConfig,
+    directBridgeSupervisor,
   });
 
   async function runAccountUiAction(args = {}, { signal } = {}) {
@@ -3440,6 +3442,9 @@ export function createMcpToolHandlers({
 
   function dispose() {
     authManager.dispose?.();
+    try {
+      Promise.resolve(directBridgeSupervisor?.dispose?.()).catch(() => {});
+    } catch {}
   }
 
   return {

@@ -148,6 +148,7 @@ Standalone zero-dependency stdio MCP server, Gateway Mode client, and Antigravit
 | `tools-antigravity.js` | App-only UI actions for Antigravity Gateway / Direct Bridge routing, model profiles, and bridge health checks. |
 | `account-app.js`, `account-app-i18n.js`, `account-app-styles.js` | Interactive MCP App (`ui://gemini-app/account.html`) HTML, CSS, and i18n (`en`, `zh-HK`, `zh-CN`) for OAuth, quota, and routing. |
 | `direct-bridge.js`, `direct-bridge-config.js` | Loopback OpenAI-compatible HTTP bridge (`mcp-gemini-app proxy`, default `127.0.0.1:49690`) for Direct OAuth Antigravity routing, with `0600` atomic bridge config (`direct-bridge.json`), bearer auth, and `/health` probing. |
+| `direct-bridge-supervisor.js` | In-process lifecycle supervisor for the Direct OpenAI Bridge: single-flight startup, leader/follower handoff across MCP windows, and clean shutdown without child processes. |
 | `antigravity-routing.js`, `antigravity-routing-io.js`, `antigravity-routing-models.js` | Transactional `~/.gemini/config/config.json` manager (`gateway` & `models` keys only) supporting Gateway and Direct Bridge (`enable --direct`) targets with `O_NOFOLLOW`/symlink guards, cross-process locking, HTTPS/loopback validation, and MDM/env override checks. |
 | `gateway-client.js` | HTTP client for Gateway Connection Mode (`/v1/*` + optional `POST /mcp`). |
 | `settings.js`, `auth.js` | Profile-scoped feature/worker settings (`0600` atomic store) and OAuth loopback/token/terms manager. |

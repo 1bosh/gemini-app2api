@@ -55,7 +55,7 @@ export function readDirectBridgeConfig(configPath) {
   ) {
     throw codedError('DIRECT_BRIDGE_CONFIG_CORRUPT', `Invalid direct bridge config schema: ${configPath}`);
   }
-  return { ...raw };
+  return { ...raw, autoStartInMcp: raw.autoStartInMcp === true };
 }
 
 function writeDirectBridgeConfigAtomic(configPath, data) {
@@ -89,14 +89,17 @@ function writeDirectBridgeConfigAtomic(configPath, data) {
   }
 }
 
-export function ensureDirectBridgeConfig(configPath, { port } = {}) {
+export function ensureDirectBridgeConfig(configPath, { port, autoStartInMcp } = {}) {
   const validPort = isValidPort(port) ? port : null;
   const existing = readDirectBridgeConfig(configPath);
   if (existing) {
-    if (validPort !== null && validPort !== existing.port) {
+    const nextPort = validPort !== null ? validPort : existing.port;
+    const nextAutoStart = typeof autoStartInMcp === 'boolean' ? autoStartInMcp : existing.autoStartInMcp;
+    if (nextPort !== existing.port || nextAutoStart !== existing.autoStartInMcp) {
       const updated = {
         ...existing,
-        port: validPort,
+        port: nextPort,
+        autoStartInMcp: nextAutoStart,
         updatedAt: new Date().toISOString(),
       };
       writeDirectBridgeConfigAtomic(configPath, updated);
@@ -110,11 +113,26 @@ export function ensureDirectBridgeConfig(configPath, { port } = {}) {
     bridgeId: crypto.randomBytes(16).toString('hex'),
     port: validPort ?? DEFAULT_DIRECT_BRIDGE_PORT,
     apiKey: 'gab_' + crypto.randomBytes(24).toString('hex'),
+    autoStartInMcp: autoStartInMcp === true,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
   writeDirectBridgeConfigAtomic(configPath, created);
   return created;
+}
+
+export function setDirectBridgeAutoStart(configPath, enabled) {
+  const existing = readDirectBridgeConfig(configPath);
+  if (!existing) return null;
+  const nextEnabled = Boolean(enabled);
+  if (existing.autoStartInMcp === nextEnabled) return existing;
+  const updated = {
+    ...existing,
+    autoStartInMcp: nextEnabled,
+    updatedAt: new Date().toISOString(),
+  };
+  writeDirectBridgeConfigAtomic(configPath, updated);
+  return updated;
 }
 
 export function probeDirectBridge({ port, apiKey, bridgeId, timeoutMs = 1500, signal } = {}) {

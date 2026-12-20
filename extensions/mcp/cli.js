@@ -14,7 +14,9 @@ import {
   probeDirectBridge as defaultProbeDirectBridge,
   readDirectBridgeConfig,
   resolveDirectBridgeConfigPath,
+  setDirectBridgeAutoStart,
 } from './direct-bridge-config.js';
+import { createDirectBridgeSupervisor } from './direct-bridge-supervisor.js';
 import { createDirectOpenAiBridge as defaultCreateDirectOpenAiBridge } from './direct-bridge.js';
 import { createMcpFeatureSettingsStore, normalizeSettingsProfile } from './settings.js';
 import { createMcpToolHandlers, parseMcpNativeYoutubeEnv } from './tools.js';
@@ -72,6 +74,7 @@ export async function runMcpCli(
     toolHandlers,
     antigravityRoutingManager,
     directBridgeConfigPath,
+    directBridgeSupervisor,
     probeBridge = defaultProbeDirectBridge,
     createBridge = defaultCreateDirectOpenAiBridge,
     signal,
@@ -181,8 +184,12 @@ export async function runMcpCli(
       }
       const force = args.includes('--force');
       const manager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
+      const bridgeConfigPath = directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env });
       try {
         const res = manager.disable({ force });
+        try {
+          setDirectBridgeAutoStart(bridgeConfigPath, false);
+        } catch {}
         if (res.alreadyDisabled) {
           stdout.write(`Antigravity Gateway routing is already disabled (${res.status.configPath}).\n`);
         } else {
@@ -653,22 +660,40 @@ export async function runMcpCli(
       ? undefined
       : createMcpFeatureSettingsStore({ profile, youtubeDefault: enableYoutube, env });
     const routingManager = antigravityRoutingManager ?? createAntigravityRoutingManager({ env });
+    const bridgeConfigPath = directBridgeConfigPath ?? resolveDirectBridgeConfigPath({ env });
+    const supervisor = directBridgeSupervisor ?? createDirectBridgeSupervisor({
+      authManager: auth,
+      routingManager,
+      configPath: bridgeConfigPath,
+      env,
+      version: MCP_SERVER_VERSION,
+    });
     const handlers = toolHandlers ?? createMcpToolHandlers({
       authManager: auth,
       enableYoutube,
       featureSettings,
       antigravityRoutingManager: routingManager,
+      directBridgeConfigPath: bridgeConfigPath,
+      directBridgeSupervisor: supervisor,
+      env,
     });
     const server = createMcpServer({ toolHandlers: handlers });
-    const runner = server.startStdio({ input: stdin, output: stdout });
-    const onSignal = () => runner.stop();
-    process.once('SIGINT', onSignal);
-    process.once('SIGTERM', onSignal);
+    let runner;
+    const onSignal = () => runner?.stop();
     try {
+      try {
+        await supervisor.autoStartIfEnabled();
+      } catch (err) {
+        stderr.write(`[mcp-gemini-app] Direct Bridge auto-start skipped: ${err?.message || String(err)}\n`);
+      }
+      runner = server.startStdio({ input: stdin, output: stdout });
+      process.once('SIGINT', onSignal);
+      process.once('SIGTERM', onSignal);
       await runner.done;
     } finally {
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
+      await supervisor.dispose();
     }
     return 0;
   }

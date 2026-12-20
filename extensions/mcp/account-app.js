@@ -1479,6 +1479,7 @@ ${ACCOUNT_APP_CSS}
     const gw = state.gateway || {};
     const overrides = agy.overrides || {};
     const bridge = agy.directBridge || null;
+    const inProcessBridge = Boolean(bridge && bridge.inProcessSupported);
     const isPendingRestart = state.antigravityPendingRestart !== null;
 
     let pillClass = 'muted';
@@ -1559,7 +1560,7 @@ ${ACCOUNT_APP_CSS}
               el('div', { class: 'agy-stepper-title' }, restartCardTitle),
               el('div', { class: 'agy-stepper-note' }, t('agyRoutingRestartHint')),
               (agy.enabled && !agy.configCorrupt && (agy.directBridgeTargetActive || !isGateway))
-                ? el('div', { class: 'agy-stepper-note' }, t('agyRoutingBridgeKeepRunningNote'))
+                ? el('div', { class: 'agy-stepper-note' }, t(inProcessBridge ? 'agyRoutingBridgeAutoManagedNote' : 'agyRoutingBridgeKeepRunningNote'))
                 : null,
             ),
           ),
@@ -1590,10 +1591,12 @@ ${ACCOUNT_APP_CSS}
       if (!isGateway && !agy.enabled && !agy.managedByPlugin) {
         if (!state.signedIn) {
           preEnableHint = el('div', { class: 'subtitle', 'data-role': 'agy-direct-hint' }, t('agyRoutingDirectSignInFirst'));
-        } else if (bridge && bridge.running) {
-          preEnableHint = el('div', { class: 'agy-bridge-ready', 'data-role': 'agy-bridge-status' }, el('span', { class: 'dot' }), t('agyRoutingBridgeRunning'));
         } else if (bridge && bridge.portConflict) {
           preEnableHint = el('div', { class: 'history-notice', 'data-role': 'agy-bridge-conflict' }, t('agyRoutingBridgePortConflict'));
+        } else if (bridge && bridge.running) {
+          preEnableHint = el('div', { class: 'agy-bridge-ready', 'data-role': 'agy-bridge-status' }, el('span', { class: 'dot' }), t('agyRoutingBridgeRunning'));
+        } else if (inProcessBridge) {
+          preEnableHint = null;
         } else {
           preEnableHint = el('div', { class: 'agy-bridge-box', 'data-role': 'agy-direct-hint' },
             el('div', { class: 'agy-bridge-label' }, t('agyRoutingBridgeStopped')),
@@ -1779,7 +1782,7 @@ ${ACCOUNT_APP_CSS}
         el('span', { class: 'section-title' }, t('agyRoutingSection')),
         el('span', { class: 'pill ' + pillClass, 'data-role': 'antigravity-routing-pill' }, el('span', { class: 'dot' }), pillText),
       ),
-      el('div', { class: 'subtitle' }, t('agyRoutingIntro')),
+      el('div', { class: 'subtitle' }, t(!isGateway && inProcessBridge ? 'agyRoutingDirectIntro' : 'agyRoutingIntro')),
       ...alerts,
       restartStepper,
       preEnableHint,

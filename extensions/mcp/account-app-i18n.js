@@ -999,14 +999,24 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': '将所有 Antigravity 对话经本地轻量桥接路由至此 Google 登录账号（会替代内置 Google 账号额度）。',
   }),
   agyRoutingConfirmDirectItem3: Object.freeze({
-    en: 'Writes a dedicated local loopback key to ~/.gemini/config/config.json (0600); your Google OAuth token is never written there.',
-    'zh-HK': '僅將本機專用金鑰寫入 ~/.gemini/config/config.json（0600），不會寫入您的 Google OAuth 憑證。',
-    'zh-CN': '仅将本地专用密钥写入 ~/.gemini/config/config.json（0600），不会写入你的 Google OAuth 凭据。',
+    en: 'Writes a dedicated local loopback key to ~/.gemini/config/config.json (0600) — your Google OAuth token is never written there. Click Disable & Restore before disabling or uninstalling this plugin.',
+    'zh-HK': '僅將本機專用金鑰寫入 ~/.gemini/config/config.json（0600），不會寫入您的 Google OAuth 憑證。停用或移除本插件前，請先點擊「停用並還原設定」。',
+    'zh-CN': '仅将本地专用密钥写入 ~/.gemini/config/config.json（0600），不会写入你的 Google OAuth 凭据。停用或卸载本插件前，请先点击“停用并恢复配置”。',
   }),
   agyRoutingBridgeKeepRunningNote: Object.freeze({
     en: 'Keep `npx -y mcp-gemini-app proxy` running while using Antigravity with Direct OAuth routing.',
     'zh-HK': '使用直連 OAuth 全局模型路由期間，請保持 `npx -y mcp-gemini-app proxy` 運行。',
     'zh-CN': '使用直连 OAuth 全局模型路由期间，请保持 `npx -y mcp-gemini-app proxy` 运行。',
+  }),
+  agyRoutingBridgeAutoManagedNote: Object.freeze({
+    en: 'Built-in local bridge starts automatically with Antigravity. Click Disable & Restore before disabling or removing this plugin.',
+    'zh-HK': '內建本機橋接會隨 Antigravity 自動啟停；停用或移除本插件前請先按「停用並還原設定」。',
+    'zh-CN': '内置本地桥接会随 Antigravity 自动启停；停用或卸载本插件前请先点击“停用并恢复配置”。',
+  }),
+  agyRoutingDirectIntro: Object.freeze({
+    en: 'Route all Antigravity conversations through this Google account via ~/.gemini/config/config.json (built-in local bridge, no separate Gateway needed).',
+    'zh-HK': '透過 ~/.gemini/config/config.json 與內建輕量本機橋接，讓所有 Antigravity 對話直接使用此 Google 帳號（免安裝 Gateway）。',
+    'zh-CN': '通过 ~/.gemini/config/config.json 与内置轻量本地桥接，让所有 Antigravity 对话直接使用此 Google 账号（免安装 Gateway）。',
   }),
   agyRoutingRestartBadge: Object.freeze({
     en: 'Restart required',

@@ -89,7 +89,7 @@ npx -y mcp-gemini-app proxy    # Start local Direct OAuth bridge (127.0.0.1:4969
 npx -y mcp-gemini-app antigravity-routing enable --direct  # Route Antigravity via Direct Bridge
 ```
 
-- **Antigravity Direct OAuth Bridge**: When running Antigravity without a full Gateway, keep `npx -y mcp-gemini-app proxy` running in the background and enable routing with `npx -y mcp-gemini-app antigravity-routing enable --direct` (or via the **Antigravity Model Routing** card in `gemini_account`). Bridge port and dedicated loopback bearer key are stored in `~/.gemini-app2api-mcp/direct-bridge.json` (`0600`). Use `antigravity-routing status` / `antigravity-routing disable [--force]` to inspect or restore `~/.gemini/config/config.json`.
+- **Antigravity Direct OAuth Bridge**: In Antigravity Direct OAuth mode, clicking **Enable for Antigravity** in the **Antigravity Model Routing** card (`gemini_account`) automatically starts the built-in loopback OpenAI bridge inside `mcp-gemini-app` — no separate terminal process or Gateway required. It auto-starts and stops with Antigravity with automatic leader/follower handoff across windows; click **Disable & Restore** (or run `antigravity-routing disable`) before disabling or removing the plugin so `~/.gemini/config/config.json` is cleanly restored. If you prefer an independent persistent process (or are using CLI routing outside the MCP panel), `npx -y mcp-gemini-app proxy` remains available alongside `npx -y mcp-gemini-app antigravity-routing enable --direct`, `status`, and `disable [--force]`. Bridge port and dedicated loopback bearer key are stored in `~/.gemini-app2api-mcp/direct-bridge.json` (`0600`).
 
 ## Bridge runtime updates
 
