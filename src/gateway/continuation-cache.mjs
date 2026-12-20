@@ -99,9 +99,47 @@ function normalizeToolCallIdForPrefixKey(id) {
   return GATEWAY_STRICT_TOOL_CALL_ID_RE.test(id) ? `call_${id.slice(4)}` : id;
 }
 
+function sha256(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+const MEDIA_PART_TYPES = new Set([
+  "image_url",
+  "input_image",
+  "input_audio",
+  "video_url",
+  "file",
+  "input_file",
+]);
+
+export function isMediaPart(part) {
+  return typeof part?.type === "string" && MEDIA_PART_TYPES.has(part.type);
+}
+
+export function messageHasMedia(msg) {
+  return Array.isArray(msg?.content) && msg.content.some(isMediaPart);
+}
+
+function normalizeContentPartForPrefixKey(part) {
+  if (part?.type === "text" || part?.type === "input_text") {
+    return { type: "text", text: typeof part.text === "string" ? part.text : "" };
+  }
+  if (isMediaPart(part)) {
+    return { type: part.type, sha256: sha256(String(canonicalJsonValue(part))) };
+  }
+  return {
+    type: String(part?.type || "unknown"),
+    sha256: sha256(String(canonicalJsonValue(part ?? null))),
+  };
+}
+
 function normalizeMessageForPrefixKey(message) {
   const role = message.role;
-  const content = typeof message.content === "string" ? message.content : "";
+  const content = Array.isArray(message.content)
+    ? message.content.map(normalizeContentPartForPrefixKey)
+    : typeof message.content === "string"
+      ? message.content
+      : "";
   if (role === "tool") {
     return { role, tool_call_id: normalizeToolCallIdForPrefixKey(message.tool_call_id), content };
   }
@@ -111,7 +149,7 @@ function normalizeMessageForPrefixKey(message) {
       name: call.function.name,
       arguments: canonicalJsonValue(parseBoundedJson(call.function.arguments)),
     }));
-    const normalizedContent = calls.length && !content.trim() ? "" : content;
+    const normalizedContent = calls.length && typeof content === "string" && !content.trim() ? "" : content;
     return calls.length ? { role, content: normalizedContent, tool_calls: calls } : { role, content };
   }
   return { role, content };
@@ -158,11 +196,6 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   if (!Array.isArray(body.messages) || body.messages.length === 0) return makeIneligible("invalid_request");
   const seenNormalizedCallIds = new Map();
   for (const msg of body.messages) {
-    if (Array.isArray(msg?.content)) {
-      if (msg.content.some((part) => part?.type === "image_url" || part?.type === "input_image" || part?.type === "input_audio" || part?.type === "video_url" || part?.type === "file" || part?.type === "input_file")) {
-        return makeIneligible("media");
-      }
-    }
     if (msg?.role === "assistant" && Array.isArray(msg.tool_calls)) {
       for (const call of msg.tool_calls) {
         const rawId = call?.id;
@@ -175,7 +208,6 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
     }
   }
   const built = body[CANONICAL_BUILT] ?? null;
-  if (built?.images?.length > 0) return makeIneligible("media");
 
   let lastAssistantIdx = -1;
   for (let i = body.messages.length - 1; i >= 0; i--) {
@@ -210,42 +242,46 @@ export function buildContinuationPlan(body, { compiledPolicy } = {}) {
   let deltaPrompt = null;
   let deltaMessages = null;
 
-  if (lastAssistantIdx >= 0) {
-    const rawDelta = body.messages.slice(lastAssistantIdx + 1);
-    const deltaRolesSafe = rawDelta.length > 0 && rawDelta.every((m) => m.role === "user" || m.role === "tool");
-    if (deltaRolesSafe) {
-      const prevAssistant = body.messages[lastAssistantIdx];
-      const callIndexById = new Map();
-      (prevAssistant?.tool_calls ?? []).forEach((call, index) => {
-        if (call?.id) callIndexById.set(call.id, { index, name: call.function?.name ?? "" });
-      });
-      const renderedParts = [];
-      let hasToolResults = false;
-      for (const msg of rawDelta) {
-        const content = typeof msg.content === "string" ? msg.content : "";
-        if (msg.role === "user") {
-          renderedParts.push("[User]\n" + content);
-        } else {
-          hasToolResults = true;
-          const linked = callIndexById.get(msg.tool_call_id);
-          renderedParts.push(formatCallerToolResult({
-            toolCallId: msg.tool_call_id,
-            content,
-            ...(linked ? { callIndex: linked.index, name: linked.name } : {}),
-          }));
-        }
-      }
-      const tail = policy.enabled
-        ? buildToolTailReminder(policy, false)
-        : (hasToolResults ? "\n\n" + buildToolInstruction([], "none") : "");
-      deltaPrompt = renderedParts.join("\n\n") + tail;
-      if (Buffer.byteLength(deltaPrompt, "utf8") <= PROMPT_MAX_BYTES) {
-        canHit = true;
-        prefixHash = hashContinuationPrefix(policyHash, normalizedAll.slice(0, lastAssistantIdx + 1));
-        deltaMessages = [{ role: "user", content: deltaPrompt }];
+  const rawDelta = lastAssistantIdx >= 0 ? body.messages.slice(lastAssistantIdx + 1) : body.messages;
+  const deltaHasMedia = rawDelta.some(messageHasMedia);
+  const deltaRolesSafe = rawDelta.length > 0 && rawDelta.every((m) => m.role === "user" || m.role === "tool");
+
+  if (lastAssistantIdx >= 0 && deltaRolesSafe && !deltaHasMedia) {
+    const prevAssistant = body.messages[lastAssistantIdx];
+    const callIndexById = new Map();
+    (prevAssistant?.tool_calls ?? []).forEach((call, index) => {
+      if (call?.id) callIndexById.set(call.id, { index, name: call.function?.name ?? "" });
+    });
+    const renderedParts = [];
+    let hasToolResults = false;
+    for (const msg of rawDelta) {
+      const content = typeof msg.content === "string"
+        ? msg.content
+        : Array.isArray(msg.content)
+          ? msg.content.map((part) => ((part?.type === "text" || part?.type === "input_text") && typeof part.text === "string" ? part.text : "")).join("")
+          : "";
+      if (msg.role === "user") {
+        renderedParts.push("[User]\n" + content);
       } else {
-        deltaPrompt = null;
+        hasToolResults = true;
+        const linked = callIndexById.get(msg.tool_call_id);
+        renderedParts.push(formatCallerToolResult({
+          toolCallId: msg.tool_call_id,
+          content,
+          ...(linked ? { callIndex: linked.index, name: linked.name } : {}),
+        }));
       }
+    }
+    const tail = policy.enabled
+      ? buildToolTailReminder(policy, false)
+      : (hasToolResults ? "\n\n" + buildToolInstruction([], "none") : "");
+    deltaPrompt = renderedParts.join("\n\n") + tail;
+    if (Buffer.byteLength(deltaPrompt, "utf8") <= PROMPT_MAX_BYTES) {
+      canHit = true;
+      prefixHash = hashContinuationPrefix(policyHash, normalizedAll.slice(0, lastAssistantIdx + 1));
+      deltaMessages = [{ role: "user", content: deltaPrompt }];
+    } else {
+      deltaPrompt = null;
     }
   }
 

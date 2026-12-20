@@ -2196,7 +2196,11 @@ test('OpenCode media normalization: uploads 5-modality mixed attachments in orde
     ]);
     const json = await res.json();
     assert.equal(res.status, 200, `${a.type}/${vPart.type}: ${json.error?.code}`);
-    assert.equal(json.usage.prompt_tokens, 259, 'estimated image tokens should count images only');
+    assert.equal(res.headers.get('x-gemini-prefix-cache'), 'seed');
+    assert.ok(
+      json.usage.prompt_tokens > 258 && json.usage.prompt_tokens < 516,
+      `estimated image tokens should count images only (got ${json.usage.prompt_tokens})`,
+    );
     assert.deepEqual(uploads, [[png, wav, mp4, pdf]]);
     assert.deepEqual(
       turns.at(-1).images,

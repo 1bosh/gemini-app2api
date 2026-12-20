@@ -380,10 +380,10 @@ export class NativeDirectProvider {
       continuationRequest &&
       Array.isArray(context.wireMessages) &&
       context.wireMessages.length === 1 &&
-      !recoveryInstruction &&
-      images.length === 0
+      !recoveryInstruction
     ) {
       messages = context.wireMessages;
+      images = [];
     } else {
       messages = appendRecovery(messages);
     }
