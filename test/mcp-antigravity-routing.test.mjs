@@ -224,8 +224,17 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
   assert.deepEqual(enabled.structuredContent.antigravityRouting.modelIds, ['gemini-neon', 'gemini-helium', 'gemini-auto']);
   assert.equal(JSON.stringify(enabled).includes(gwSecret), false);
 
+  const lockedSwitch = await handlers.callTool('gemini_account_ui_action', { action: 'set_connection_mode', connection_mode: 'direct' }, app);
+  assert.equal(lockedSwitch.isError, true);
+  assert.match(lockedSwitch.content[0].text, /ANTIGRAVITY_ROUTING_ACTIVE/);
+  assert.equal(settingsStore.readState().connectionMode, 'gateway');
+
   // 4. Switching MCP back to Direct Mode STILL allows Disable & Restore
   settingsStore.setConnectionMode(CONNECTION_MODE_DIRECT);
+  const lockedSaveGw = await handlers.callTool('gemini_account_ui_action', { action: 'save_gateway_config', gateway_url: gw.url, test_connection: false }, app);
+  assert.equal(lockedSaveGw.isError, true);
+  assert.match(lockedSaveGw.content[0].text, /ANTIGRAVITY_ROUTING_ACTIVE/);
+  assert.equal(settingsStore.readState().connectionMode, CONNECTION_MODE_DIRECT);
   const directPoll = await handlers.callTool('gemini_account_ui_action', { action: 'poll' }, app);
   assert.equal(directPoll.structuredContent.antigravityRouting.enabled, true); assert.equal(directPoll.structuredContent.antigravityRouting.canEnable, false);
   const disabled = await handlers.callTool('gemini_account_ui_action', { action: 'disable_antigravity_routing', force: false }, app);
@@ -234,6 +243,9 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
   const restoredCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   assert.equal(Object.hasOwn(restoredCfg, 'gateway'), false); assert.equal(Object.hasOwn(restoredCfg, 'models'), false);
   assert.deepEqual(restoredCfg.plugins, { demo: true });
+  const unlockedSwitch = await handlers.callTool('gemini_account_ui_action', { action: 'set_connection_mode', connection_mode: CONNECTION_MODE_GATEWAY }, app);
+  assert.equal(unlockedSwitch.isError, undefined);
+  assert.equal(settingsStore.readState().connectionMode, CONNECTION_MODE_GATEWAY);
 
   // 5. Empty live pool fails closed without touching config.json
   settingsStore.setConnectionMode(CONNECTION_MODE_GATEWAY);

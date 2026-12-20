@@ -285,43 +285,36 @@ export const ACCOUNT_APP_CSS = `  :root {
   input[type="password"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .mode-bar {
     display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 12px;
+    border-radius: var(--radius);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    box-shadow: var(--card-shadow);
+  }
+  .mode-bar-row {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-    padding: 8px 11px;
-    border-radius: var(--radius);
-    background: var(--bg-card);
-    border: 1px solid var(--border);
   }
-  .mode-switch {
+  .mode-current {
     display: inline-flex;
     align-items: center;
-    border: 1px solid var(--border);
-    background: var(--bg-subtle);
-    border-radius: 8px;
-    padding: 2px;
-    gap: 2px;
+    gap: 8px;
+    min-width: 0;
   }
-  .mode-btn {
-    border: none;
-    background: transparent;
-    color: var(--fg-muted);
-    border-radius: 6px;
-    padding: 4px 10px;
+  .mode-active-pill {
     font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.35;
-    cursor: pointer;
   }
-  .mode-btn:hover:not(:disabled) {
-    color: var(--fg);
-    border-color: transparent;
-  }
-  .mode-btn[aria-pressed="true"] {
-    background: var(--bg);
-    color: var(--fg);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  .mode-lock-note {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+    line-height: 1.4;
   }
   .field-group {
     display: flex;

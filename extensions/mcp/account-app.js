@@ -1209,6 +1209,7 @@ ${ACCOUNT_APP_CSS}
 
   async function onSetConnectionMode(mode) {
     if (state.busy || (mode !== 'direct' && mode !== 'gateway') || state.connectionMode === mode) return;
+    if (state.antigravityRouting && state.antigravityRouting.supported && state.antigravityRouting.managedByPlugin) return;
     state.confirmLogoutSnapshot = null;
     state.confirmTermsSnapshot = null;
     state.confirmHistorySnapshot = null;
@@ -1807,28 +1808,32 @@ ${ACCOUNT_APP_CSS}
   }
 
   function renderConnectionModeBar(disabled) {
-    return el('div', { class: 'mode-bar', 'data-role': 'connection-mode-bar' },
-      el('span', { class: 'section-title' }, t('connectionModeLabel')),
-      el('div', { class: 'mode-switch', role: 'group', 'aria-label': t('connectionModeLabel'), 'data-role': 'connection-mode-switch' },
+    const isGateway = state.connectionMode === 'gateway';
+    const targetMode = isGateway ? 'direct' : 'gateway';
+    const agy = state.antigravityRouting;
+    const lockedByRouting = Boolean(agy && agy.supported && agy.managedByPlugin);
+    const btnDisabled = Boolean(disabled || lockedByRouting);
+    return el('div', { class: 'mode-bar' + (lockedByRouting ? ' locked' : ''), 'data-role': 'connection-mode-bar' },
+      el('div', { class: 'mode-bar-row' },
+        el('div', { class: 'mode-current' },
+          el('span', { class: 'section-title' }, t('connectionModeLabel')),
+          el('span', { class: 'pill info mode-active-pill', 'data-role': 'active-connection-mode' },
+            el('span', { class: 'dot' }),
+            isGateway ? t('modeGateway') : t('modeDirectOAuth'),
+          ),
+        ),
         el('button', {
           type: 'button',
-          class: 'mode-btn',
+          class: 'sm mode-switch-action',
           'data-role': 'mode-btn',
-          'data-mode': 'direct',
-          'aria-pressed': state.connectionMode === 'direct' ? 'true' : 'false',
-          disabled: Boolean(disabled),
-          onclick: () => onSetConnectionMode('direct'),
-        }, t('modeDirectOAuth')),
-        el('button', {
-          type: 'button',
-          class: 'mode-btn',
-          'data-role': 'mode-btn',
-          'data-mode': 'gateway',
-          'aria-pressed': state.connectionMode === 'gateway' ? 'true' : 'false',
-          disabled: Boolean(disabled),
-          onclick: () => onSetConnectionMode('gateway'),
-        }, t('modeGateway')),
+          'data-mode': targetMode,
+          disabled: btnDisabled,
+          onclick: () => onSetConnectionMode(targetMode),
+        }, isGateway ? t('modeSwitchToDirect') : t('modeSwitchToGateway')),
       ),
+      lockedByRouting
+        ? el('div', { class: 'mode-lock-note', 'data-role': 'connection-mode-locked-note' }, t('modeSwitchLockedByRouting'))
+        : null,
     );
   }
 

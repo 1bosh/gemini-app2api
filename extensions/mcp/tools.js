@@ -2938,9 +2938,31 @@ export function createMcpToolHandlers({
     if (action === 'set_memory') return await handleSetMemory(args, { signal });
     if (action === 'count_conversations') return await handleCountConversations({ signal });
     if (action === 'clear_all_conversations') return await handleClearAllConversations(args, { signal });
+    function checkAntigravityModeSwitchLock(currentState) {
+      const agy = antigravityRoutingSnapshot(currentState);
+      if (agy?.supported === true && agy.managedByPlugin === true) {
+        const msg = '[ANTIGRAVITY_ROUTING_ACTIVE] Antigravity Global Model Routing is currently active. Click Disable & Restore before switching connection mode.';
+        const structuredContent = buildAccountStructuredState({
+          errorMessage: msg,
+          includeLoginUrl: true,
+        });
+        structuredContent.antigravityRouting = agy;
+        return {
+          isError: true,
+          content: [{ type: 'text', text: msg }],
+          structuredContent,
+        };
+      }
+      return null;
+    }
     if (action === 'set_connection_mode') {
-      const beforeSig = enabledToolsSignature();
+      const currentState = settingsStore.readState();
       const mode = typeof args?.connection_mode === 'string' ? args.connection_mode.trim() : '';
+      if (mode && mode !== currentState.connectionMode) {
+        const locked = checkAntigravityModeSwitchLock(currentState);
+        if (locked) return locked;
+      }
+      const beforeSig = enabledToolsSignature();
       const next = settingsStore.setConnectionMode(mode);
       if (enabledToolsSignature() !== beforeSig) emitToolsChanged();
       let gatewayProbe;
@@ -2968,6 +2990,11 @@ export function createMcpToolHandlers({
       };
     }
     if (action === 'save_gateway_config') {
+      const currentState = settingsStore.readState();
+      if (currentState.connectionMode !== CONNECTION_MODE_GATEWAY) {
+        const locked = checkAntigravityModeSwitchLock(currentState);
+        if (locked) return locked;
+      }
       const beforeSig = enabledToolsSignature();
       const rawUrl = typeof args?.gateway_url === 'string' ? args.gateway_url : '';
       const rawKey = typeof args?.gateway_api_key === 'string' ? args.gateway_api_key : '';

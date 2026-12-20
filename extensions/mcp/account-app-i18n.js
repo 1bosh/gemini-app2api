@@ -483,6 +483,21 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': 'Gateway',
     'zh-CN': 'Gateway',
   }),
+  modeSwitchToGateway: Object.freeze({
+    en: 'Switch to Gateway',
+    'zh-HK': '切換至 Gateway',
+    'zh-CN': '切换至 Gateway',
+  }),
+  modeSwitchToDirect: Object.freeze({
+    en: 'Switch to Direct OAuth',
+    'zh-HK': '切換至直連 OAuth',
+    'zh-CN': '切换至直连 OAuth',
+  }),
+  modeSwitchLockedByRouting: Object.freeze({
+    en: 'Disable & Restore Antigravity Model Routing below before switching mode.',
+    'zh-HK': '請先於下方停用並還原 Antigravity 全局模型路由，再切換連線模式。',
+    'zh-CN': '请先在下方停用并恢复 Antigravity 全局模型路由，再切换连接模式。',
+  }),
   pillGatewayConnected: Object.freeze({
     en: 'Gateway connected',
     'zh-HK': 'Gateway 已連線',
