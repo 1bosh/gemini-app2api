@@ -660,102 +660,63 @@ export const ACCOUNT_APP_CSS = `  :root {
   .agy-stepper {
     display: flex;
     flex-direction: column;
-    gap: 7px;
-    padding: 10px 11px;
-    border-radius: 9px;
-    background: var(--bg);
-    border: 1px solid var(--border-subtle);
+    gap: 8px;
+    padding: 11px 12px;
+    border-radius: 10px;
+    background: var(--warn-bg);
+    border: 1.5px solid var(--warn-border);
+    border-left: 4px solid var(--warn-fg);
+    box-shadow: 0 2px 10px rgba(217, 119, 6, 0.12);
   }
   .agy-stepper.pending {
-    background: var(--warn-bg);
-    border: 1px solid var(--warn-border);
+    border-color: var(--warn-fg);
+    box-shadow: 0 4px 14px rgba(217, 119, 6, 0.2);
   }
-  .agy-steps-row {
+  .agy-stepper-head {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 7px;
-    font-size: 12px;
+    align-items: flex-start;
+    gap: 9px;
   }
-  .agy-step {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-weight: 600;
-  }
-  .agy-step-badge {
-    width: 19px;
-    height: 19px;
+  .agy-stepper-icon {
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
+    background: var(--warn-fg);
+    color: var(--warn-on-fg);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 700;
     flex-shrink: 0;
+    margin-top: 1px;
   }
-  .agy-step.done {
-    color: var(--fg-muted);
-  }
-  .agy-step.done .agy-step-badge {
-    background: var(--ok-bg);
-    color: var(--ok-fg);
-  }
-  .agy-step.action {
-    color: var(--warn-fg);
-  }
-  .agy-step.action .agy-step-badge {
-    background: var(--warn-fg);
-    color: var(--warn-on-fg);
-  }
-  .agy-step-arrow {
-    color: var(--fg-faint);
-    font-weight: 700;
-  }
-  .agy-stepper-note {
-    font-size: 11.5px;
-    color: var(--fg-muted);
-    line-height: 1.4;
-  }
-  .agy-stepper.pending .agy-stepper-note {
-    color: var(--warn-fg);
-  }
-  .agy-summary-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px;
-  }
-  .agy-spec-tile {
+  .agy-stepper-copy {
+    min-width: 0;
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 3px;
-    padding: 8px 10px;
-    border-radius: 9px;
-    background: var(--bg);
-    border: 1px solid var(--border-subtle);
-    min-width: 0;
   }
-  .agy-spec-tile.full {
-    grid-column: 1 / -1;
-  }
-  .agy-spec-label {
-    font-size: 10.5px;
-    font-weight: 650;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--fg-faint);
-  }
-  .agy-spec-val {
-    font-size: 12px;
-    font-weight: 600;
+  .agy-stepper-title {
+    font-size: 13px;
+    font-weight: 700;
     color: var(--fg);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.3;
   }
-  .agy-spec-val.mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  .agy-stepper-note {
     font-size: 11.5px;
+    color: var(--fg);
+    opacity: 0.88;
+    line-height: 1.4;
+  }
+  .agy-stepper-kbds {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--warn-border);
   }
   .agy-confirm-title {
     font-weight: 700;
@@ -771,19 +732,15 @@ export const ACCOUNT_APP_CSS = `  :root {
     font-size: 12px;
     line-height: 1.42;
   }
-  .agy-cli-box {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: 9px;
-    background: var(--bg);
-    border: 1px dashed var(--border);
-  }
-  .agy-cli-label {
-    font-size: 11px;
+  .agy-cli-details summary {
+    cursor: pointer;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--fg-muted);
+    user-select: none;
+  }
+  .agy-cli-details .agy-cli-cmd-row {
+    margin-top: 7px;
   }
   .agy-cli-cmd-row {
     display: flex;

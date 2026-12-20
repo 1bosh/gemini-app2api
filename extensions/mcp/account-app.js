@@ -225,6 +225,7 @@ ${ACCOUNT_APP_CSS}
       pendingCallbackFlowId: null,
       models: false,
       agyModels: false,
+      agyCli: false,
       terms: false,
       clearConversations: false,
     },
@@ -1435,6 +1436,7 @@ ${ACCOUNT_APP_CSS}
     const isGateway = state.connectionMode === 'gateway';
     const gw = state.gateway || {};
     const overrides = agy.overrides || {};
+    const isPendingRestart = state.antigravityPendingRestart !== null;
 
     let pillClass = 'muted';
     let pillText = t('agyRoutingPillDisabled');
@@ -1453,12 +1455,12 @@ ${ACCOUNT_APP_CSS}
     } else if (state.antigravityPendingRestart === 'disabled') {
       pillClass = 'warn';
       pillText = t('agyRoutingRestartBadge');
-    } else if ((state.antigravityPendingRestart === 'enabled' || state.antigravityPendingRestart === 'synced') && agy.enabled) {
+    } else if (isPendingRestart && agy.enabled) {
       pillClass = 'warn';
-      pillText = t('agyRoutingPillConfigured');
+      pillText = t('agyRoutingPillEnabled');
     } else if (agy.enabled && agy.managedByPlugin) {
       pillClass = 'ok';
-      pillText = t('agyRoutingPillConfigured');
+      pillText = t('agyRoutingPillEnabled');
     } else if (agy.enabled) {
       pillClass = 'info';
       pillText = t('agyRoutingPillEnabled');
@@ -1491,31 +1493,36 @@ ${ACCOUNT_APP_CSS}
       alerts.push(el('div', { class: 'history-notice', 'data-role': 'agy-drift-banner' }, t('agyRoutingDriftBanner')));
     }
 
-    const specTiles = [];
-    if ((agy.enabled || agy.managedByPlugin) && !agy.configCorrupt) {
-      if (agy.configuredUrl) {
-        specTiles.push(
-          el('div', { class: 'agy-spec-tile full' },
-            el('div', { class: 'agy-spec-label' }, t('agyRoutingTargetLabel')),
-            el('div', { class: 'agy-spec-val mono', title: String(agy.configuredUrl) }, String(agy.configuredUrl)),
+    const restartCardTitle = state.antigravityPendingRestart === 'disabled'
+      ? t('agyRoutingRestartDisabledTitle')
+      : state.antigravityPendingRestart === 'enabled'
+        ? t('agyRoutingRestartEnabledTitle')
+        : state.antigravityPendingRestart === 'synced'
+          ? t('agyRoutingRestartSyncedTitle')
+          : t('agyRoutingRestartCardTitle');
+    const restartStepper = ((agy.enabled && !agy.configCorrupt) || isPendingRestart)
+      ? el('div', {
+          class: 'agy-stepper' + (isPendingRestart ? ' pending' : ''),
+          role: 'alert',
+          'data-role': 'agy-restart-stepper',
+        },
+          el('div', { class: 'agy-stepper-head' },
+            el('span', { class: 'agy-stepper-icon', 'aria-hidden': 'true' }, '↻'),
+            el('div', { class: 'agy-stepper-copy' },
+              el('div', { class: 'agy-restart-badge' },
+                el('span', { class: 'agy-pulse-dot', 'aria-hidden': 'true' }),
+                t('agyRoutingRestartBadge'),
+              ),
+              el('div', { class: 'agy-stepper-title' }, restartCardTitle),
+              el('div', { class: 'agy-stepper-note' }, t('agyRoutingRestartHint')),
+            ),
           ),
-        );
-      }
-      if (agy.defaultModelId) {
-        specTiles.push(
-          el('div', { class: 'agy-spec-tile' },
-            el('div', { class: 'agy-spec-label' }, t('agyRoutingDefaultModelLabel')),
-            el('div', { class: 'agy-spec-val mono' }, String(agy.defaultModelId)),
+          el('div', { class: 'agy-stepper-kbds' },
+            el('span', { class: 'agy-kbd-item' }, el('kbd', { class: 'kbd' }, '⌘Q'), t('agyRoutingKbdMac')),
+            el('span', { class: 'agy-kbd-item' }, el('kbd', { class: 'kbd' }, 'Alt+F4'), t('agyRoutingKbdWin')),
           ),
-        );
-      }
-      specTiles.push(
-        el('div', { class: 'agy-spec-tile' },
-          el('div', { class: 'agy-spec-label' }, t('agyRoutingProtocolLabel')),
-          el('div', { class: 'agy-spec-val' }, t('agyRoutingProtocolValue')),
-        ),
-      );
-    }
+        )
+      : null;
 
     const routedModelsSection = Array.isArray(agy.modelIds) && agy.modelIds.length > 0 && !agy.configCorrupt
       ? el('details', {
@@ -1636,7 +1643,7 @@ ${ACCOUNT_APP_CSS}
         actionButtons.push(
           el('button', {
             type: 'button',
-            class: 'danger sm',
+            class: 'sm',
             'data-role': 'antigravity-disable-btn',
             disabled: state.busy,
             onclick: () => onDisableAntigravityRouting(false),
@@ -1654,44 +1661,29 @@ ${ACCOUNT_APP_CSS}
         );
       }
     }
-    actionButtons.push(
-      el('button', {
-        type: 'button',
-        class: 'sm',
-        'data-role': 'antigravity-refresh-btn',
-        disabled: state.busy,
-        onclick: onRefreshAntigravityRouting,
-      }, t('refresh')),
-    );
-
-    const isPendingRestart = state.antigravityPendingRestart !== null;
-    const step1Label = state.antigravityPendingRestart === 'disabled'
-      ? t('agyRoutingStepRestored')
-      : t('agyRoutingStepWritten');
-    const restartStepper = ((agy.enabled && !agy.configCorrupt) || isPendingRestart)
-      ? el('div', {
-          class: 'agy-stepper' + (isPendingRestart ? ' pending' : ''),
-          'data-role': 'agy-restart-stepper',
-        },
-          el('div', { class: 'agy-steps-row' },
-            el('span', { class: 'agy-step done' },
-              el('span', { class: 'agy-step-badge', 'aria-hidden': 'true' }, '✓'),
-              step1Label,
-            ),
-            el('span', { class: 'agy-step-arrow', 'aria-hidden': 'true' }, '→'),
-            el('span', { class: 'agy-step action' },
-              el('span', { class: 'agy-step-badge', 'aria-hidden': 'true' }, '↻'),
-              t('agyRoutingStepRestart'),
-              el('kbd', { class: 'kbd' }, '⌘Q'),
-            ),
-          ),
-          el('div', { class: 'agy-stepper-note' }, t('agyRoutingRestartHint')),
-        )
-      : null;
+    if (agy.configCorrupt || agy.ownershipCorrupt || agy.ownershipMismatch || agy.unmanagedConflict || agy.externallyModified) {
+      actionButtons.push(
+        el('button', {
+          type: 'button',
+          class: 'sm',
+          'data-role': 'antigravity-refresh-btn',
+          disabled: state.busy,
+          onclick: onRefreshAntigravityRouting,
+        }, t('refresh')),
+      );
+    }
 
     const cliRecoveryRow = (agy.enabled || agy.managedByPlugin || agy.externallyModified || agy.unmanagedConflict)
-      ? el('div', { class: 'agy-cli-box', 'data-role': 'agy-cli-tip' },
-          el('div', { class: 'agy-cli-label' }, t('agyRoutingCliTip')),
+      ? el('details', {
+          class: 'agy-cli-details',
+          'data-role': 'agy-cli-tip',
+          ...(state.openDetails.agyCli ? { open: true } : {}),
+          ontoggle: (e) => {
+            state.openDetails.agyCli = Boolean(e.target && e.target.open);
+            reportSize();
+          },
+        },
+          el('summary', null, t('agyRoutingCliTip')),
           el('div', { class: 'agy-cli-cmd-row' },
             el('code', { class: 'agy-cli-code' }, 'npx -y mcp-gemini-app antigravity-routing disable'),
             el('button', {
@@ -1717,12 +1709,11 @@ ${ACCOUNT_APP_CSS}
       ),
       el('div', { class: 'subtitle' }, t('agyRoutingIntro')),
       ...alerts,
-      specTiles.length ? el('div', { class: 'agy-summary-grid' }, ...specTiles) : null,
-      routedModelsSection,
       restartStepper,
       preEnableHint,
       confirmBlock,
-      el('div', { class: 'btn-row' }, ...actionButtons),
+      actionButtons.length ? el('div', { class: 'btn-row' }, ...actionButtons) : null,
+      routedModelsSection,
       cliRecoveryRow,
     );
   }

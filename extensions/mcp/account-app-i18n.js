@@ -809,9 +809,9 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': 'Antigravity 全局模型路由',
   }),
   agyRoutingIntro: Object.freeze({
-    en: 'Officially configure ~/.gemini/config/config.json (OpenAI wire protocol, zero MITM) so all Antigravity conversations use this Gateway.',
-    'zh-HK': '透過官方 ~/.gemini/config/config.json（OpenAI 協議、無需 MITM）讓所有 Antigravity 對話使用此 Gateway。',
-    'zh-CN': '通过官方 ~/.gemini/config/config.json（OpenAI 协议、无需 MITM）让所有 Antigravity 对话使用此 Gateway。',
+    en: 'Route all Antigravity conversations through this Gateway via ~/.gemini/config/config.json.',
+    'zh-HK': '透過 ~/.gemini/config/config.json 讓所有 Antigravity 對話使用此 Gateway。',
+    'zh-CN': '通过 ~/.gemini/config/config.json 让所有 Antigravity 对话使用此 Gateway。',
   }),
   agyRoutingDirectHint: Object.freeze({
     en: 'Switch to Gateway Mode above and save a running gemini-app2api Gateway URL + API key to enable global Antigravity model routing.',
@@ -964,9 +964,9 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': '确认强制恢复',
   }),
   agyRoutingCliTip: Object.freeze({
-    en: 'Emergency CLI restore (works without LLM or Gateway):',
-    'zh-HK': '離線 CLI 緊急還原（無需 LLM 或 Gateway 運行）：',
-    'zh-CN': '离线 CLI 紧急恢复（无需 LLM 或 Gateway 运行）：',
+    en: 'Emergency CLI restore (works offline)',
+    'zh-HK': '離線 CLI 緊急還原',
+    'zh-CN': '离线 CLI 紧急恢复',
   }),
   agyRoutingRestartBadge: Object.freeze({
     en: 'Restart required',
@@ -1003,6 +1003,11 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '稍後再重啟',
     'zh-CN': '稍后再重启',
   }),
+  agyRoutingRestartCardTitle: Object.freeze({
+    en: 'Restart Antigravity to apply changes',
+    'zh-HK': '請重新啟動 Antigravity 以套用變更',
+    'zh-CN': '请重启 Antigravity 以应用更改',
+  }),
   agyRoutingStepWritten: Object.freeze({
     en: 'config.json updated',
     'zh-HK': '已更新 config.json',
@@ -1024,9 +1029,9 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-CN': '通信协议',
   }),
   agyRoutingProtocolValue: Object.freeze({
-    en: 'OpenAI · Zero MITM',
-    'zh-HK': 'OpenAI · 無需 MITM',
-    'zh-CN': 'OpenAI · 无需 MITM',
+    en: 'OpenAI-compatible',
+    'zh-HK': 'OpenAI 相容協議',
+    'zh-CN': 'OpenAI 兼容协议',
   }),
   agyRoutingConfirmTitle: Object.freeze({
     en: 'Review before enabling global routing',
