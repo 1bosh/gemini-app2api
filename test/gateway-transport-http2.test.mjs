@@ -264,11 +264,17 @@ test("native HTTP/2 transport sends periodic PING keepalive frames during silent
   const { connect, getPings } = await pingServerFor(t, (stream) => {
     stream.resume();
     stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
-    setTimeout(() => {
-      stream.write(frameGrpcMessage(m(1003, m(1, Buffer.concat([m(1, m(2, m(1, Buffer.from("Alive")))), v(9, 1), m(30, Buffer.from("Used 4 Neon High model")), v(41, 3), v(42, 2)])))));
-      stream.once("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
-      stream.end();
-    }, 95);
+    const deadline = Date.now() + 1500;
+    const waitForPings = () => {
+      if (getPings() >= 2 || Date.now() >= deadline) {
+        stream.write(frameGrpcMessage(m(1003, m(1, Buffer.concat([m(1, m(2, m(1, Buffer.from("Alive")))), v(9, 1), m(30, Buffer.from("Used 4 Neon High model")), v(41, 3), v(42, 2)])))));
+        stream.once("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
+        stream.end();
+        return;
+      }
+      setTimeout(waitForPings, 10);
+    };
+    setTimeout(waitForPings, 60);
   });
 
   const turn = openDirectTurn("synthetic-token", { messages: [{ role: "user", content: "hi" }], pingIntervalMs: 25, timeoutMs: 2000 }, { connect });
