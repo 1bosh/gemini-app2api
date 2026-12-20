@@ -149,15 +149,18 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
   let hasTerminalVideoEvidence = false;
 
   for (const model of fields) {
-    if (model.number !== 1 || model.wire !== 2) continue;
+    if (model.number !== 1) continue;
+    if (model.wire !== 2) { malformed = true; continue; }
     const modelParsed = parseMessageStrict(model.payload);
     if (modelParsed.malformed) { malformed = true; continue; }
     for (const treeField of modelParsed.fields) {
-      if (treeField.number !== 5 || treeField.wire !== 2) continue;
+      if (treeField.number !== 5) continue;
+      if (treeField.wire !== 2) { malformed = true; continue; }
       const treeParsed = parseMessageStrict(treeField.payload);
       if (treeParsed.malformed) { malformed = true; continue; }
       for (const nodeField of treeParsed.fields) {
-        if (nodeField.number !== 1 || nodeField.wire !== 2) continue;
+        if (nodeField.number !== 1) continue;
+        if (nodeField.wire !== 2) { malformed = true; continue; }
         const nodeParsed = parseMessageStrict(nodeField.payload);
         if (nodeParsed.malformed) { malformed = true; continue; }
         for (const blockField of nodeParsed.fields) {

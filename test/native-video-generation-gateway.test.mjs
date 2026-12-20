@@ -102,6 +102,7 @@ test('Gateway POST /v1/videos/generations, POST /mcp gemini_generate_video, and 
 test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block failover replay and mixed Free/Paid pool routing skips Free and prefers Plus', async (t) => {
   const mp4 = makeValidMp4Bytes();
   let mode = 'happy';
+  let pollCalls = 0;
   const openedTokens = [];
   const { postJson } = await setupMediaGateway(t, {
     prefix: 'gw-video-p1-',
@@ -112,6 +113,13 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
       { id: 'acc-plus-2', enabled: true, status: 'ready', subscription: { source: 'official', provider: 'google-robin', rpc: 'GetUserStatus', status: 'ok', nativeTier: 4, tier: 'plus' } },
     ],
     videoPollIntervalMs: 1,
+    pollVideoTurn: async () => {
+      pollCalls++;
+      if (mode === 'poll2_quota_stays_committed' && pollCalls === 1) {
+        return decodeConversationTurnVideosDetailed(makeGetConversationTurnPayload({ mode: 'pending' }));
+      }
+      return decodeConversationTurnVideosDetailed(makeGetConversationTurnPayload({ mode: 'error', errorType: 5, errorMessage: 'Daily Veo limit reached' }));
+    },
     openTurn: (tok) => {
       openedTokens.push(tok);
       if (mode === 'ids_then_unavailable') {
@@ -153,6 +161,27 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
         const quotaFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([m(2, Buffer.concat([m(1, Buffer.from('c_bad_q')), m(2, Buffer.from('r_bad_q'))])), m(8, quotaToolInner), v(9, 1)])))]);
         return makeFakeTurn([badTreeFrame, quotaFrame]);
       }
+      if (mode === 'bad_model_wire_then_quota' && openedTokens.length === 1) {
+        const quotaToolInner = m(2, Buffer.concat([m(1, Buffer.from('video_generation')), v(3, 4), m(4, m(2, m(9, v(1, 1))))]));
+        const badWireFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([v(1, 99), m(2, Buffer.concat([m(1, Buffer.from('c_wire_q')), m(2, Buffer.from('r_wire_q'))])), m(8, quotaToolInner), v(9, 1)])))]);
+        return makeFakeTurn([badWireFrame]);
+      }
+      if (mode === 'poll1_quota_failover_once' && openedTokens.length === 1) {
+        return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'pending', convId: 'c_p1_q', reqId: 'r_p1_q' })]);
+      }
+      if (mode === 'malformed_pending_then_poll1_quota' && openedTokens.length === 1) {
+        const badFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([v(1, 99), m(2, Buffer.concat([m(1, Buffer.from('c_mp_q')), m(2, Buffer.from('r_mp_q'))]))])))]);
+        return makeFakeTurn([badFrame, makeVideoProcessQueryFrame({ mode: 'pending', convId: 'c_mp_q', reqId: 'r_mp_q' })]);
+      }
+      if (mode === 'available_pending_then_poll1_quota' && openedTokens.length === 1) {
+        return makeFakeTurn([
+          makeVideoProcessQueryFrame({ mode: 'available', convId: 'c_ap_q', reqId: 'r_ap_q' }),
+          makeVideoProcessQueryFrame({ mode: 'pending', convId: 'c_ap_q', reqId: 'r_ap_q' }),
+        ]);
+      }
+      if (mode === 'poll2_quota_stays_committed' && openedTokens.length === 1) {
+        return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'pending', convId: 'c_p2_q', reqId: 'r_p2_q' })]);
+      }
       return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'available' })]);
     },
     downloadGeneratedVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'video.mp4' }),
@@ -177,16 +206,22 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
     assert.equal(openedTokens.length, 1);
   }
 
-  // Clean Phase-1 OUT_OF_QUOTA (ToolReport, field-38, or transient video_pending -> OUT_OF_QUOTA) fails over to next paid account;
-  // malformed or completed-video earlier frame + OUT_OF_QUOTA stays committed (no replay)
+  // Clean Phase-1/Poll-1 OUT_OF_QUOTA fails over to next paid account;
+  // malformed, bad wire type, completed-video, or Poll-2+ OUT_OF_QUOTA stays committed (no replay)
   for (const [mName, expectStatus, expectAttempts] of [
     ['quota_failover_once', 200, 2],
     ['field38_quota_failover_once', 200, 2],
     ['pending_then_quota_failover_once', 200, 2],
+    ['poll1_quota_failover_once', 200, 2],
     ['available_then_quota_stays_committed', 429, 1],
     ['malformed_then_quota', 429, 1],
+    ['bad_model_wire_then_quota', 429, 1],
+    ['malformed_pending_then_poll1_quota', 429, 1],
+    ['available_pending_then_poll1_quota', 429, 1],
+    ['poll2_quota_stays_committed', 429, 1],
   ]) {
     openedTokens.length = 0;
+    pollCalls = 0;
     mode = mName;
     const r = await postJson('/v1/videos/generations', { prompt: `Failover check ${mName}` });
     assert.equal(r.status, expectStatus);

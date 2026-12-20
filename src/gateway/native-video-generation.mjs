@@ -989,6 +989,8 @@ export async function startNativeVideoGeneration(
     responseId,
     videos: blockState.kind === 'available' ? blockState.videos : [],
     pending: blockState.kind === 'pending' ? blockState.pending : [],
+    hadMalformedFrame,
+    sawTerminalVideoEvidence,
   };
 }
 
@@ -1098,6 +1100,8 @@ export async function runNativeVideoGeneration(
       }
       const clientInstanceId = crypto.randomUUID();
       let consecutiveTransient = 0;
+      let pollAttempts = 0;
+      let quotaFailoverBlocked = Boolean(started.hadMalformedFrame || started.sawTerminalVideoEvidence);
       const effectivePollInterval = Math.max(0, Number.isFinite(pollIntervalMs) ? Math.floor(pollIntervalMs) : DEFAULT_VIDEO_POLL_INTERVAL_MS);
       let skipNextSleep = false;
 
@@ -1127,6 +1131,7 @@ export async function runNativeVideoGeneration(
         }
 
         let polled;
+        pollAttempts++;
         try {
           polled = await pollTurn(
             activeToken,
@@ -1180,11 +1185,14 @@ export async function runNativeVideoGeneration(
         if (polled.attribution) attribution = polled.attribution;
         if (polled.modelDisplayName) modelDisplayName = polled.modelDisplayName;
 
+        if (polled.malformed || polled.hasTerminalVideoEvidence) {
+          quotaFailoverBlocked = true;
+        }
         blockState = applyVideoBlockState(blockState, polled, targetFormat);
         if (blockState.kind === 'error') {
           const isUnburnedPollQuota =
-            !polled.malformed &&
-            !polled.hasTerminalVideoEvidence &&
+            pollAttempts === 1 &&
+            !quotaFailoverBlocked &&
             blockState.error?.errorName === 'OUT_OF_QUOTA';
           throwVideoBlockError(blockState.error, { committed: !isUnburnedPollQuota });
         }
