@@ -1,7 +1,9 @@
 // Reviewed product test entrypoints. Deliberately no wildcard discovery.
 // Additions require reviewing imports/fixtures/side effects before listing here.
 export const productTests = Object.freeze([
-  'test/gateway-automatic-recovery.test.mjs',
+  'test/gateway-automatic-recovery-core.test.mjs',
+  'test/gateway-automatic-recovery-limits.test.mjs',
+  'test/gateway-automatic-recovery-streaming.test.mjs',
   'test/gateway-caller-tools.test.mjs',
   'test/gateway-caller-workflow.test.mjs',
   'test/gateway-cli-login.test.mjs',
@@ -25,10 +27,13 @@ export const productTests = Object.freeze([
   'test/gateway-internal-service.test.mjs',
   'test/gateway-limits.test.mjs',
   'test/gateway-live-runner.test.mjs',
-  'test/gateway-long-context-adversarial.test.mjs',
+  'test/gateway-long-context-limits.test.mjs',
+  'test/gateway-long-context-streaming.test.mjs',
   'test/gateway-mcp-http.test.mjs',
   'test/gateway-native-diagnostic.test.mjs',
-  'test/gateway-native-search-api.test.mjs',
+  'test/gateway-native-search-chat.test.mjs',
+  'test/gateway-native-search-guards.test.mjs',
+  'test/gateway-native-search-responses.test.mjs',
   'test/gateway-native-search-diagnostic.test.mjs',
   'test/gateway-native-search-metadata.test.mjs',
   'test/gateway-native-search-snapshots.test.mjs',

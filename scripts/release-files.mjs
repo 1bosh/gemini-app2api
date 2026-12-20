@@ -15,6 +15,7 @@ export const releaseWalkDirs = [
   "extensions/opencode",
   "extensions/cli",
   "test/browser",
+  "test/helpers",
   "test/sdk",
   "examples",
 ];
