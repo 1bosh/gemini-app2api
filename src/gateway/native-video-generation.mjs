@@ -887,15 +887,7 @@ export async function startNativeVideoGeneration(
         // 4. Decode VideoGenerationBlock (field 38) / GIF ImageGenerationBlock (field 21) and update monotonic state.
         const detailed = decodeGeneratedVideosDetailed(fields);
         if (detailed.malformed) hadMalformedFrame = true;
-        const hasNonQuotaError = detailed.errors.some((e) => e?.errorName !== 'OUT_OF_QUOTA');
-        if (
-          detailed.sawVideoBlock ||
-          detailed.hasGeneratedVideoEvidence ||
-          detailed.videos.length > 0 ||
-          detailed.gifs.length > 0 ||
-          detailed.pending.length > 0 ||
-          hasNonQuotaError
-        ) {
+        if (detailed.hasCommittedVideoEvidence || detailed.malformed) {
           sawVideoEvidence = true;
           markCommitted();
         }
@@ -944,7 +936,7 @@ export async function startNativeVideoGeneration(
   }
 
   if (blockState.kind === 'error') {
-    const isPreCommitQuotaRefusal = blockState.error?.errorName === 'OUT_OF_QUOTA' && !sawVideoEvidence;
+    const isPreCommitQuotaRefusal = !hadMalformedFrame && !sawVideoEvidence && blockState.error?.errorName === 'OUT_OF_QUOTA';
     if (!isPreCommitQuotaRefusal && sawTurnIds) markCommitted();
     try {
       throwVideoBlockError(blockState.error, { committed: !isPreCommitQuotaRefusal });

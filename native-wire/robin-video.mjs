@@ -145,6 +145,7 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
   let malformed = false;
   let sawVideoBlock = false;
   let hasGeneratedVideoEvidence = false;
+  let hasCommittedVideoEvidence = false;
 
   for (const model of fields) {
     if (model.number !== 1 || model.wire !== 2) continue;
@@ -203,6 +204,7 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
               if (!isGifArtifact) continue;
               sawVideoBlock = true;
               hasGeneratedVideoEvidence = true;
+              hasCommittedVideoEvidence = true;
               const gifUrl = downloadRes.value || att8UrlRes.value || att1324UrlRes.value || previewRes.value;
               if (!gifUrl || seenGifUrls.has(gifUrl)) continue;
               seenGifUrls.add(gifUrl);
@@ -221,16 +223,19 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
           }
           if (blockField.number !== 38) continue;
           sawVideoBlock = true;
-          if (blockField.wire !== 2) { malformed = true; continue; }
+          if (blockField.wire !== 2) { malformed = true; hasCommittedVideoEvidence = true; continue; }
           const blockParsed = parseMessageStrict(blockField.payload);
-          if (blockParsed.malformed) { malformed = true; continue; }
+          if (blockParsed.malformed) { malformed = true; hasCommittedVideoEvidence = true; continue; }
+          let sawRecognizedStateInBlock = false;
           for (const vidField of blockParsed.fields) {
             if (vidField.number !== 1) continue;
-            if (vidField.wire !== 2) { malformed = true; continue; }
+            if (vidField.wire !== 2) { malformed = true; hasCommittedVideoEvidence = true; continue; }
             const vidParsed = parseMessageStrict(vidField.payload);
-            if (vidParsed.malformed) { malformed = true; continue; }
+            if (vidParsed.malformed) { malformed = true; hasCommittedVideoEvidence = true; continue; }
             for (const stateField of vidParsed.fields) {
               if (stateField.number === 1) {
+                sawRecognizedStateInBlock = true;
+                hasCommittedVideoEvidence = true;
                 if (stateField.wire !== 2) { malformed = true; continue; }
                 const availParsed = parseMessageStrict(stateField.payload);
                 if (availParsed.malformed) { malformed = true; continue; }
@@ -303,6 +308,8 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
                   ...(Number.isSafeInteger(veoMode) && veoMode > 0 ? { veoMode } : {}),
                 });
               } else if (stateField.number === 2) {
+                sawRecognizedStateInBlock = true;
+                hasCommittedVideoEvidence = true;
                 if (stateField.wire !== 2) { malformed = true; continue; }
                 hasGeneratedVideoEvidence = true;
                 const pendParsed = parseMessageStrict(stateField.payload);
@@ -315,25 +322,35 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
                   pending.push({ statusMessage: msgRes.value || null });
                 }
               } else if (stateField.number === 3) {
-                if (stateField.wire !== 2) { malformed = true; continue; }
+                sawRecognizedStateInBlock = true;
+                if (stateField.wire !== 2) { malformed = true; hasCommittedVideoEvidence = true; continue; }
                 hasGeneratedVideoEvidence = true;
                 const errParsed = parseMessageStrict(stateField.payload);
                 if (errParsed.malformed) {
                   malformed = true;
+                  hasCommittedVideoEvidence = true;
                   errors.push({ errorType: 0, errorName: 'UNSPECIFIED', userMessage: null });
                 } else {
                   const errorType = optionalScalar(errParsed.fields, 1) ?? 0;
                   const msgRes = optionalStringStrict(errParsed.fields, 2);
-                  if (msgRes.malformed) malformed = true;
+                  if (msgRes.malformed) {
+                    malformed = true;
+                    hasCommittedVideoEvidence = true;
+                  }
+                  const errorName = VIDEO_ERROR_TYPES[errorType] || 'UNSPECIFIED';
+                  if (errorName !== 'OUT_OF_QUOTA') hasCommittedVideoEvidence = true;
                   errors.push({
                     errorType,
-                    errorName: VIDEO_ERROR_TYPES[errorType] || 'UNSPECIFIED',
+                    errorName,
                     userMessage: msgRes.value || null,
                   });
                 }
+              } else {
+                hasCommittedVideoEvidence = true;
               }
             }
           }
+          if (!sawRecognizedStateInBlock) hasCommittedVideoEvidence = true;
         }
       }
     }
@@ -347,7 +364,7 @@ export function decodeGeneratedVideosDetailed(fields, { saved = false } = {}) {
     });
   }
 
-  return { videos, gifs, pending, errors, malformed, sawVideoBlock, hasGeneratedVideoEvidence };
+  return { videos, gifs, pending, errors, malformed, sawVideoBlock, hasGeneratedVideoEvidence, hasCommittedVideoEvidence };
 }
 
 /** Decode ClientGetConversationTurnResponse (field 1 = ConversationTurn -> field 4 = response)

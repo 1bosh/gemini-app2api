@@ -132,6 +132,15 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
         ]);
         return makeFakeTurn([quotaFrame]);
       }
+      if (mode === 'field38_quota_failover_once' && openedTokens.length === 1) {
+        return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'error', errorType: 5, errorMessage: 'Daily Veo limit reached' })]);
+      }
+      if (mode === 'malformed_then_quota' && openedTokens.length === 1) {
+        const quotaToolInner = m(2, Buffer.concat([m(1, Buffer.from('video_generation')), v(3, 4), m(4, m(2, m(9, v(1, 1))))]));
+        const badTreeFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([m(1, Buffer.from([0x2a, 0xff, 0xff])), m(2, Buffer.concat([m(1, Buffer.from('c_bad_q')), m(2, Buffer.from('r_bad_q'))])), v(9, 1)])))]);
+        const quotaFrame = Buffer.concat([v(1, 1), m(1003, m(1, Buffer.concat([m(2, Buffer.concat([m(1, Buffer.from('c_bad_q')), m(2, Buffer.from('r_bad_q'))])), m(8, quotaToolInner), v(9, 1)])))]);
+        return makeFakeTurn([badTreeFrame, quotaFrame]);
+      }
       return makeFakeTurn([makeVideoProcessQueryFrame({ mode: 'available' })]);
     },
     downloadGeneratedVideo: async () => ({ data: mp4, mimeType: 'video/mp4', filename: 'video.mp4' }),
@@ -156,12 +165,19 @@ test('Review P1 Gateway regressions: early turn IDs / malformed field 38 block f
     assert.equal(openedTokens.length, 1);
   }
 
-  // Clean Phase-1 structured ToolReport OUT_OF_QUOTA on Plus fails over to next paid account (no video burned)
-  openedTokens.length = 0;
-  mode = 'quota_failover_once';
-  const rQuotaFailover = await postJson('/v1/videos/generations', { prompt: 'Failover on Veo daily limit' });
-  assert.equal(rQuotaFailover.status, 200);
-  assert.equal(openedTokens.length, 2);
+  // Clean Phase-1 OUT_OF_QUOTA (ToolReport or field-38) fails over to next paid account;
+  // malformed earlier frame + OUT_OF_QUOTA stays committed (no replay)
+  for (const [mName, expectStatus, expectAttempts] of [
+    ['quota_failover_once', 200, 2],
+    ['field38_quota_failover_once', 200, 2],
+    ['malformed_then_quota', 429, 1],
+  ]) {
+    openedTokens.length = 0;
+    mode = mName;
+    const r = await postJson('/v1/videos/generations', { prompt: `Failover check ${mName}` });
+    assert.equal(r.status, expectStatus);
+    assert.equal(openedTokens.length, expectAttempts);
+  }
 });
 
 test('Gateway Veo Image-to-Video (I2V / R2V) and animated GIF generation on HTTP + /mcp', async (t) => {
