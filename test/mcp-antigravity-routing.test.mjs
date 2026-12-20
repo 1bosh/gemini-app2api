@@ -278,6 +278,14 @@ test('MCP Antigravity routing UI actions, Direct-mode restore, CLI recovery, and
     }
     assert.ok(html.includes(ACCOUNT_APP_I18N[key].en), `Missing ${key} in rendered HTML`);
   }
+  for (const [key, entry] of Object.entries(ACCOUNT_APP_I18N)) {
+    if (typeof entry['zh-HK'] === 'string') {
+      assert.doesNotMatch(entry['zh-HK'], /[嘅唔喺啲咗佢畀俾嚟咩冇]/, `Colloquial Cantonese in ${key}.zh-HK`);
+    }
+  }
+  for (const snippet of ['.pill.err', 'agy-top-restart-callout', 'agy-restart-stepper', 'agy-cli-copy-btn', 'agy-summary-grid']) {
+    assert.ok(html.includes(snippet), `Missing ${snippet} in rendered HTML`);
+  }
 });
 
 test('Antigravity routing P0/P1/P2 hardening regression suite', async (t) => {

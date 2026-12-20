@@ -968,6 +968,111 @@ export const ACCOUNT_APP_I18N = Object.freeze({
     'zh-HK': '離線 CLI 緊急還原（無需 LLM 或 Gateway 運行）：',
     'zh-CN': '离线 CLI 紧急恢复（无需 LLM 或 Gateway 运行）：',
   }),
+  agyRoutingRestartBadge: Object.freeze({
+    en: 'Restart required',
+    'zh-HK': '需要重新啟動',
+    'zh-CN': '需要重启',
+  }),
+  agyRoutingRestartEnabledTitle: Object.freeze({
+    en: 'Routing saved — Restart Antigravity now',
+    'zh-HK': '已寫入路由設定 — 請立即重新啟動 Antigravity',
+    'zh-CN': '已写入路由配置 — 请立即重启 Antigravity',
+  }),
+  agyRoutingRestartSyncedTitle: Object.freeze({
+    en: 'Models synced — Restart Antigravity to reload',
+    'zh-HK': '已同步模型設定 — 請重新啟動 Antigravity 以載入',
+    'zh-CN': '已同步模型配置 — 请重启 Antigravity 以加载',
+  }),
+  agyRoutingRestartDisabledTitle: Object.freeze({
+    en: 'Config restored — Restart Antigravity to switch back',
+    'zh-HK': '已還原原始設定 — 請重新啟動 Antigravity 以切回內建模型',
+    'zh-CN': '已恢复原始配置 — 请重启 Antigravity 以切回内置模型',
+  }),
+  agyRoutingRestartActionDesc: Object.freeze({
+    en: 'Antigravity only reads ~/.gemini/config/config.json on startup. Fully quit and reopen Antigravity so your changes take effect.',
+    'zh-HK': 'Antigravity 僅於啟動時讀取 ~/.gemini/config/config.json。請完整結束並重新開啟 Antigravity，變更才會生效。',
+    'zh-CN': 'Antigravity 仅在启动时读取 ~/.gemini/config/config.json。请完整退出并重新打开 Antigravity，更改才会生效。',
+  }),
+  agyRoutingRestartManualNote: Object.freeze({
+    en: 'Plugins cannot auto-restart Antigravity — quit completely, then reopen.',
+    'zh-HK': '插件無法自動重啟 Antigravity，請手動完整結束後再重新開啟。',
+    'zh-CN': '插件无法自动重启 Antigravity，请手动完整退出后再重新打开。',
+  }),
+  agyRoutingRestartDismiss: Object.freeze({
+    en: 'Later',
+    'zh-HK': '稍後再重啟',
+    'zh-CN': '稍后再重启',
+  }),
+  agyRoutingStepWritten: Object.freeze({
+    en: 'config.json updated',
+    'zh-HK': '已更新 config.json',
+    'zh-CN': '已更新 config.json',
+  }),
+  agyRoutingStepRestored: Object.freeze({
+    en: 'config.json restored',
+    'zh-HK': '已還原 config.json',
+    'zh-CN': '已恢复 config.json',
+  }),
+  agyRoutingStepRestart: Object.freeze({
+    en: 'Quit & reopen Antigravity',
+    'zh-HK': '結束並重開 Antigravity',
+    'zh-CN': '退出并重开 Antigravity',
+  }),
+  agyRoutingProtocolLabel: Object.freeze({
+    en: 'Wire protocol',
+    'zh-HK': '通訊協議',
+    'zh-CN': '通信协议',
+  }),
+  agyRoutingProtocolValue: Object.freeze({
+    en: 'OpenAI · Zero MITM',
+    'zh-HK': 'OpenAI · 無需 MITM',
+    'zh-CN': 'OpenAI · 无需 MITM',
+  }),
+  agyRoutingConfirmTitle: Object.freeze({
+    en: 'Review before enabling global routing',
+    'zh-HK': '啟用全局模型路由前請確認',
+    'zh-CN': '启用全局模型路由前请确认',
+  }),
+  agyRoutingConfirmItem1: Object.freeze({
+    en: 'Routes ALL Antigravity chats through this Gateway (replaces built-in Google account quota).',
+    'zh-HK': '將所有 Antigravity 對話路由至此 Gateway（會取代內建 Google 帳號額度）。',
+    'zh-CN': '将所有 Antigravity 对话路由至此 Gateway（会替代内置 Google 账号额度）。',
+  }),
+  agyRoutingConfirmItem2: Object.freeze({
+    en: 'Built-in Voice, Remote Agents/Web, and ACP IDEs are unavailable while enabled.',
+    'zh-HK': '啟用期間內建 Voice、Remote Agents/Web 與 ACP IDE 無法使用。',
+    'zh-CN': '启用期间内置 Voice、Remote Agents/Web 与 ACP IDE 无法使用。',
+  }),
+  agyRoutingConfirmItem3: Object.freeze({
+    en: 'Writes your Gateway API key to ~/.gemini/config/config.json (0600); a dedicated revocable key is recommended.',
+    'zh-HK': '會將 Gateway API 金鑰寫入 ~/.gemini/config/config.json（0600）；建議使用專用可撤銷金鑰。',
+    'zh-CN': '会将 Gateway API 密钥写入 ~/.gemini/config/config.json（0600）；建议使用专用可撤销密钥。',
+  }),
+  agyRoutingConfirmItem4: Object.freeze({
+    en: 'Requires a full Antigravity restart afterward for changes to take effect.',
+    'zh-HK': '完成寫入後必須完整重新啟動 Antigravity 才會生效。',
+    'zh-CN': '完成写入后必须完整重启 Antigravity 才会生效。',
+  }),
+  agyRoutingCopyCmd: Object.freeze({
+    en: 'Copy',
+    'zh-HK': '複製',
+    'zh-CN': '复制',
+  }),
+  agyRoutingCopiedCmd: Object.freeze({
+    en: 'Copied',
+    'zh-HK': '已複製',
+    'zh-CN': '已复制',
+  }),
+  agyRoutingKbdMac: Object.freeze({
+    en: 'macOS Quit',
+    'zh-HK': 'macOS 結束',
+    'zh-CN': 'macOS 退出',
+  }),
+  agyRoutingKbdWin: Object.freeze({
+    en: 'Win / Linux Quit',
+    'zh-HK': 'Win / Linux 結束',
+    'zh-CN': 'Win / Linux 退出',
+  }),
   clearConversationsSummary: Object.freeze({
     en: 'Clear ALL Gemini Conversations',
     'zh-HK': '清除所有 Gemini 對話',

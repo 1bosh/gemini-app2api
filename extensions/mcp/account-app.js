@@ -156,6 +156,7 @@ ${ACCOUNT_APP_CSS}
   let lastDirectQuotaSyncedAt = 0;
   let lastGatewayQuotaSyncedAt = 0;
   let copiedResetTimer = null;
+  let agyCliCopiedTimer = null;
   let resizeObserver = null;
   let activePendingFlowDomId = null;
   let activePendingFlowHasUrl = false;
@@ -215,6 +216,9 @@ ${ACCOUNT_APP_CSS}
     confirmLogoutSnapshot: null,
     antigravityRouting: null,
     confirmAntigravityAction: null,
+    antigravityPendingRestart: null, // null | 'enabled' | 'synced' | 'disabled'
+    antigravityRestartDismissed: false,
+    agyCliCopied: false,
     banner: null,
     openDetails: {
       pendingCallback: false,
@@ -332,6 +336,10 @@ ${ACCOUNT_APP_CSS}
 
   function clearManualCopyState() {
     clearCopiedResetTimer();
+    if (agyCliCopiedTimer) {
+      clearTimeout(agyCliCopiedTimer);
+      agyCliCopiedTimer = null;
+    }
     state.manualCopyFlowId = null;
     state.copiedFlowId = null;
   }
@@ -472,6 +480,10 @@ ${ACCOUNT_APP_CSS}
     clearPolling();
     clearAutoRefresh();
     clearCopiedResetTimer();
+    if (agyCliCopiedTimer) {
+      clearTimeout(agyCliCopiedTimer);
+      agyCliCopiedTimer = null;
+    }
     if (typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', onViewResume);
     }
@@ -638,6 +650,13 @@ ${ACCOUNT_APP_CSS}
     if (serverSwitched) {
       state.antigravityRouting = null;
       state.confirmAntigravityAction = null;
+      state.antigravityPendingRestart = null;
+      state.antigravityRestartDismissed = false;
+      state.agyCliCopied = false;
+      if (agyCliCopiedTimer) {
+        clearTimeout(agyCliCopiedTimer);
+        agyCliCopiedTimer = null;
+      }
       autoAntigravityCheckedKey = null;
     }
     if (data.antigravityRouting && typeof data.antigravityRouting === 'object') {
@@ -895,6 +914,10 @@ ${ACCOUNT_APP_CSS}
       state.copiedFlowId = flowId;
       if (btn) btn.textContent = t('copied');
       clearCopiedResetTimer();
+    if (agyCliCopiedTimer) {
+      clearTimeout(agyCliCopiedTimer);
+      agyCliCopiedTimer = null;
+    }
       copiedResetTimer = setTimeout(() => {
         copiedResetTimer = null;
         if (disposed) return;
@@ -1237,6 +1260,29 @@ ${ACCOUNT_APP_CSS}
     await callTool('gemini_account_ui_action', { action: 'refresh_antigravity_routing' });
   }
 
+  async function onCopyAgyCliCommand() {
+    const cmd = 'npx -y mcp-gemini-app antigravity-routing disable';
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(cmd);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) copied = copyWithExecCommand(cmd);
+    if (!copied || disposed) return;
+    state.agyCliCopied = true;
+    if (agyCliCopiedTimer) clearTimeout(agyCliCopiedTimer);
+    agyCliCopiedTimer = setTimeout(() => {
+      agyCliCopiedTimer = null;
+      if (!disposed) {
+        state.agyCliCopied = false;
+        render();
+      }
+    }, COPIED_LABEL_MS);
+    render();
+  }
+
   async function onEnableAntigravityRouting() {
     if (state.busy) return;
     const agy = state.antigravityRouting;
@@ -1256,9 +1302,10 @@ ${ACCOUNT_APP_CSS}
       render();
       return;
     }
+    const wasAlreadyEnabled = Boolean(agy && agy.enabled);
     state.confirmAntigravityAction = null;
     try {
-      await callTool(
+      const res = await callTool(
         'gemini_account_ui_action',
         {
           action: 'enable_antigravity_routing',
@@ -1270,6 +1317,15 @@ ${ACCOUNT_APP_CSS}
         },
         { timeoutMs: ANTIGRAVITY_RPC_TIMEOUT_MS },
       );
+      if (!disposed && res && !res.isError && res.structuredContent?.antigravityRouting?.enabled) {
+        state.antigravityPendingRestart = wasAlreadyEnabled ? 'synced' : 'enabled';
+        state.antigravityRestartDismissed = false;
+        state.banner = null;
+        render();
+        if (typeof window.scrollTo === 'function') {
+          try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+        }
+      }
     } catch {
       callTool('gemini_account_ui_action', { action: 'refresh_antigravity_routing' }, { silent: true }).catch(() => {});
     }
@@ -1278,6 +1334,29 @@ ${ACCOUNT_APP_CSS}
   async function onDisableAntigravityRouting(force = false) {
     if (state.busy) return;
     const agy = state.antigravityRouting;
+    const wasActive = Boolean(agy && (agy.enabled || agy.managedByPlugin));
+    const applyDisableRestartState = (res) => {
+      const afterAgy = res && res.structuredContent && res.structuredContent.antigravityRouting;
+      const didRestore = Boolean(
+        !disposed &&
+        res &&
+        !res.isError &&
+        wasActive &&
+        res.structuredContent?.noticeKind !== 'info' &&
+        afterAgy &&
+        !afterAgy.enabled &&
+        !afterAgy.managedByPlugin
+      );
+      if (didRestore) {
+        state.antigravityPendingRestart = 'disabled';
+        state.antigravityRestartDismissed = false;
+        state.banner = null;
+        render();
+        if (typeof window.scrollTo === 'function') {
+          try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+        }
+      }
+    };
     if (force) {
       const snap = state.confirmAntigravityAction;
       if (!antigravitySnapshotMatchesCurrent(snap) || snap.kind !== 'force_disable') {
@@ -1295,7 +1374,7 @@ ${ACCOUNT_APP_CSS}
         return;
       }
       state.confirmAntigravityAction = null;
-      await callTool('gemini_account_ui_action', {
+      const res = await callTool('gemini_account_ui_action', {
         action: 'disable_antigravity_routing',
         force: true,
         confirmed: true,
@@ -1303,13 +1382,51 @@ ${ACCOUNT_APP_CSS}
         expected_managed_fingerprint: snap.managedFingerprint,
         expected_ownership_state: snap.ownershipState,
       });
+      applyDisableRestartState(res);
       return;
     }
     state.confirmAntigravityAction = null;
-    await callTool('gemini_account_ui_action', {
+    const res = await callTool('gemini_account_ui_action', {
       action: 'disable_antigravity_routing',
       force: false,
     });
+    applyDisableRestartState(res);
+  }
+
+  function renderAntigravityRestartCallout() {
+    if (!state.antigravityPendingRestart || state.antigravityRestartDismissed) return null;
+    const titleKey = state.antigravityPendingRestart === 'disabled'
+      ? 'agyRoutingRestartDisabledTitle'
+      : state.antigravityPendingRestart === 'synced'
+        ? 'agyRoutingRestartSyncedTitle'
+        : 'agyRoutingRestartEnabledTitle';
+    const titleText = t(titleKey);
+    return el('div', { class: 'agy-restart-callout', role: 'alert', 'data-role': 'agy-top-restart-callout' },
+      el('div', { class: 'agy-restart-head' },
+        el('span', { class: 'agy-restart-icon', 'aria-hidden': 'true' }, '↻'),
+        el('div', { class: 'agy-restart-copy' },
+          el('div', { class: 'agy-restart-badge' },
+            el('span', { class: 'agy-pulse-dot', 'aria-hidden': 'true' }),
+            t('agyRoutingRestartBadge'),
+          ),
+          el('div', { class: 'agy-restart-title' }, titleText),
+          el('div', { class: 'agy-restart-desc' }, t('agyRoutingRestartActionDesc')),
+        ),
+        el('button', {
+          type: 'button',
+          class: 'sm agy-dismiss-btn',
+          'data-role': 'agy-restart-dismiss-btn',
+          onclick: () => { state.antigravityRestartDismissed = true; render(); },
+        }, t('agyRoutingRestartDismiss')),
+      ),
+      el('div', { class: 'agy-kbd-row' },
+        el('span', { class: 'agy-kbd-item' }, el('kbd', { class: 'kbd' }, '⌘Q'), t('agyRoutingKbdMac')),
+        el('span', { class: 'agy-kbd-item' }, el('kbd', { class: 'kbd' }, 'Alt+F4'), t('agyRoutingKbdWin')),
+      ),
+      el('div', { class: 'agy-restart-foot' },
+        el('span', null, t('agyRoutingRestartManualNote')),
+      ),
+    );
   }
 
   function renderAntigravityRoutingCard() {
@@ -1333,6 +1450,12 @@ ${ACCOUNT_APP_CSS}
     } else if (agy.externallyModified) {
       pillClass = 'warn';
       pillText = t('agyRoutingPillModified');
+    } else if (state.antigravityPendingRestart === 'disabled') {
+      pillClass = 'warn';
+      pillText = t('agyRoutingRestartBadge');
+    } else if ((state.antigravityPendingRestart === 'enabled' || state.antigravityPendingRestart === 'synced') && agy.enabled) {
+      pillClass = 'warn';
+      pillText = t('agyRoutingPillConfigured');
     } else if (agy.enabled && agy.managedByPlugin) {
       pillClass = 'ok';
       pillText = t('agyRoutingPillConfigured');
@@ -1368,24 +1491,30 @@ ${ACCOUNT_APP_CSS}
       alerts.push(el('div', { class: 'history-notice', 'data-role': 'agy-drift-banner' }, t('agyRoutingDriftBanner')));
     }
 
-    const metrics = [];
+    const specTiles = [];
     if ((agy.enabled || agy.managedByPlugin) && !agy.configCorrupt) {
       if (agy.configuredUrl) {
-        metrics.push(
-          el('div', { class: 'gw-metric-row' },
-            el('span', { class: 'gw-metric-label' }, t('agyRoutingTargetLabel')),
-            el('span', { class: 'gw-metric-val' }, String(agy.configuredUrl)),
+        specTiles.push(
+          el('div', { class: 'agy-spec-tile full' },
+            el('div', { class: 'agy-spec-label' }, t('agyRoutingTargetLabel')),
+            el('div', { class: 'agy-spec-val mono', title: String(agy.configuredUrl) }, String(agy.configuredUrl)),
           ),
         );
       }
       if (agy.defaultModelId) {
-        metrics.push(
-          el('div', { class: 'gw-metric-row' },
-            el('span', { class: 'gw-metric-label' }, t('agyRoutingDefaultModelLabel')),
-            el('span', { class: 'gw-metric-val' }, String(agy.defaultModelId)),
+        specTiles.push(
+          el('div', { class: 'agy-spec-tile' },
+            el('div', { class: 'agy-spec-label' }, t('agyRoutingDefaultModelLabel')),
+            el('div', { class: 'agy-spec-val mono' }, String(agy.defaultModelId)),
           ),
         );
       }
+      specTiles.push(
+        el('div', { class: 'agy-spec-tile' },
+          el('div', { class: 'agy-spec-label' }, t('agyRoutingProtocolLabel')),
+          el('div', { class: 'agy-spec-val' }, t('agyRoutingProtocolValue')),
+        ),
+      );
     }
 
     const routedModelsSection = Array.isArray(agy.modelIds) && agy.modelIds.length > 0 && !agy.configCorrupt
@@ -1431,7 +1560,13 @@ ${ACCOUNT_APP_CSS}
 
     const confirmBlock = confirmingEnable
       ? el('div', { class: 'history-notice', 'data-role': 'agy-confirm-enable-box' },
-          el('div', null, t('agyRoutingConfirmEnableDesc')),
+          el('div', { class: 'agy-confirm-title' }, t('agyRoutingConfirmTitle')),
+          el('ul', { class: 'agy-confirm-list' },
+            el('li', null, t('agyRoutingConfirmItem1')),
+            el('li', null, t('agyRoutingConfirmItem2')),
+            el('li', null, t('agyRoutingConfirmItem3')),
+            el('li', null, el('strong', null, t('agyRoutingConfirmItem4'))),
+          ),
           el('div', { class: 'btn-row', style: 'margin-top:6px' },
             el('button', {
               type: 'button',
@@ -1529,23 +1664,62 @@ ${ACCOUNT_APP_CSS}
       }, t('refresh')),
     );
 
-    const cliRecoveryRow = (agy.enabled || agy.managedByPlugin || agy.externallyModified || agy.unmanagedConflict)
-      ? el('div', { class: 'foot', 'data-role': 'agy-cli-tip' },
-          t('agyRoutingCliTip') + ' ',
-          el('code', null, 'npx -y mcp-gemini-app antigravity-routing disable'),
+    const isPendingRestart = state.antigravityPendingRestart !== null;
+    const step1Label = state.antigravityPendingRestart === 'disabled'
+      ? t('agyRoutingStepRestored')
+      : t('agyRoutingStepWritten');
+    const restartStepper = ((agy.enabled && !agy.configCorrupt) || isPendingRestart)
+      ? el('div', {
+          class: 'agy-stepper' + (isPendingRestart ? ' pending' : ''),
+          'data-role': 'agy-restart-stepper',
+        },
+          el('div', { class: 'agy-steps-row' },
+            el('span', { class: 'agy-step done' },
+              el('span', { class: 'agy-step-badge', 'aria-hidden': 'true' }, '✓'),
+              step1Label,
+            ),
+            el('span', { class: 'agy-step-arrow', 'aria-hidden': 'true' }, '→'),
+            el('span', { class: 'agy-step action' },
+              el('span', { class: 'agy-step-badge', 'aria-hidden': 'true' }, '↻'),
+              t('agyRoutingStepRestart'),
+              el('kbd', { class: 'kbd' }, '⌘Q'),
+            ),
+          ),
+          el('div', { class: 'agy-stepper-note' }, t('agyRoutingRestartHint')),
         )
       : null;
 
-    return el('div', { class: 'card', 'data-role': 'antigravity-routing-card' },
+    const cliRecoveryRow = (agy.enabled || agy.managedByPlugin || agy.externallyModified || agy.unmanagedConflict)
+      ? el('div', { class: 'agy-cli-box', 'data-role': 'agy-cli-tip' },
+          el('div', { class: 'agy-cli-label' }, t('agyRoutingCliTip')),
+          el('div', { class: 'agy-cli-cmd-row' },
+            el('code', { class: 'agy-cli-code' }, 'npx -y mcp-gemini-app antigravity-routing disable'),
+            el('button', {
+              type: 'button',
+              class: 'sm',
+              'data-role': 'agy-cli-copy-btn',
+              onclick: onCopyAgyCliCommand,
+            }, state.agyCliCopied ? t('agyRoutingCopiedCmd') : t('agyRoutingCopyCmd')),
+          ),
+        )
+      : null;
+
+    const cardClass = 'card' + (
+      isPendingRestart
+        ? ' agy-card-pending'
+        : (agy.enabled && agy.managedByPlugin && !agy.configCorrupt && !agy.externallyModified ? ' agy-card-active' : '')
+    );
+
+    return el('div', { class: cardClass, 'data-role': 'antigravity-routing-card' },
       el('div', { class: 'section-head' },
         el('span', { class: 'section-title' }, t('agyRoutingSection')),
         el('span', { class: 'pill ' + pillClass, 'data-role': 'antigravity-routing-pill' }, el('span', { class: 'dot' }), pillText),
       ),
       el('div', { class: 'subtitle' }, t('agyRoutingIntro')),
       ...alerts,
-      metrics.length ? el('div', { class: 'gw-metrics' }, ...metrics) : null,
+      specTiles.length ? el('div', { class: 'agy-summary-grid' }, ...specTiles) : null,
       routedModelsSection,
-      agy.enabled && !agy.configCorrupt ? el('div', { class: 'subtitle' }, t('agyRoutingRestartHint')) : null,
+      restartStepper,
       preEnableHint,
       confirmBlock,
       el('div', { class: 'btn-row' }, ...actionButtons),
@@ -2291,6 +2465,9 @@ ${ACCOUNT_APP_CSS}
       root.appendChild(el('div', { class: 'banner ' + state.banner.kind, 'data-role': 'banner' }, resolveBannerText(state.banner)));
     }
 
+    const restartCallout = renderAntigravityRestartCallout();
+    if (restartCallout) root.appendChild(restartCallout);
+
     if (state.loading) {
       root.appendChild(
         el('div', { class: 'card' },
@@ -2310,10 +2487,10 @@ ${ACCOUNT_APP_CSS}
 
     if (isGatewayMode) {
       root.appendChild(renderGatewayConfigCard());
-      const poolCard = renderGatewayPoolCard();
-      if (poolCard) root.appendChild(poolCard);
       const agyCard = renderAntigravityRoutingCard();
       if (agyCard) root.appendChild(agyCard);
+      const poolCard = renderGatewayPoolCard();
+      if (poolCard) root.appendChild(poolCard);
       const featuresCard = renderFeaturesCard();
       if (featuresCard) root.appendChild(featuresCard);
       const workerCard = renderWorkerCard();
