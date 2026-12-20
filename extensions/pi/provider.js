@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createGeminiOAuthAuth } from './auth.js';
 import { createGeminiStreamHandler, resolvePiPrefixCache, resolvePiStreamThoughts } from './stream.js';
 import { FREE_TIER_MODELS, MODEL_SPECS } from '../../src/openai-contract.mjs';
@@ -114,6 +117,23 @@ export function formatQuotaDisplay(usageInfo, subscriptionInfo) {
 
 const MAX_CREDENTIAL_LINEAGE_ENTRIES = 64;
 
+function readPiOAuthEntryFromAuthJson(env = process.env) {
+  const agentDir =
+    typeof env?.PI_CODING_AGENT_DIR === 'string' && env.PI_CODING_AGENT_DIR.trim()
+      ? env.PI_CODING_AGENT_DIR.trim()
+      : path.join(os.homedir(), '.pi', 'agent');
+  const authPath = path.join(agentDir, 'auth.json');
+  try {
+    const st = fs.lstatSync(authPath, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) return null;
+    const parsed = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+    const entry = parsed?.[PROVIDER_ID];
+    return entry && typeof entry === 'object' ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
 function createCredentialLineageTracker() {
   const secret = crypto.randomBytes(32);
   const accessToLineage = new Map();
@@ -165,13 +185,14 @@ export function createGeminiAppProvider({
   fetchGoogleHistory,
   decodeSubscription,
   onStreamHandler,
+  credentialLineage,
   ...streamDependencies
 }) {
   if (typeof createProvider !== 'function') {
     throw new TypeError('createProvider factory is required');
   }
 
-  const lineage = createCredentialLineageTracker();
+  const lineage = credentialLineage || createCredentialLineageTracker();
   const baseAuth =
     auth ||
     createGeminiOAuthAuth({
@@ -240,6 +261,42 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
     dependencies?.prefixCache !== undefined
       ? Boolean(dependencies.prefixCache)
       : resolvePiPrefixCache(dependencies?.env ?? process.env);
+  const lineage = createCredentialLineageTracker();
+  const clearIdentitySecret = crypto.randomBytes(32);
+  const PENDING_CLEAR_CONFIRM_TTL_MS = 5 * 60_000;
+  let pendingClearConfirmation = null; // { identityKey, expiresAt }
+  const hmacClearIdentity = (kind, value) =>
+    `${kind}:${crypto.createHmac('sha256', clearIdentitySecret).update(kind).update('\0').update(value).digest('hex')}`;
+  const resolvePiCredentialIdentity = (token) => {
+    if (typeof token !== 'string' || !token) return null;
+    const injectedId =
+      typeof dependencies?.resolveCredentialIdentity === 'function'
+        ? dependencies.resolveCredentialIdentity(token)
+        : null;
+    if (typeof injectedId === 'string' && injectedId) {
+      return hmacClearIdentity('ext', injectedId);
+    }
+    const linId = lineage.resolve(token);
+    if (typeof linId === 'string' && linId) {
+      return hmacClearIdentity('lin', linId);
+    }
+    const storedEntry = readPiOAuthEntryFromAuthJson(dependencies?.env ?? process.env);
+    if (storedEntry && storedEntry.access === token) {
+      if (typeof storedEntry.refresh === 'string' && storedEntry.refresh) {
+        lineage.bindCredential(storedEntry);
+        const boundId = lineage.resolve(token);
+        if (boundId) return hmacClearIdentity('lin', boundId);
+      }
+      const storedEmail =
+        typeof storedEntry.accountEmail === 'string' && storedEntry.accountEmail.trim()
+          ? storedEntry.accountEmail.trim().toLowerCase()
+          : typeof storedEntry.email === 'string' && storedEntry.email.trim()
+            ? storedEntry.email.trim().toLowerCase()
+            : null;
+      if (storedEmail) return hmacClearIdentity('email', storedEmail);
+    }
+    return hmacClearIdentity('tok', token);
+  };
 
   if (dependencies?.createProvider === undefined) {
     const {
@@ -252,7 +309,6 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
       decodeSubscription: _ignoredDecodeSub,
       ...streamDependencies
     } = dependencies;
-    const lineage = createCredentialLineageTracker();
     const resolvedAuth =
       auth ||
       createGeminiOAuthAuth({
@@ -309,6 +365,7 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
   } else {
     const provider = createGeminiAppProvider({
       ...dependencies,
+      credentialLineage: lineage,
       getStreamThoughts: effectiveGetStreamThoughts,
       prefixCache: effectivePrefixCache,
       onStreamHandler: (handler) => { activeStreamHandler = handler; },
@@ -433,27 +490,27 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
         return;
       }
 
+      const initialIdentity = resolvePiCredentialIdentity(token);
       const rpcOpts = {
         timeoutMs: 10_000,
         ...(ctx?.signal ? { signal: ctx.signal } : {}),
       };
 
-      let listed;
-      try {
-        listed = await listAllConversations(token, rpcOpts);
-      } catch (err) {
-        say(`Failed to list Gemini conversations: ${err?.message || String(err)}`, 'error');
-        return;
-      }
-      if (!listed?.ok) {
-        say(`Failed to list Gemini conversations (${listed?.code || 'CLEANUP_LIST_FAILED'}).`, 'error');
-        return;
-      }
-
-      const discovered = listed.conversations.length;
-      const countLabel = listed.truncated ? `${discovered}+` : String(discovered);
-
       if (typeof ctx?.ui?.confirm === 'function') {
+        let listed;
+        try {
+          listed = await listAllConversations(token, rpcOpts);
+        } catch (err) {
+          say(`Failed to list Gemini conversations: ${err?.message || String(err)}`, 'error');
+          return;
+        }
+        if (!listed?.ok) {
+          say(`Failed to list Gemini conversations (${listed?.code || 'CLEANUP_LIST_FAILED'}).`, 'error');
+          return;
+        }
+
+        const discovered = listed.conversations.length;
+        const countLabel = listed.truncated ? `${discovered}+` : String(discovered);
         const title = `Permanently delete ALL Gemini conversations (${countLabel})?`;
         const dangerBody =
           `DANGER: Found ${countLabel} Gemini conversation(s) on your signed-in Google account ` +
@@ -464,7 +521,40 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
           say('Cancelled. No Gemini conversations were deleted.', 'info');
           return;
         }
+        let confirmToken = null;
+        try {
+          const key = await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app');
+          if (typeof key === 'string' && key) confirmToken = key;
+        } catch (err) {
+          say(`Failed to verify credentials after confirmation: ${err?.message || String(err)}`, 'error');
+          return;
+        }
+        if (!confirmToken || resolvePiCredentialIdentity(confirmToken) !== initialIdentity) {
+          say(
+            'Active Google Gemini account changed during confirmation; refusing to delete. Re-run `/gemini-clear-chats` to inspect the current account.',
+            'warning',
+          );
+          return;
+        }
       } else if (!hasConfirmFlag) {
+        let listed;
+        try {
+          listed = await listAllConversations(token, rpcOpts);
+        } catch (err) {
+          say(`Failed to list Gemini conversations: ${err?.message || String(err)}`, 'error');
+          return;
+        }
+        if (!listed?.ok) {
+          say(`Failed to list Gemini conversations (${listed?.code || 'CLEANUP_LIST_FAILED'}).`, 'error');
+          return;
+        }
+
+        const discovered = listed.conversations.length;
+        const countLabel = listed.truncated ? `${discovered}+` : String(discovered);
+        pendingClearConfirmation = {
+          identityKey: initialIdentity,
+          expiresAt: Date.now() + PENDING_CLEAR_CONFIRM_TTL_MS,
+        };
         say(
           `DANGER: Found ${countLabel} Gemini conversation(s) on your signed-in Google account ` +
             '(including web/mobile Gemini chats, not just Pi chats). ' +
@@ -473,13 +563,50 @@ export function registerGeminiAppExtension(pi, dependencies = {}) {
           'warning',
         );
         return;
+      } else {
+        if (!pendingClearConfirmation || Date.now() > pendingClearConfirmation.expiresAt) {
+          pendingClearConfirmation = null;
+          say(
+            'Confirmation preview missing or expired. Run `/gemini-clear-chats` (without `--confirm`) first to inspect the current account.',
+            'warning',
+          );
+          return;
+        }
+        if (pendingClearConfirmation.identityKey !== initialIdentity) {
+          pendingClearConfirmation = null;
+          say(
+            'Active Google Gemini account changed since `/gemini-clear-chats` preview; refusing to delete. Run `/gemini-clear-chats` again to inspect the current account.',
+            'warning',
+          );
+          return;
+        }
+        pendingClearConfirmation = null;
       }
 
       activeStreamHandler?.clearPiPrefixCache?.();
+      let accountChangedDuringClear = false;
       const result = await clearAllConversations({
-        getAccessToken: async () => await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app'),
+        getAccessToken: async () => {
+          const latestKey = await ctx?.modelRegistry?.getApiKeyForProvider?.('gemini-app');
+          if (typeof latestKey !== 'string' || !latestKey) {
+            accountChangedDuringClear = true;
+            return null;
+          }
+          if (resolvePiCredentialIdentity(latestKey) !== initialIdentity) {
+            accountChangedDuringClear = true;
+            return null;
+          }
+          return latestKey;
+        },
         ...(ctx?.signal ? { signal: ctx.signal } : {}),
       });
+      if (!result?.ok && accountChangedDuringClear) {
+        say(
+          'Active Google Gemini account changed while clearing conversations; aborted to protect the new account.',
+          'warning',
+        );
+        return;
+      }
       const level = result?.ok ? 'info' : 'warning';
       const codeNote = result?.code ? ` [${result.code}]` : '';
       const truncatedNote = result?.truncated ? ' (listing hit page/item cap; re-run if more remain)' : '';

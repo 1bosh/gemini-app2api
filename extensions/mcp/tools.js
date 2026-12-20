@@ -680,6 +680,12 @@ export function createMcpToolHandlers({
   }
 
   async function callDirectNative(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit = true } = {}) {
+    if (conversationsBusy) {
+      throw Object.assign(
+        new Error('Cannot start a direct Gemini generation while Clear ALL conversations is running; retry once cleanup completes.'),
+        { code: 'CONVERSATIONS_BUSY', status: 409 },
+      );
+    }
     activeDirectTurns += 1;
     try {
       return await callDirectNativeInner(payload, { signal, onTextDelta, timeoutMs: reqTimeoutMs, imageCache, modelExplicit });
@@ -2630,7 +2636,7 @@ export function createMcpToolHandlers({
     if (activeDirectTurns > 0) {
       return conversationsBusyResult(
         settingsState,
-        'Cannot clear all conversations while a direct Gemini generation is active; wait for it to finish and retry.',
+        'Cannot count conversations while a direct Gemini generation is active; wait for it to finish and retry.',
       );
     }
     conversationsBusy = true;

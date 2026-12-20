@@ -843,15 +843,31 @@ function historyErrorCode(error, fallback) {
   return /^[A-Z0-9_]{1,64}$/.test(code) ? code : fallback;
 }
 
-async function resolveCliAccessToken(auth, signal) {
+async function resolveCliAccessToken(auth, signal, { expectedAccountEpoch } = {}) {
   let cred;
   try {
     if (typeof auth?.getValidCredential !== 'function') {
       throw Object.assign(new Error('missing credential store'), { code: 'ACCOUNT_LOGIN_REQUIRED' });
     }
-    cred = await auth.getValidCredential({ signal });
+    cred = await auth.getValidCredential({
+      signal,
+      ...(Number.isSafeInteger(expectedAccountEpoch) ? { expectedAccountEpoch } : {}),
+    });
+    if (
+      Number.isSafeInteger(expectedAccountEpoch) &&
+      Number.isSafeInteger(cred?.accountEpoch) &&
+      cred.accountEpoch !== expectedAccountEpoch
+    ) {
+      throw Object.assign(
+        new Error('Google Gemini account changed during conversation cleanup; aborting.'),
+        { code: 'OAUTH_ACCOUNT_CHANGED' },
+      );
+    }
   } catch (err) {
     const code = historyErrorCode(err, 'ACCOUNT_LOGIN_REQUIRED');
+    if (code === 'OAUTH_ACCOUNT_CHANGED' || code === 'OAUTH_LOGGED_OUT') {
+      throw Object.assign(new Error(err?.message || `Google Gemini account changed (${code}).`), { code });
+    }
     throw Object.assign(new Error(`No usable Google Gemini credentials (${code}). Run \`gemini-app login\` to sign in.`), { code });
   }
   const access = typeof cred?.access === 'string' ? cred.access : '';
@@ -1164,6 +1180,10 @@ export async function runGeminiCli(
       }
 
       // action === 'clear-all'
+      const initialStatus = typeof auth?.status === 'function' ? auth.status() : null;
+      const expectedAccountEpoch = Number.isSafeInteger(initialStatus?.accountEpoch)
+        ? initialStatus.accountEpoch
+        : undefined;
       if (!parsed.yes) {
         if (!stdin?.isTTY) {
           throw usageError('Refusing to clear all Gemini conversations without interactive TTY confirmation. Re-run with --yes to confirm.');
@@ -1173,8 +1193,18 @@ export async function runGeminiCli(
           throw Object.assign(new Error('Aborted: confirmation did not match "DELETE ALL".'), { code: 'CONFIRMATION_CANCELLED' });
         }
       }
+      let authMismatchErr = null;
       const res = await clearAllConversations({
-        getAccessToken: () => resolveCliAccessToken(auth, controller.signal),
+        getAccessToken: async () => {
+          try {
+            return await resolveCliAccessToken(auth, controller.signal, { expectedAccountEpoch });
+          } catch (err) {
+            if (err?.code === 'OAUTH_ACCOUNT_CHANGED' || err?.code === 'OAUTH_LOGGED_OUT') {
+              authMismatchErr = err;
+            }
+            throw err;
+          }
+        },
         signal: controller.signal,
         timeoutMs: rpcTimeoutMs,
       });
@@ -1187,7 +1217,11 @@ export async function runGeminiCli(
       const verified = Boolean(res?.verified);
       const truncated = Boolean(res?.truncated);
       if (!res?.ok) {
-        const code = historyErrorCode(res, 'CLEANUP_FAILED');
+        const effectiveRes =
+          authMismatchErr && (!res?.code || res.code === 'CLEANUP_INVALID_CREDENTIAL')
+            ? { ...res, code: authMismatchErr.code }
+            : res;
+        const code = historyErrorCode(effectiveRes, 'CLEANUP_FAILED');
         const message = `Failed to clear all Gemini conversations (${code}): deleted=${deleted}, failed=${failed}, remaining=${remaining}, verified=${verified}`;
         if (parsed.json) {
           stderr.write(

@@ -11,15 +11,7 @@ import {
   parseOptInBooleanEnv,
   parseOptOutBooleanEnv,
 } from '../../src/gateway/continuation-turn.mjs';
-import { parse } from '../../native-wire/protobuf.mjs';
-import {
-  decodeClientGenerateResponseFields,
-  decodeContinuationResponse,
-} from '../../native-wire/robin-current.mjs';
-import {
-  deleteNativeConversation as defaultDeleteNativeConversation,
-  isValidConversationId,
-} from '../../src/gateway/native-conversation-cleanup.mjs';
+import { deleteNativeConversation as defaultDeleteNativeConversation } from '../../src/gateway/native-conversation-cleanup.mjs';
 import { createConversationAutoCleanup } from '../../src/gateway/conversation-auto-cleanup.mjs';
 import { CANONICAL_PROMPT_CHARS, FREE_TIER_MODELS, normalizeChatRequest } from '../../src/openai-contract.mjs';
 import { buildChatPayload as defaultBuildChatPayload } from './transcript.js';
@@ -228,84 +220,6 @@ export function resolvePiPrefixCache(env = process.env) {
 
 export function resolveAutoDeleteConversations(env = process.env) {
   return parseOptOutBooleanEnv(env?.GEMINI_AUTO_DELETE_CONVERSATIONS);
-}
-
-export function extractConversationIdsFromFrame(bytes) {
-  const ids = [];
-  if (!Buffer.isBuffer(bytes)) return ids;
-  let outer;
-  try {
-    outer = parse(bytes);
-  } catch {
-    return ids;
-  }
-  for (const field of outer) {
-    if (field.number === 1014 && field.wire === 2) {
-      try {
-        const decoded = decodeContinuationResponse(field.payload);
-        if (isValidConversationId(decoded?.conversationId)) {
-          ids.push(decoded.conversationId);
-        }
-      } catch {}
-    } else if (field.number === 1003 && field.wire === 2) {
-      try {
-        const inner = parse(field.payload).find((f) => f.number === 1 && f.wire === 2);
-        if (inner) {
-          const info = decodeClientGenerateResponseFields(parse(inner.payload), { includeModels: false });
-          if (isValidConversationId(info?.conversationId)) {
-            ids.push(info.conversationId);
-          }
-        }
-      } catch {}
-    }
-  }
-  return ids;
-}
-
-export function wrapOpenTurnWithObserver(innerOpenTurn, onConversationId) {
-  if (typeof innerOpenTurn !== 'function' || typeof onConversationId !== 'function') {
-    return innerOpenTurn;
-  }
-  return (token, openOpts) => {
-    const turn = innerOpenTurn(token, openOpts);
-    if (!turn || !turn.events || typeof turn.events[Symbol.asyncIterator] !== 'function') {
-      return turn;
-    }
-    const origEvents = turn.events;
-    const wrappedEvents = {
-      [Symbol.asyncIterator]() {
-        const innerIter = origEvents[Symbol.asyncIterator]();
-        return {
-          async next() {
-            const step = await innerIter.next();
-            if (!step.done && step.value?.type === 'frame' && step.value.bytes) {
-              for (const convId of extractConversationIdsFromFrame(step.value.bytes)) {
-                onConversationId(convId);
-              }
-            }
-            return step;
-          },
-          return(value) {
-            return typeof innerIter.return === 'function'
-              ? innerIter.return(value)
-              : Promise.resolve({ done: true, value });
-          },
-          throw(err) {
-            return typeof innerIter.throw === 'function'
-              ? innerIter.throw(err)
-              : Promise.reject(err);
-          },
-        };
-      },
-    };
-    return new Proxy(turn, {
-      get(target, prop) {
-        if (prop === 'events') return wrappedEvents;
-        const val = Reflect.get(target, prop, target);
-        return typeof val === 'function' ? val.bind(target) : val;
-      },
-    });
-  };
 }
 
 const livePiClearHandlers = new Set();
@@ -611,9 +525,14 @@ export function createGeminiStreamHandler({
 
       const observedConversations = new Set();
       let latestCredentialSnapshot = null;
-      const observedOpenTurn = wrapOpenTurnWithObserver(openTurn, (convId) => {
-        observedConversations.add(convId);
-      });
+      const recordTurnConversation = (turnObj) => {
+        const convId = turnObj?.conversationId ?? turnObj?.continuationHandle?.conversationId ?? null;
+        if (convId) observedConversations.add(convId);
+      };
+      const recordTurnErrorConversation = (turnErr) => {
+        const convId = turnErr?.conversationId ?? turnErr?.partialResult?.conversationId ?? null;
+        if (convId) observedConversations.add(convId);
+      };
       const makeSweepTokenGetter = (snap) => (targetAccountId) => {
         if (!snap || targetAccountId !== snap.accountId) return null;
         if (typeof snap.isCurrent === 'function' && !snap.isCurrent()) return null;
@@ -767,7 +686,7 @@ export function createGeminiStreamHandler({
           },
         };
         const provider = new NativeDirectProvider(authManager, {
-          openTurn: observedOpenTurn,
+          openTurn,
           blobCache: sharedBlobCache,
           modelAlias: model.id,
           allowAutoModel: true,
@@ -958,26 +877,34 @@ export function createGeminiStreamHandler({
                       canSeed: true,
                     };
                   },
-                  dispatch: (wireOptions) =>
-                    provider.runTurn(
-                      snapshot.accountId,
-                      canonical,
-                      onDelta,
-                      {
-                        preNormalized: true,
-                        incrementalOutput: true,
-                        includeThoughts,
-                        deferToolCalls: true,
-                        signal: options?.signal,
-                        recoveryCode,
-                        recoveryReason,
-                        getOutputCommitState,
-                        ...(imageCache?.size ? { imageCache } : {}),
-                        ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
-                        ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
-                        captureContinuation: wireOptions.captureContinuation,
-                      },
-                    ),
+                  dispatch: async (wireOptions) => {
+                    try {
+                      const res = await provider.runTurn(
+                        snapshot.accountId,
+                        canonical,
+                        onDelta,
+                        {
+                          preNormalized: true,
+                          incrementalOutput: true,
+                          includeThoughts,
+                          deferToolCalls: true,
+                          signal: options?.signal,
+                          recoveryCode,
+                          recoveryReason,
+                          getOutputCommitState,
+                          ...(imageCache?.size ? { imageCache } : {}),
+                          ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
+                          ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
+                          captureContinuation: wireOptions.captureContinuation,
+                        },
+                      );
+                      recordTurnConversation(res);
+                      return res;
+                    } catch (dispatchErr) {
+                      recordTurnErrorConversation(dispatchErr);
+                      throw dispatchErr;
+                    }
+                  },
                 });
               } finally {
                 currentDispatchToken = null;
@@ -1002,6 +929,10 @@ export function createGeminiStreamHandler({
                   getOutputCommitState,
                   ...(imageCache?.size ? { imageCache } : {}),
                 });
+                recordTurnConversation(turnResult);
+              } catch (dispatchErr) {
+                recordTurnErrorConversation(dispatchErr);
+                throw dispatchErr;
               } finally {
                 currentDispatchToken = null;
               }

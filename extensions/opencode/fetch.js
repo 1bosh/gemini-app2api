@@ -10,15 +10,9 @@ import {
   createContinuationTurn,
   parseOptOutBooleanEnv,
 } from '../../src/gateway/continuation-turn.mjs';
-import { parse } from '../../native-wire/protobuf.mjs';
-import {
-  decodeClientGenerateResponseFields,
-  decodeContinuationResponse,
-} from '../../native-wire/robin-current.mjs';
 import {
   clearAllNativeConversations as defaultClearAllNativeConversations,
   deleteNativeConversation as defaultDeleteNativeConversation,
-  isValidConversationId,
 } from '../../src/gateway/native-conversation-cleanup.mjs';
 import { createConversationAutoCleanup } from '../../src/gateway/conversation-auto-cleanup.mjs';
 import { measurePromptImagePayload, estimateUsage } from '../../src/openai-usage.mjs';
@@ -221,84 +215,6 @@ function applyReasoningEffortInput(rawBody, magpieEffort) {
 
 export function resolveOpenCodeAutoDeleteConversations(env = process.env) {
   return parseOptOutBooleanEnv(env?.GEMINI_AUTO_DELETE_CONVERSATIONS);
-}
-
-export function extractConversationIdsFromFrame(bytes) {
-  const ids = [];
-  if (!Buffer.isBuffer(bytes)) return ids;
-  let outer;
-  try {
-    outer = parse(bytes);
-  } catch {
-    return ids;
-  }
-  for (const field of outer) {
-    if (field.number === 1014 && field.wire === 2) {
-      try {
-        const decoded = decodeContinuationResponse(field.payload);
-        if (isValidConversationId(decoded?.conversationId)) {
-          ids.push(decoded.conversationId);
-        }
-      } catch {}
-    } else if (field.number === 1003 && field.wire === 2) {
-      try {
-        const inner = parse(field.payload).find((f) => f.number === 1 && f.wire === 2);
-        if (inner) {
-          const info = decodeClientGenerateResponseFields(parse(inner.payload), { includeModels: false });
-          if (isValidConversationId(info?.conversationId)) {
-            ids.push(info.conversationId);
-          }
-        }
-      } catch {}
-    }
-  }
-  return ids;
-}
-
-function wrapOpenTurnWithObserver(innerOpenTurn, onConversationId) {
-  if (typeof innerOpenTurn !== 'function' || typeof onConversationId !== 'function') {
-    return innerOpenTurn;
-  }
-  return (token, openOpts) => {
-    const turn = innerOpenTurn(token, openOpts);
-    if (!turn || !turn.events || typeof turn.events[Symbol.asyncIterator] !== 'function') {
-      return turn;
-    }
-    const origEvents = turn.events;
-    const wrappedEvents = {
-      [Symbol.asyncIterator]() {
-        const innerIter = origEvents[Symbol.asyncIterator]();
-        return {
-          async next() {
-            const step = await innerIter.next();
-            if (!step.done && step.value?.type === 'frame' && step.value.bytes) {
-              for (const convId of extractConversationIdsFromFrame(step.value.bytes)) {
-                onConversationId(convId);
-              }
-            }
-            return step;
-          },
-          return(value) {
-            return typeof innerIter.return === 'function'
-              ? innerIter.return(value)
-              : Promise.resolve({ done: true, value });
-          },
-          throw(err) {
-            return typeof innerIter.throw === 'function'
-              ? innerIter.throw(err)
-              : Promise.reject(err);
-          },
-        };
-      },
-    };
-    return new Proxy(turn, {
-      get(target, prop) {
-        if (prop === 'events') return wrappedEvents;
-        const val = Reflect.get(target, prop, target);
-        return typeof val === 'function' ? val.bind(target) : val;
-      },
-    });
-  };
 }
 
 export function createOpenCodeAutoCleanup({
@@ -597,9 +513,14 @@ export function createOpenCodeFetch({
       return { currentToken, currentTier, currentEpoch, effectiveModel, isAuto };
     };
 
-    const observedOpenTurn = wrapOpenTurnWithObserver(openTurn, (convId) => {
-      onObservedConversation?.(convId);
-    });
+    const recordTurnConversation = (turnObj) => {
+      const convId = turnObj?.conversationId ?? turnObj?.continuationHandle?.conversationId ?? null;
+      if (convId) onObservedConversation?.(convId);
+    };
+    const recordTurnErrorConversation = (turnErr) => {
+      const convId = turnErr?.conversationId ?? turnErr?.partialResult?.conversationId ?? null;
+      if (convId) onObservedConversation?.(convId);
+    };
 
     try {
       while (true) {
@@ -670,7 +591,7 @@ export function createOpenCodeFetch({
         const provider = new NativeDirectProvider(
           { getValidAccessToken: async () => currentToken },
           {
-            openTurn: observedOpenTurn,
+            openTurn,
             ...(uploadImages ? { uploadImages } : {}),
             blobCache,
             modelAlias: payload.model,
@@ -705,33 +626,47 @@ export function createOpenCodeFetch({
                 onResolvedCredential?.({ token: currentToken, owner: nextOwner, isCurrent: isCredStillCurrent });
                 return { accountId: nextOwner, canSeed: true };
               },
-              dispatch: (wireOptions) =>
-                provider.runTurn(owner, activeCanonical, onDelta, {
-                  preNormalized: true,
-                  incrementalOutput: Boolean(payload.stream),
-                  includeThoughts: Boolean(streamThoughts),
-                  deferToolCalls: true,
-                  signal,
-                  recoveryCode,
-                  recoveryReason,
-                  getOutputCommitState,
-                  timeoutMs,
-                  ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
-                  ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
-                  captureContinuation: wireOptions.captureContinuation,
-                }),
+              dispatch: async (wireOptions) => {
+                try {
+                  const turnResult = await provider.runTurn(owner, activeCanonical, onDelta, {
+                    preNormalized: true,
+                    incrementalOutput: Boolean(payload.stream),
+                    includeThoughts: Boolean(streamThoughts),
+                    deferToolCalls: true,
+                    signal,
+                    recoveryCode,
+                    recoveryReason,
+                    getOutputCommitState,
+                    timeoutMs,
+                    ...(wireOptions.wireMessages ? { wireMessages: wireOptions.wireMessages } : {}),
+                    ...(wireOptions.continuation ? { continuation: wireOptions.continuation } : {}),
+                    captureContinuation: wireOptions.captureContinuation,
+                  });
+                  recordTurnConversation(turnResult);
+                  return turnResult;
+                } catch (dispatchErr) {
+                  recordTurnErrorConversation(dispatchErr);
+                  throw dispatchErr;
+                }
+              },
             });
           } else {
-            result = await provider.runTurn('opencode-session', payload, onDelta, {
-              incrementalOutput: Boolean(payload.stream),
-              includeThoughts: Boolean(streamThoughts),
-              deferToolCalls: true,
-              signal,
-              recoveryCode,
-              recoveryReason,
-              getOutputCommitState,
-              timeoutMs,
-            });
+            try {
+              result = await provider.runTurn('opencode-session', payload, onDelta, {
+                incrementalOutput: Boolean(payload.stream),
+                includeThoughts: Boolean(streamThoughts),
+                deferToolCalls: true,
+                signal,
+                recoveryCode,
+                recoveryReason,
+                getOutputCommitState,
+                timeoutMs,
+              });
+              recordTurnConversation(result);
+            } catch (dispatchErr) {
+              recordTurnErrorConversation(dispatchErr);
+              throw dispatchErr;
+            }
           }
           return {
             result,

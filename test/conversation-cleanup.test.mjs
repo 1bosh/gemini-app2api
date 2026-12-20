@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Writable } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
 import { frameGrpcMessage } from '../native-wire/robin-current.mjs';
 import {
@@ -25,6 +25,9 @@ import { runMcpCli } from '../extensions/mcp/cli.js';
 import { createMcpToolHandlers } from '../extensions/mcp/tools.js';
 import { createMcpDispatcher } from '../src/gateway/mcp-core.mjs';
 import { registerGeminiAppExtension } from '../extensions/pi/provider.js';
+import { createGeminiStreamHandler } from '../extensions/pi/stream.js';
+import { createOpenCodeFetch } from '../extensions/opencode/fetch.js';
+import { VIRTUAL_BASE_URL } from '../extensions/opencode/models.js';
 import { createGeminiAppOpenClawPlugin } from '../extensions/openclaw/index.js';
 
 const tmpDir = (t, prefix) => {
@@ -627,4 +630,477 @@ test('Regression: clearAllNativeConversations shouldSkipId and Gateway/MCP busy 
   assert.equal(mcpClearCalls, 0);
   mcpReleaseTurn();
   await askPromise;
+});
+
+test('Regression P1-3: Clear ALL in flight blocks new non-temporary turns on Gateway account (ACCOUNT_CLEAR_IN_PROGRESS) and MCP Direct (CONVERSATIONS_BUSY)', async (t) => {
+  // 1. Single-account Gateway: Clear ALL in flight rejects non-temporary turn with 503 ACCOUNT_CLEAR_IN_PROGRESS
+  const dir1 = tmpDir(t, 'gw-clear-blocks-turn-');
+  const store1 = new StateStore({ directory: dir1, adminPassword: 'synthetic-admin-password-only' });
+  store1.data.profile = { context: 2, enableFst: true, clientId: 'cid', clientSecret: 'sec', scopes: ['s'] };
+  store1.data.accounts.push({ id: 'acc-0', label: 'A0', enabled: true, status: 'ready', refreshToken: 'rt0', createdAt: Date.now() });
+  store1.save();
+  const accounts1 = new Accounts(store1, {
+    identify: async () => ({ email: 'a0@example.invalid', subject: 's0' }),
+    refresh: async () => ({ accessToken: 'tok-acc-0', expiresInSeconds: 3600 }),
+    quotaFetch: async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() }),
+    subscriptionFetch: async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() }),
+  });
+  let clearEntered;
+  let releaseClear;
+  const clearEnteredPromise = new Promise((r) => { clearEntered = r; });
+  const clearGate = new Promise((r) => { releaseClear = r; });
+  let openTurnCalls = 0;
+  const app1 = createGateway({
+    store: store1,
+    accounts: accounts1,
+    openTurn: () => {
+      openTurnCalls += 1;
+      return {
+        events: (async function* () {
+          yield { type: 'frame', bytes: m(1003, m(1, Buffer.concat([
+            m(1, Buffer.concat([m(1, Buffer.from('r1')), m(2, m(1, Buffer.from('OK')))])),
+            m(2, Buffer.concat([m(1, Buffer.from('conv-after-clear')), m(2, Buffer.from('req1'))])),
+            v(9, 1), m(30, Buffer.from('Used 4 Neon High model')), v(41, 3), v(42, 2),
+          ]))) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+        cancel() {},
+      };
+    },
+    clearAllConversations: async () => {
+      clearEntered();
+      await clearGate;
+      return { ok: true, discovered: 1, attempted: 1, deleted: 1, skippedActive: 0, failed: 0, remaining: 0, verified: true, truncated: false, code: null };
+    },
+  });
+  t.after(() => app1.close());
+  const base1 = await app1.listen({ host: '127.0.0.1', port: 0 });
+  const key1 = store1.createKey('k1').key;
+  const login1 = await fetch(`${base1}/admin/api/login`, {
+    method: 'POST',
+    headers: { Origin: base1, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'synthetic-admin-password-only' }),
+  });
+  const cookie1 = login1.headers.get('set-cookie').split(';')[0];
+  const { csrf: csrf1 } = await login1.json();
+
+  const clearPromise = fetch(`${base1}/admin/api/accounts/acc-0/conversations/clear-all`, {
+    method: 'POST',
+    headers: { Cookie: cookie1, Origin: base1, 'X-CSRF-Token': csrf1, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmed: true }),
+  });
+  await clearEnteredPromise;
+
+  const blockedRes = await fetch(`${base1}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(blockedRes.status, 503);
+  assert.equal((await blockedRes.json()).error.code, 'ACCOUNT_CLEAR_IN_PROGRESS');
+  assert.equal(openTurnCalls, 0);
+
+  releaseClear();
+  const clearDone = await clearPromise;
+  assert.equal(clearDone.status, 200);
+
+  const okAfter = await fetch(`${base1}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(okAfter.status, 200);
+  assert.equal(openTurnCalls, 1);
+
+  // 2. Multi-account Gateway: while acc-0 is clearing, turns route to acc-1 without touching acc-0
+  const dir2 = tmpDir(t, 'gw-clear-routes-away-');
+  const store2 = new StateStore({ directory: dir2, adminPassword: 'synthetic-admin-password-only' });
+  store2.data.profile = { context: 2, enableFst: true, clientId: 'cid', clientSecret: 'sec', scopes: ['s'] };
+  store2.data.accounts.push(
+    { id: 'acc-0', label: 'A0', enabled: true, status: 'ready', refreshToken: 'rt0', createdAt: Date.now() },
+    { id: 'acc-1', label: 'A1', enabled: true, status: 'ready', refreshToken: 'rt1', createdAt: Date.now() },
+  );
+  store2.save();
+  const accounts2 = new Accounts(store2, {
+    identify: async () => ({ email: 'a@example.invalid', subject: 's' }),
+    refresh: async (rt) => ({ accessToken: rt === 'rt0' ? 'tok-0' : 'tok-1', expiresInSeconds: 3600 }),
+    quotaFetch: async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() }),
+    subscriptionFetch: async () => ({ payload: Buffer.alloc(0), observedAt: new Date().toISOString() }),
+  });
+  let clear2Entered;
+  let releaseClear2;
+  const clear2EnteredPromise = new Promise((r) => { clear2Entered = r; });
+  const clear2Gate = new Promise((r) => { releaseClear2 = r; });
+  const seenTokens = [];
+  const app2 = createGateway({
+    store: store2,
+    accounts: accounts2,
+    openTurn: (tok) => {
+      seenTokens.push(tok);
+      return {
+        events: (async function* () {
+          yield { type: 'frame', bytes: m(1003, m(1, Buffer.concat([
+            m(1, Buffer.concat([m(1, Buffer.from('r1')), m(2, m(1, Buffer.from('Routed')))])),
+            m(2, Buffer.concat([m(1, Buffer.from('conv-acc-1')), m(2, Buffer.from('req1'))])),
+            v(9, 1), m(30, Buffer.from('Used 4 Neon High model')), v(41, 3), v(42, 2),
+          ]))) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+        cancel() {},
+      };
+    },
+    clearAllConversations: async () => {
+      clear2Entered();
+      await clear2Gate;
+      return { ok: true, discovered: 0, attempted: 0, deleted: 0, skippedActive: 0, failed: 0, remaining: 0, verified: true, truncated: false, code: null };
+    },
+  });
+  t.after(() => app2.close());
+  const base2 = await app2.listen({ host: '127.0.0.1', port: 0 });
+  const key2 = store2.createKey('k2').key;
+  const login2 = await fetch(`${base2}/admin/api/login`, {
+    method: 'POST',
+    headers: { Origin: base2, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'synthetic-admin-password-only' }),
+  });
+  const cookie2 = login2.headers.get('set-cookie').split(';')[0];
+  const { csrf: csrf2 } = await login2.json();
+
+  const clear2Promise = fetch(`${base2}/admin/api/accounts/acc-0/conversations/clear-all`, {
+    method: 'POST',
+    headers: { Cookie: cookie2, Origin: base2, 'X-CSRF-Token': csrf2, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmed: true }),
+  });
+  await clear2EnteredPromise;
+
+  const routedRes = await fetch(`${base2}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key2}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(routedRes.status, 200);
+  assert.deepEqual(seenTokens, ['tok-1']);
+  releaseClear2();
+  await clear2Promise;
+
+  // 3. MCP Direct: while Clear ALL is in flight, starting ask_gemini rejects with [CONVERSATIONS_BUSY]
+  let mcpClearEntered;
+  let releaseMcpClear;
+  const mcpClearEnteredPromise = new Promise((r) => { mcpClearEntered = r; });
+  const mcpClearGate = new Promise((r) => { releaseMcpClear = r; });
+  let mcpOpenCalls = 0;
+  const mcpAuth = {
+    status: () => ({ signedIn: true, accountEpoch: 2, accountEmail: 'u@example.com', subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus', termsAccepted: true }),
+    getValidCredential: async () => ({ access: 'tok_human', accountEpoch: 2, subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus' }),
+    ensureAccountEmail: async () => null,
+    recordVerifiedSubscription: () => true,
+  };
+  const handlers = createMcpToolHandlers({
+    authManager: mcpAuth,
+    openTurn: () => {
+      mcpOpenCalls += 1;
+      return { events: (async function* () { yield { type: 'end', httpStatus: 200, grpcStatus: 0 }; })(), cancel() {} };
+    },
+    clearAllConversations: async () => {
+      mcpClearEntered();
+      await mcpClearGate;
+      return { ok: true, discovered: 1, attempted: 1, deleted: 1, skippedActive: 0, failed: 0, remaining: 0, verified: true, truncated: false, code: null };
+    },
+  });
+  t.after(() => handlers.dispose());
+  const uiPoll = await handlers.callTool('gemini_account_ui_action', { action: 'poll' }, { clientSupportsMcpApps: true });
+  const srvId = uiPoll.structuredContent.serverInstanceId;
+  const mcpClearPromise = handlers.callTool(
+    'gemini_account_ui_action',
+    { action: 'clear_all_conversations', confirmed: true, expected_account_epoch: 2, expected_server_instance_id: srvId },
+    { clientSupportsMcpApps: true },
+  );
+  await mcpClearEnteredPromise;
+  const busyAsk = await handlers.callTool('ask_gemini', { prompt: 'hi', model: 'gemini-neon' });
+  assert.equal(busyAsk.isError, true);
+  assert.match(busyAsk.content[0].text, /^\[CONVERSATIONS_BUSY\]/);
+  assert.equal(mcpOpenCalls, 0);
+  releaseMcpClear();
+  await mcpClearPromise;
+});
+
+test('Regression P1-1: standalone Pi and OpenCode auto-delete never enqueue mismatched CONTINUATION_STALE_HANDLE or temporary gemini-auto conversation IDs', async () => {
+  const makeCont = (convId, tok = 'tok_c') =>
+    m(1014, m(1, Buffer.concat([m(1, Buffer.from(convId)), m(2, Buffer.from(tok))])));
+  const makeResp = (text, convId, { mode = 3, attribution = 'Used 4 Neon High model' } = {}) =>
+    m(1003, m(1, Buffer.concat([
+      m(1, Buffer.concat([m(1, Buffer.from('r1')), m(2, m(1, Buffer.from(text)))])),
+      m(2, Buffer.concat([m(1, Buffer.from(convId)), m(2, Buffer.from('req1'))])),
+      v(9, 1),
+      ...(attribution ? [m(30, Buffer.from(attribution))] : []),
+      v(41, mode),
+      v(42, 2),
+    ])));
+
+  // 1. Pi standalone stream handler
+  class TestPiStream {
+    constructor() {
+      this.events = [];
+      this.ended = false;
+      this._waiters = [];
+      this._res = new Promise((r) => { this._resolve = r; });
+    }
+    push(ev) {
+      if (this.ended) return;
+      this.events.push(ev);
+      if (ev.type === 'done') this._resolve(ev.message);
+      if (ev.type === 'error') this._resolve(ev.error);
+      this._waiters.shift()?.({ value: ev, done: false });
+    }
+    end() {
+      if (this.ended) return;
+      this.ended = true;
+      while (this._waiters.length) this._waiters.shift()({ value: undefined, done: true });
+    }
+    result() { return this._res; }
+    async *[Symbol.asyncIterator]() {
+      let i = 0;
+      while (true) {
+        if (i < this.events.length) { yield this.events[i++]; continue; }
+        if (this.ended) return;
+        const n = await new Promise((r) => this._waiters.push(r));
+        if (n.done) return;
+        yield n.value;
+        i++;
+      }
+    }
+  }
+
+  const piDeleted = [];
+  let piPhase = 'seed';
+  const piHandler = createGeminiStreamHandler({
+    createAssistantMessageEventStream: () => new TestPiStream(),
+    getCurrentSystemPrompt: () => '',
+    getCurrentTools: () => [],
+    toToolDeclaration: () => ({}),
+    prefixCache: true,
+    autoDeleteConversations: true,
+    deleteConversation: async (_tok, cid) => {
+      piDeleted.push(cid);
+      return { ok: true };
+    },
+    openTurn: (_tok, opts) => ({
+      cancel() {},
+      events: (async function* () {
+        if (piPhase === 'seed') {
+          yield { type: 'frame', bytes: makeCont('c_pi_seed') };
+          yield { type: 'frame', bytes: makeResp('Seed OK', 'c_pi_seed') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          return;
+        }
+        if (piPhase === 'stale_then_fallback') {
+          if (opts.continuation) {
+            yield { type: 'frame', bytes: makeCont('c_pi_mismatched_stale') };
+            yield { type: 'frame', bytes: makeResp('Stale wrong', 'c_pi_mismatched_stale') };
+            yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+            return;
+          }
+          yield { type: 'frame', bytes: makeCont('c_pi_fallback') };
+          yield { type: 'frame', bytes: makeResp('Fallback OK', 'c_pi_fallback') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          return;
+        }
+        // gemini-auto temporary turn
+        assert.equal(opts.temporaryChat, true);
+        yield { type: 'frame', bytes: makeCont('c_pi_temp_auto') };
+        yield { type: 'frame', bytes: makeResp('Auto OK', 'c_pi_temp_auto', { mode: 6, attribution: null }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  const piNeon = { id: 'gemini-neon', provider: 'gemini-app', api: 'gemini-app-api' };
+  const piAuto = { id: 'gemini-auto', provider: 'gemini-app', api: 'gemini-app-api' };
+  for await (const _ of piHandler.streamSimple(piNeon, { messages: [{ role: 'user', content: 'Turn 1' }] }, { apiKey: 'tok-pi', sessionId: 's-pi' })) {}
+  piPhase = 'stale_then_fallback';
+  for await (const _ of piHandler.streamSimple(piNeon, {
+    messages: [
+      { role: 'user', content: 'Turn 1' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Seed OK' }] },
+      { role: 'user', content: 'Turn 2' },
+    ],
+  }, { apiKey: 'tok-pi', sessionId: 's-pi' })) {}
+  piPhase = 'auto';
+  for await (const _ of piHandler.streamSimple(piAuto, { messages: [{ role: 'user', content: 'Auto turn' }] }, { apiKey: 'tok-pi', sessionId: 's-pi-auto' })) {}
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(piDeleted.includes('c_pi_mismatched_stale'), false);
+  assert.equal(piDeleted.includes('c_pi_temp_auto'), false);
+
+  // 2. OpenCode standalone fetch
+  const ocDeleted = [];
+  let ocPhase = 'seed';
+  const ocFetch = createOpenCodeFetch({
+    prefixCache: true,
+    autoDeleteConversations: true,
+    resolveAccessToken: async () => ({ accessToken: 'tok-oc', subscriptionTier: 'pro', accountEpoch: 1 }),
+    deleteConversation: async (_tok, cid) => {
+      ocDeleted.push(cid);
+      return { ok: true };
+    },
+    openTurn: (_tok, opts) => ({
+      cancel() {},
+      events: (async function* () {
+        if (ocPhase === 'seed') {
+          yield { type: 'frame', bytes: makeCont('c_oc_seed') };
+          yield { type: 'frame', bytes: makeResp('OC Seed', 'c_oc_seed') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          return;
+        }
+        if (ocPhase === 'stale_then_fallback') {
+          if (opts.continuation) {
+            yield { type: 'frame', bytes: makeCont('c_oc_mismatched_stale') };
+            yield { type: 'frame', bytes: makeResp('OC Stale', 'c_oc_mismatched_stale') };
+            yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+            return;
+          }
+          yield { type: 'frame', bytes: makeCont('c_oc_fallback') };
+          yield { type: 'frame', bytes: makeResp('OC Fallback', 'c_oc_fallback') };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          return;
+        }
+        assert.equal(opts.temporaryChat, true);
+        yield { type: 'frame', bytes: makeCont('c_oc_temp_auto') };
+        yield { type: 'frame', bytes: makeResp('OC Auto', 'c_oc_temp_auto', { mode: 6, attribution: null }) };
+        yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+      })(),
+    }),
+  });
+  await ocFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-neon', stream: false, messages: [{ role: 'user', content: 'Turn 1' }] }),
+  });
+  ocPhase = 'stale_then_fallback';
+  await ocFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-neon',
+      stream: false,
+      messages: [
+        { role: 'user', content: 'Turn 1' },
+        { role: 'assistant', content: 'OC Seed' },
+        { role: 'user', content: 'Turn 2' },
+      ],
+    }),
+  });
+  ocPhase = 'auto';
+  await ocFetch(`${VIRTUAL_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-auto', stream: false, messages: [{ role: 'user', content: 'Auto turn' }] }),
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(ocDeleted.includes('c_oc_mismatched_stale'), false);
+  assert.equal(ocDeleted.includes('c_oc_temp_auto'), false);
+});
+
+test('Regression P1-2: Clear ALL in CLI, MCP CLI, Pi, and OpenClaw fails closed if account identity changes between confirmation preview and execution', async () => {
+  // 1. CLI interactive confirmation: epoch changes from 2 to 3 before execution
+  let cliEpoch = 2;
+  let cliRpcCalls = 0;
+  const cliIn = new PassThrough();
+  cliIn.isTTY = true;
+  const cliAuth = {
+    status: () => ({ signedIn: true, accountEpoch: cliEpoch, accountEmail: `u${cliEpoch}@example.com`, subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus', termsAccepted: true }),
+    getValidCredential: async () => ({ access: `tok_cli_${cliEpoch}`, accountEpoch: cliEpoch }),
+    ensureAccountEmail: async () => null,
+    recordVerifiedSubscription: () => true,
+  };
+  const cliOut = bufSink();
+  const cliErr = bufSink();
+  const cliPromise = runGeminiCli(['conversations', 'clear-all'], {
+    authManager: cliAuth,
+    stdin: cliIn,
+    stdout: cliOut.stream,
+    stderr: cliErr.stream,
+    clearAllConversations: (opts) => clearAllNativeConversations({
+      ...opts,
+      connect: fakeH2Connect(() => {
+        cliRpcCalls += 1;
+        return { frame: encodeListResp([{ id: 'c-cli' }]) };
+      }),
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  cliEpoch = 3;
+  cliIn.end('DELETE ALL\n');
+  const cliCode = await cliPromise;
+  assert.notEqual(cliCode, 0);
+  assert.equal(cliRpcCalls, 0);
+  assert.match(cliErr.text(), /OAUTH_ACCOUNT_CHANGED/);
+
+  // 2. MCP CLI interactive confirmation: epoch changes from 2 to 3 before execution
+  let mcpEpoch = 2;
+  let mcpRpcCalls = 0;
+  const mcpIn = new PassThrough();
+  mcpIn.isTTY = true;
+  const mcpAuth = {
+    status: () => ({ signedIn: true, accountEpoch: mcpEpoch, accountEmail: `m${mcpEpoch}@example.com`, subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus', termsAccepted: true }),
+    getValidCredential: async () => ({ access: `tok_mcp_${mcpEpoch}`, accountEpoch: mcpEpoch }),
+    ensureAccountEmail: async () => null,
+    recordVerifiedSubscription: () => true,
+  };
+  const mcpOut = bufSink();
+  const mcpErr = bufSink();
+  const mcpPromise = runMcpCli(['conversations', 'clear-all'], {
+    authManager: mcpAuth,
+    stdin: mcpIn,
+    stdout: mcpOut.stream,
+    stderr: mcpErr.stream,
+    clearAllConversations: (opts) => clearAllNativeConversations({
+      ...opts,
+      connect: fakeH2Connect(() => {
+        mcpRpcCalls += 1;
+        return { frame: encodeListResp([{ id: 'c-mcp' }]) };
+      }),
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  mcpEpoch = 3;
+  mcpIn.end('DELETE ALL\n');
+  const mcpCode = await mcpPromise;
+  assert.notEqual(mcpCode, 0);
+  assert.equal(mcpRpcCalls, 0);
+  assert.match(mcpErr.text(), /OAUTH_ACCOUNT_CHANGED/);
+
+  // 3. Pi /gemini-clear-chats: token/account switches while ui.confirm dialog is open
+  const piCmds = new Map();
+  let piCleared = 0;
+  let piToken = 'tok_pi_A';
+  registerGeminiAppExtension(
+    { registerProvider() {}, registerCommand(n, s) { piCmds.set(n, s); } },
+    {
+      listAllNativeConversations: async () => ({ ok: true, conversations: [{ conversationId: 'p1' }], truncated: false }),
+      clearAllNativeConversations: async () => { piCleared += 1; return { ok: true, deleted: 1, failed: 0, remaining: 0, verified: true }; },
+    },
+  );
+  const piNotices = [];
+  await piCmds.get('gemini-clear-chats').handler('', {
+    modelRegistry: { getApiKeyForProvider: async () => piToken },
+    ui: {
+      notify: (msg, level) => piNotices.push({ msg, level }),
+      confirm: async () => {
+        piToken = 'tok_pi_B';
+        return true;
+      },
+    },
+  });
+  assert.equal(piCleared, 0);
+
+  // 4. OpenClaw /gemini-clear-chats: account switches between preview ('') and 'confirm'
+  const ocCmds = [];
+  let ocCleared = 0;
+  createGeminiAppOpenClawPlugin({
+    listAllNativeConversations: async () => ({ ok: true, conversations: [{ conversationId: 'o1' }], truncated: false }),
+    clearAllNativeConversations: async () => { ocCleared += 1; return { ok: true, discovered: 1, deleted: 1, failed: 0, remaining: 0, verified: true }; },
+  }).register({ registerProvider() {}, registerCommand: (c) => ocCmds.push(c) });
+  const ocClear = ocCmds.find((c) => c.name === 'gemini-clear-chats');
+  await ocClear.handler({ token: 'tok_oc_A', args: '' });
+  await ocClear.handler({ token: 'tok_oc_B', args: 'confirm' });
+  assert.equal(ocCleared, 0);
 });

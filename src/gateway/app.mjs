@@ -527,6 +527,7 @@ export function createGateway({
     downgradeBackoffScheduleMs,
     downgradeBackoffJitter,
     routingAccountIds,
+    isAccountClearing: (id) => activeClearAccounts.has(id),
     onFailover: () => auditEvent("request.failover"),
     onCapacityChange: () => admission?.pump(),
   });
@@ -569,7 +570,11 @@ export function createGateway({
     // Admission only serves chat/Responses (published models), never media routing keys.
     hasEligibleAccount: (model) => pool.hasEligibleAccount(model, { publishedModel: model }),
     noEligibleFault: (model) => pool.noAccountFault(model, { publishedModel: model }),
-    tryReserveAccount: (model, selectionHint) => pool.reserveSlot(model, selectionHint, { publishedModel: model }),
+    tryReserveAccount: (model, selectionHint) => {
+      const canonical = protocol.canonicalModel(model);
+      const excludeClearing = !temporaryChatForMode(canonical === "gemini-auto" ? null : MODEL_MODES[canonical]);
+      return pool.reserveSlot(model, selectionHint, { publishedModel: model, excludeClearing });
+    },
   });
   const quotaRefreshJobs = new QuotaRefreshJobs(accounts, {
     onComplete: job => auditEvent('quota.batch.' + job.status, job.id),
@@ -791,10 +796,15 @@ export function createGateway({
       if (publicRequest && canonical.model === 'gemini-neon' && !canonical.native_search && !canonical.native_youtube)
         diagnostic = nativeDiagnostic.claim(id);
       prefixCacheActive = publicRequest && !mcp && settings.prefixCacheEnabled === true;
+      const isNonTemporaryTurn = !temporaryChatForMode(
+        canonical.model === "gemini-auto" ? null : MODEL_MODES[canonical.model],
+      );
       const availableAccountIds = prefixCacheActive
         ? (grant?.reservation?.accountId
-            ? new Set([grant.reservation.accountId])
-            : new Set(pool.available(canonical.model, { publishedModel: canonical.model }).map((a) => a.id)))
+            ? (!(isNonTemporaryTurn && activeClearAccounts.has(grant.reservation.accountId))
+                ? new Set([grant.reservation.accountId])
+                : new Set())
+            : new Set(pool.available(canonical.model, { publishedModel: canonical.model, excludeClearing: isNonTemporaryTurn }).map((a) => a.id)))
         : null;
       continuationTurn = createContinuationTurn({
         cache: continuationCache,
@@ -820,6 +830,9 @@ export function createGateway({
         },
       });
       const turn = async (acc, context) => {
+        if (isNonTemporaryTurn && activeClearAccounts.has(acc)) {
+          throw fault("ACCOUNT_CLEAR_IN_PROGRESS", 503);
+        }
         // A fresh attempt inherits nothing from a discarded short fragment.
         if (providerAttempts > 0) delivery.discard();
         accountId = acc;
@@ -869,10 +882,10 @@ export function createGateway({
               }
             },
             dispatch: async (wireOptions) => {
-              const isNonTemporaryTurn = !temporaryChatForMode(
-                canonical.model === "gemini-auto" ? null : MODEL_MODES[canonical.model],
-              );
               if (isNonTemporaryTurn) {
+                if (activeClearAccounts.has(acc)) {
+                  throw fault("ACCOUNT_CLEAR_IN_PROGRESS", 503);
+                }
                 activeTurnsByAccount.set(acc, (activeTurnsByAccount.get(acc) || 0) + 1);
               }
               const expectedConvId = wireOptions.continuation?.expectedConvId;
@@ -935,6 +948,7 @@ export function createGateway({
             signal: controller.signal,
             model: canonical.model,
             publishedModel: canonical.model,
+            excludeClearing: isNonTemporaryTurn,
             reservation: grant?.reservation ?? null,
             deadlineAt,
             preferredAccountId: continuationTurn.preferredAccountId,
@@ -1810,6 +1824,7 @@ export function createGateway({
             });
           } finally {
             activeClearAccounts.delete(id);
+            admission?.pump();
             req.off("aborted", cancel); res.off("close", cancel); controllers.delete(controller);
           }
         }

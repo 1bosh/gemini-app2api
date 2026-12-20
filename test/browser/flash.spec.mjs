@@ -14,7 +14,8 @@ test('Helium is advertised, independently unverified, and selectable without hid
     await page.keyboard.press('Escape');
     await expect(page.locator('#account-drawer')).toBeHidden();
     await page.evaluate(() => { location.hash = 'models'; });
-    await expect(page.locator('#client-model option')).toHaveText(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-helium-low', 'gemini-flash-lite']);
+    await expect(page.locator('#client-model option')).toHaveText(['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-auto', 'gemini-flash-lite']);
+    await expect(page.locator('#client-model option[value="gemini-helium-low"]')).toHaveCount(0);
     await page.locator('#client-model').selectOption('gemini-helium');
     await expect(page.locator('#client-snippet')).toContainText('"gemini-helium"');
     expect(f.seen).toHaveLength(0);

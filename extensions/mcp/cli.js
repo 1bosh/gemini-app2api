@@ -246,6 +246,10 @@ export async function runMcpCli(
     }
 
     // sub === 'clear-all'
+    const initialStatus = typeof auth?.status === 'function' ? auth.status() : null;
+    const expectedAccountEpoch = Number.isSafeInteger(initialStatus?.accountEpoch)
+      ? initialStatus.accountEpoch
+      : undefined;
     if (!yes) {
       if (!stdin?.isTTY) {
         emitErr(
@@ -288,10 +292,30 @@ export async function runMcpCli(
       }
     }
 
+    let authMismatchErr = null;
     const res = await clearAllConversations({
       getAccessToken: async () => {
-        const cred = await auth.getValidCredential();
-        return typeof cred?.access === 'string' ? cred.access : '';
+        try {
+          const cred = await auth.getValidCredential(
+            expectedAccountEpoch !== undefined ? { expectedAccountEpoch } : undefined,
+          );
+          if (
+            expectedAccountEpoch !== undefined &&
+            Number.isSafeInteger(cred?.accountEpoch) &&
+            cred.accountEpoch !== expectedAccountEpoch
+          ) {
+            throw Object.assign(
+              new Error('Google Gemini account changed during conversation cleanup; aborting.'),
+              { code: 'OAUTH_ACCOUNT_CHANGED' },
+            );
+          }
+          return typeof cred?.access === 'string' ? cred.access : '';
+        } catch (err) {
+          if (err?.code === 'OAUTH_ACCOUNT_CHANGED' || err?.code === 'OAUTH_LOGGED_OUT') {
+            authMismatchErr = err;
+          }
+          throw err;
+        }
       },
     });
     const discovered = res?.discovered ?? 0;
@@ -303,7 +327,12 @@ export async function runMcpCli(
     const verified = Boolean(res?.verified);
     const truncated = Boolean(res?.truncated);
     if (!res?.ok) {
-      const code = typeof res?.code === 'string' && res.code ? res.code : 'CLEANUP_FAILED';
+      const code =
+        authMismatchErr && (!res?.code || res.code === 'CLEANUP_INVALID_CREDENTIAL')
+          ? authMismatchErr.code
+          : typeof res?.code === 'string' && res.code
+            ? res.code
+            : 'CLEANUP_FAILED';
       const msg = `Failed to clear all Gemini conversations (${code}): deleted=${deleted}, failed=${failed}, remaining=${remaining}, verified=${verified}`;
       if (json) {
         stderr.write(

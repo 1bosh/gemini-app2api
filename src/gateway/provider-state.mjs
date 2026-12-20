@@ -73,6 +73,10 @@ export function publishedModelRoutingAllowed(account, model) {
 }
 const time = (value) =>
   Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000;
+function hasExpectedModeForModel(model, observedMode) {
+  if (Object.hasOwn(MODEL_MODES, model)) return observedMode === MODEL_MODES[model];
+  return model === "gemini-auto" && Number.isSafeInteger(observedMode) && observedMode >= 0 && observedMode <= 64;
+}
 const unchecked = () => ({
   state: "unverified",
   checkedAt: null,
@@ -99,7 +103,7 @@ export function modelState(account, model) {
   if (
     value?.state === "verified" &&
     time(value.checkedAt) &&
-    value.mode === MODEL_MODES[model] &&
+    hasExpectedModeForModel(model, value.mode) &&
     (!requiresAttribution(model) || value.attributionVerified === true)
   ) {
     if (
@@ -159,7 +163,7 @@ export function verifiedState(model, result, now = Date.now()) {
   if (
     !NATIVE_MODELS.includes(model) ||
     result?.model !== model ||
-    result.resolvedModeCategory !== MODEL_MODES[model] ||
+    !hasExpectedModeForModel(model, result?.resolvedModeCategory) ||
     (requiresAttribution(model) && !hasExpectedAttribution(model, result.attribution))
   )
     return null;

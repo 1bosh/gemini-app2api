@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { MODEL_MODES, temporaryChatForMode } from '../../src/openai-contract.mjs';
 import {
   PROVIDER_ID,
@@ -201,6 +202,10 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
       api.registerProvider(provider);
 
       if (typeof api.registerCommand === 'function') {
+        const clearChatsHmacSecret = crypto.randomBytes(32);
+        const PENDING_CLEAR_TTL_MS = 5 * 60_000;
+        let pendingClearConfirmation = null; // { accountKey, expiresAt }
+
         api.registerCommand({
           name: 'gemini-quota',
           description: 'Show current Google Gemini subscription tier and quota usage',
@@ -243,12 +248,32 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
           acceptsArgs: true,
           requireAuth: true,
           handler: async (ctx) => {
-            const resolveToken = async () =>
-              typeof ctx?.resolveOAuthToken === 'function'
-                ? (await ctx.resolveOAuthToken(PROVIDER_ID))?.token
-                : ctx?.token;
-            const token = await resolveToken();
-            if (!token) {
+            const resolveAccountSnapshot = async () => {
+              let token = '';
+              let oauthRes = null;
+              if (typeof ctx?.resolveOAuthToken === 'function') {
+                oauthRes = await ctx.resolveOAuthToken(PROVIDER_ID);
+                token = typeof oauthRes?.token === 'string' ? oauthRes.token : '';
+              } else {
+                token = typeof ctx?.token === 'string' ? ctx.token : '';
+              }
+              if (!token) return null;
+              const explicitIdentity = [
+                oauthRes?.profileId,
+                oauthRes?.accountId,
+                oauthRes?.email,
+                ctx?.profileId,
+                ctx?.accountId,
+                ctx?.accountEmail,
+                ctx?.email,
+              ].find((v) => typeof v === 'string' && v.trim().length > 0);
+              const accountKey = explicitIdentity
+                ? `id:${crypto.createHmac('sha256', clearChatsHmacSecret).update(explicitIdentity.trim().toLowerCase()).digest('hex')}`
+                : `tok:${crypto.createHmac('sha256', clearChatsHmacSecret).update(token).digest('hex')}`;
+              return { token, accountKey };
+            };
+            const initial = await resolveAccountSnapshot();
+            if (!initial) {
               return {
                 text: `Not signed in to ${PROVIDER_ID}. Run \`openclaw models auth login --provider ${PROVIDER_ID}\`.`,
               };
@@ -272,7 +297,7 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
 
             if (!hasConfirm) {
               try {
-                const listed = await listAllNativeConversations(token, { timeoutMs: 10000 });
+                const listed = await listAllNativeConversations(initial.token, { timeoutMs: 10000 });
                 if (!listed?.ok) {
                   return {
                     text: `Failed to list Gemini conversations (${listed?.code || 'CLEANUP_LIST_FAILED'}).`,
@@ -280,6 +305,10 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
                 }
                 const discovered = listed.conversations.length;
                 const countLabel = listed.truncated ? `${discovered}+` : String(discovered);
+                pendingClearConfirmation = {
+                  accountKey: initial.accountKey,
+                  expiresAt: Date.now() + PENDING_CLEAR_TTL_MS,
+                };
                 return {
                   text:
                     `DANGER: Found ${countLabel} Gemini conversation(s) on your signed-in Google account ` +
@@ -294,9 +323,38 @@ export function createGeminiAppOpenClawPlugin(deps = {}) {
               }
             }
 
+            if (!pendingClearConfirmation || Date.now() > pendingClearConfirmation.expiresAt) {
+              pendingClearConfirmation = null;
+              return {
+                text: 'Confirmation preview missing or expired. Re-run `/gemini-clear-chats` (without `confirm`) first to inspect the current account.',
+              };
+            }
+            if (pendingClearConfirmation.accountKey !== initial.accountKey) {
+              pendingClearConfirmation = null;
+              return {
+                text: 'Active Google Gemini account changed since `/gemini-clear-chats` preview; refusing to delete. Re-run `/gemini-clear-chats` to inspect the current account first.',
+              };
+            }
+            pendingClearConfirmation = null;
+
             try {
               provider.createStreamFn.clearPrefixCache?.();
-              const result = await clearAllNativeConversations({ getAccessToken: resolveToken });
+              let accountChanged = false;
+              const result = await clearAllNativeConversations({
+                getAccessToken: async () => {
+                  const latest = await resolveAccountSnapshot();
+                  if (!latest || latest.accountKey !== initial.accountKey) {
+                    accountChanged = true;
+                    return null;
+                  }
+                  return latest.token;
+                },
+              });
+              if (!result?.ok && accountChanged) {
+                return {
+                  text: 'Active Google Gemini account changed while clearing Gemini conversations; aborted to protect the new account.',
+                };
+              }
               const codeNote = result?.code ? ` [${result.code}]` : '';
               const truncatedNote = result?.truncated ? ' (listing hit page/item cap; run again if more remain)' : '';
               return {
