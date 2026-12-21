@@ -117,6 +117,7 @@
     "test:live": "node scripts/live-acceptance.mjs",
     "probe:history-tempchat": "node scripts/probe-history-tempchat.mjs",
     "probe:account-models": "node scripts/probe-account-models.mjs",
+    "probe:upstream-isolation": "node scripts/probe-upstream-isolation.mjs",
     "release:source": "node scripts/export-release.mjs",
     "preview:admin": "node test/browser/server.mjs",
     "login": "node bin/gemini-gateway login",
