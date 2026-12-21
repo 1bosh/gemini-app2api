@@ -154,7 +154,7 @@ test("runtime password supersedes persisted hash; unset config ignores legacy ha
     );
   // Eight characters is the minimum and must be accepted.
   const minimal = new StateStore({ directory, adminPassword: "12345678" });
-  assert.equal(minimal.verifyRuntimePassword("12345678"), true);
+  assert.equal(await minimal.verifyRuntimePassword("12345678"), true);
 });
 test("configured runtime login rejects the old persisted password and retains API-key separation", async (t) => {
   const { directory } = state(t, "synthetic-original-password");

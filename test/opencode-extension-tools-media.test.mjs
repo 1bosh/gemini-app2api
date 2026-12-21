@@ -242,6 +242,6 @@ test('OpenCode media normalization: uploads 5-modality mixed attachments in orde
     const res = await send([bad]);
     assert.equal(res.status, 400, `expected 400 for invalid media part: ${JSON.stringify(bad)}`);
   }
-  assert.equal(turns.length, 6);
+  assert.equal(turns.length, 8);
   assert.equal(uploads.length, 1);
 });
