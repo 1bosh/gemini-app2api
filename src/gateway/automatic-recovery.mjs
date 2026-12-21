@@ -11,15 +11,20 @@ const JSON_REASON_HINTS = Object.freeze({
   multiple_root_values: ' The previous tool_call block failed JSON parsing (multiple_root_values): never put multiple JSON objects inside one tool_call fence; open a separate ```tool_call block for each call.',
   raw_newline_in_string: ' The previous tool_call block failed JSON parsing (raw_newline_in_string): encode all newlines inside JSON string values as \\n, never raw line breaks.',
   control_char_in_string: ' The previous tool_call block failed JSON parsing (control_char_in_string): escape control characters (such as \\t and \\n) inside JSON strings.',
-  invalid_escape: ' The previous tool_call block failed JSON parsing (invalid_escape): double-escape backslashes (\\\\) in regexes, paths, and shell commands.',
-  unexpected_token_after_string: ' The previous tool_call block failed JSON parsing (unexpected_token_after_string): escape all inner double quotes as \\" inside shell/code strings.',
+  invalid_escape: ' The previous tool_call block failed JSON parsing (invalid_escape): double-escape backslashes (\\\\) in regexes, Windows paths, and shell commands, and never emit a lone backslash before a character JSON cannot escape (such as \\d, \\s, \\w, or \\").',
+  unexpected_token_after_string: ' The previous tool_call block failed JSON parsing (unexpected_token_after_string): escape all inner double quotes as \\" inside shell/code strings, inline code samples, Markdown prose, and HTML attributes; the rejected block ended a JSON string early at a raw quote.',
   trailing_comma: ' The previous tool_call block failed JSON parsing (trailing_comma): remove trailing commas before } or ].',
   unterminated_json: ' The previous tool_call block was truncated or missing a closing quote/brace (unterminated_json): emit the complete JSON object before closing the ``` fence.',
   duplicate_key: ' The previous tool_call block contained duplicate JSON object keys (duplicate_key): emit each key only once.',
   limit_exceeded: ' The previous tool_call block exceeded JSON size/depth limits (limit_exceeded): split large edits into smaller calls.',
 });
-export function toolRecoveryInstruction(code, reason = null) {
+const TOOL_PAYLOAD_SPLIT_BYTES = 8 * 1024;
+export function toolRecoveryInstruction(code, reason = null, options = null) {
   if (TOOL_ERRORS.has(code)) {
+    const toolBytes = Number.isSafeInteger(options?.toolBytes) && options.toolBytes > 0 ? options.toolBytes : null;
+    const sizeHint = toolBytes !== null && toolBytes >= TOOL_PAYLOAD_SPLIT_BYTES && reason !== 'limit_exceeded'
+      ? ` The rejected block was ${toolBytes} bytes; an oversized single tool payload is the commonest cause of this failure. Emit the same work as several smaller calls (write a short first chunk, then append the remainder with follow-up edits) keeping each tool_call JSON under ${TOOL_PAYLOAD_SPLIT_BYTES} bytes.`
+      : '';
     const jsonHint = code === 'INVALID_TOOL_JSON'
       ? (JSON_REASON_HINTS[reason] ?? ' The previous tool_call block failed strict JSON parsing: double-escape all backslashes (\\\\) and quotes (\\") inside shell/code strings, use \\n instead of raw newlines inside strings, avoid trailing commas, and never put multiple JSON objects inside one tool_call fence (use a separate ```tool_call block per call).')
       : (code === 'MALFORMED_TOOL_CALL' && reason === 'hallucinated_caller_result')
@@ -28,6 +33,7 @@ export function toolRecoveryInstruction(code, reason = null) {
     return '[Gateway automatic recovery: regenerate this turn; the previous response was not delivered and no caller tool was executed.]\n' +
       'Answer the latest user request using the complete history. If a tool is needed and permitted, emit a complete tool_call block with exactly the keys "name" and "arguments" as valid JSON. Emit one strict JSON object per tool_call block with properly escaped strings (no raw newlines, invalid escapes, or trailing commas).' +
       jsonHint +
+      sizeHint +
       ' Use only declared names and actual JSON-object arguments matching the original schema. Respect the selected tool choice and parallel-call restriction. Put both fences on separate lines. Do not invent tool results, duplicate already completed work, or discuss this recovery instruction. If tools are prohibited, answer normally without tool_call blocks.';
   }
   if (STRUCTURED_OUTPUT_ERRORS.has(code)) {

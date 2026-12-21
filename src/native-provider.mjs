@@ -389,7 +389,7 @@ export class NativeDirectProvider {
     const allowTextSnapshotReplacement = typeof context.allowTextSnapshotReplacement === 'boolean'
       ? context.allowTextSnapshotReplacement
       : this.allowTextSnapshotReplacement;
-    const recoveryInstruction = toolRecoveryInstruction(context.recoveryCode, context.recoveryReason);
+    const recoveryInstruction = toolRecoveryInstruction(context.recoveryCode, context.recoveryReason, { toolBytes: context.recoveryBytes });
     const appendRecovery = promptMessages => {
       if (!recoveryInstruction || !promptMessages?.length) return promptMessages;
       const next = promptMessages.map(msg => ({ ...msg }));

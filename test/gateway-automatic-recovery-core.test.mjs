@@ -54,6 +54,25 @@ test('format correction survives a later quota switch, without modifying the can
   assert.equal(JSON.stringify(input), original);
 });
 
+test('oversized rejected tool payload injects the observed byte count and a split directive into the retry prompt', async t => {
+  // 9 KB body with a raw unescaped quote inside the write content, mirroring the production failure.
+  const huge = `Docs/plan.md" content": "` + Array.from({ length: 220 }, (_, i) => `line ${i} with "quoted" text and a \\d regex`).join('\\n');
+  const badBody = `{"name":"fixture_lookup","arguments":{"key":"${huge}"}}`;
+  const badBig = `\`\`\`tool_call\n${badBody}\n\`\`\``;
+  assert.ok(Buffer.byteLength(badBig) > 9 * 1024);
+  const f = await fixture({ ...options, turns: [badBig, toolBlock] }); t.after(f.close);
+  const response = await send(f);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).choices[0].message.tool_calls.length, 1);
+  const retryPrompt = f.seen[1].messages[0].content;
+  const markerIdx = retryPrompt.lastIndexOf('[Gateway automatic recovery:');
+  assert.ok(markerIdx >= 0);
+  const tail = retryPrompt.slice(markerIdx);
+  assert.match(tail, new RegExp(`rejected block was ${Buffer.byteLength(badBody)} bytes`));
+  assert.match(tail, /several smaller calls/);
+  assert.ok(tail.indexOf('several smaller calls') > tail.indexOf('failed JSON parsing'));
+});
+
 test('automatic recovery does not stop at the legacy one-empty allowance', async t => {
   const f = await fixture({ ...options, allowEmptyResponseFailover: true, turns: ['', '', '', 'Recovered'] }); t.after(f.close);
   const response = await send(f); assert.equal(response.status, 200); assert.match(await response.text(), /Recovered/);

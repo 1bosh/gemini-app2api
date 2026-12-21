@@ -399,4 +399,11 @@ test('pure refactored units: selectIdleDeadline, planRetry, wirePhase/attemptDis
   assert.match(multiHint, /open a separate ```tool_call block for each call/i);
   assert.notEqual(newlineHint, genericHint);
   assert.equal(toolRecoveryInstruction('INVALID_TOOL_JSON', 'untrusted_reason'), genericHint);
+  // Oversized rejected payloads add a split directive carrying the observed byte count.
+  const bigHint = toolRecoveryInstruction('INVALID_TOOL_JSON', 'unexpected_token_after_string', { toolBytes: 28124 });
+  assert.match(bigHint, /28124 bytes/);
+  assert.match(bigHint, /several smaller calls/);
+  assert.match(bigHint, /escape all inner double quotes/i);
+  assert.equal(toolRecoveryInstruction('INVALID_TOOL_JSON', 'unexpected_token_after_string', { toolBytes: 900 }), toolRecoveryInstruction('INVALID_TOOL_JSON', 'unexpected_token_after_string'));
+  assert.equal(toolRecoveryInstruction('INVALID_TOOL_JSON', 'limit_exceeded', { toolBytes: 400_000 }), toolRecoveryInstruction('INVALID_TOOL_JSON', 'limit_exceeded'));
 });

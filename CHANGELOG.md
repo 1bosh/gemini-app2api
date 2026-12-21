@@ -6,6 +6,7 @@ Release notes for Gemini App2API.
 
 ### Downstream customizations
 - **Admin password minimum lowered from `12` to `8` characters** (`src/gateway/state.mjs`, `.env.example`, `docs/OPERATIONS.md`, trilingual READMEs): `ADMIN_PASSWORD_MIN_12_CHARS` is now `ADMIN_PASSWORD_MIN_8_CHARS` and the bound comes from `ADMIN_PASSWORD_MIN_CHARS`. Login throttling (8 attempts per minute per source address) is unchanged.
+- **Size-aware tool-JSON recovery hints** (`src/gateway/automatic-recovery.mjs`, `src/gateway/pool.mjs`, `src/native-provider.mjs`): a rejected `tool_call` payload of `>= 8 KiB` now makes the automatic-recovery retry state the observed byte count and instruct `several smaller calls` (short first chunk, then appended edits). The size travels from `planRetry` through the pool retry context into `toolRecoveryInstruction`, which stays fail-closed: only the retry prompt changes, never the rejected call.
 
 ## 1.19.1 — 2026-12-21
 

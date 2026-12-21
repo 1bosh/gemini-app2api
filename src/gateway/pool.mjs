@@ -135,6 +135,9 @@ export function planRetry(failure, ledger, policy, availability) {
   const nextRecoveryReason = (automaticKind === 'tool_protocol' || automaticKind === 'structured_output')
     ? (error.toolProtocolReason ?? error.nativeEvidence?.toolProtocolReason ?? null)
     : undefined;
+  const nextRecoveryBytes = automaticKind === 'tool_protocol'
+    ? (error.debugJson?.bytes ?? error.debugToolInfo?.debugJson?.bytes ?? error.debugToolInfo?.debugToolBody?.bytes ?? null)
+    : undefined;
   const metadata = {
     reason,
     quotaFailover: quotaRetry,
@@ -144,7 +147,7 @@ export function planRetry(failure, ledger, policy, availability) {
     automaticRecovery: Boolean(automaticKind),
   };
   if (availability.hasAlternative) {
-    return { action: 'try_alternative', budgetDelta, metadata, nextRecoveryCode, nextRecoveryReason, delayMs: 0 };
+    return { action: 'try_alternative', budgetDelta, metadata, nextRecoveryCode, nextRecoveryReason, nextRecoveryBytes, delayMs: 0 };
   }
   if (downgradeBackoff) {
     const schedule = Array.isArray(policy.downgradeBackoffScheduleMs) && policy.downgradeBackoffScheduleMs.length > 0
@@ -161,6 +164,7 @@ export function planRetry(failure, ledger, policy, availability) {
       metadata,
       nextRecoveryCode,
       nextRecoveryReason,
+      nextRecoveryBytes,
       delayMs,
     };
   }
@@ -175,7 +179,7 @@ export function planRetry(failure, ledger, policy, availability) {
   const delayMs = automaticKind === 'transport' && policy.sameAccountRetryDelayMs > 0
     ? policy.sameAccountRetryDelayMs
     : 0;
-  return { action: 'retry_same', isDowngradeBackoff: false, budgetDelta, metadata, nextRecoveryCode, nextRecoveryReason, delayMs };
+  return { action: 'retry_same', isDowngradeBackoff: false, budgetDelta, metadata, nextRecoveryCode, nextRecoveryReason, nextRecoveryBytes, delayMs };
 }
 export class AccountPool {
   #routingAccountIds;
@@ -562,7 +566,7 @@ export class AccountPool {
     // each other's route or require a single request to own the session.
     const preferredId = preferredAccountId || session.accountId, previousModel = session.model, remembered = session.lastFailure;
     const tried = new Set();
-    let previous = null, emptyRecoveries = 0, shortOutputRecoveries = 0, toolProtocolRecoveries = 0, sameAccountRetries = 0, downgradeBackoffRetries = 0, sameAccountRetryId = null, retryDelayMs = 0, formatRecoveryCode = null, formatRecoveryReason = null, quotaFailures = 0, outcome = null;
+    let previous = null, emptyRecoveries = 0, shortOutputRecoveries = 0, toolProtocolRecoveries = 0, sameAccountRetries = 0, downgradeBackoffRetries = 0, sameAccountRetryId = null, retryDelayMs = 0, formatRecoveryCode = null, formatRecoveryReason = null, formatRecoveryBytes = null, quotaFailures = 0, outcome = null;
     let heldSlot = null;
     let pendingDowngradeError = null;
     const maxAttempts = this.allowAutomaticRecovery || this.allowQuotaFailover || this.allowEmptyResponseFailover ? 4 : 3;
@@ -680,7 +684,7 @@ export class AccountPool {
         try {
           const result = await execute(account.id, { owner, sessionId: sessionId ?? null, responseSessionId: id, signal,
             ...(effectivePreferTierOrder === 'high_first' && subscriptionPolicy(account).skipImageUpscale ? { skipImageUpscale: true } : {}),
-            failover: previous !== null, failoverReason: previous?.reason ?? null, recoveryCode: formatRecoveryCode, recoveryReason: formatRecoveryReason });
+            failover: previous !== null, failoverReason: previous?.reason ?? null, recoveryCode: formatRecoveryCode, recoveryReason: formatRecoveryReason, recoveryBytes: formatRecoveryBytes });
           this.#telemetry.succeed(account.id, model, result);
           outcome = { accountId: account.id, model, lastFailure: null };
           session.turns++;
@@ -754,6 +758,7 @@ export class AccountPool {
           if (decision.nextRecoveryCode !== undefined) {
             formatRecoveryCode = decision.nextRecoveryCode;
             formatRecoveryReason = decision.nextRecoveryReason ?? null;
+            formatRecoveryBytes = decision.nextRecoveryBytes ?? null;
           }
           previous = { id: account.id, ...decision.metadata };
           if (decision.action === 'retry_same') {
